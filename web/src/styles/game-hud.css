@@ -51,7 +51,7 @@
   .match-score strong { grid-column: 2; font-size: 1rem; }
 }
 @media (max-width: 760px) {
-  .game-shell[data-play-mode='true'] .match-strip { inset-block-start: .375rem; inline-size: calc(100% - .75rem); }
+  .game-shell[data-play-mode='true'] .match-strip { position: static; inline-size: 100%; margin-block-end: .25rem; transform: none; }
   .game-shell[data-play-mode='true'] .match-alerts { inset-block-start: 3.75rem; inline-size: calc(100% - 1rem); }
   .match-strip { gap: .375rem; margin-block-end: .375rem; }
   .match-score { border: 0; border-inline-start: 2px solid var(--color-border-subtle); border-radius: 0; padding: 0 .25rem; font-size: .625rem; }
@@ -69,6 +69,7 @@
   .own-status-item small, .own-status-item strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .own-status-item strong { font-size: .75rem; }
   .own-pickup-notice { inset-block-start: 3.5rem; inset-inline-start: .5rem; max-inline-size: calc(100% - 1rem); }
+  .game-shell[data-play-mode='true'] .own-pickup-notice > span { max-inline-size: 100%; overflow: hidden; padding-block: .125rem; text-overflow: ellipsis; white-space: nowrap; }
   .seat-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .seat-line { padding: .5rem; gap: .5rem; }
   .actor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

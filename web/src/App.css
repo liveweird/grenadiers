@@ -175,7 +175,9 @@ button, summary { touch-action: manipulation; }
     grid-row: 1;
     pointer-events: auto;
   }
+  .page-frame:has(.game-shell[data-play-mode='true']) .brand-art { inline-size: min(4rem, 20vw); }
   .page-frame:has(.game-shell[data-play-mode='true']) > .game-shell { grid-row: 2; }
+  .game-shell[data-play-mode='true'] .game-arena__focus { display: none; }
   .game-shell[data-play-mode='true'] .arena-toolbar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-inline: contain; }
   .game-shell[data-play-mode='true'] .local-controls { inline-size: max-content; flex: 0 0 auto; flex-wrap: nowrap; }
   .page-frame:has(.game-shell[data-play-mode='true']) > .diagnostics { display: none; }

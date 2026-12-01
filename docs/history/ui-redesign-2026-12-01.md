@@ -22,7 +22,10 @@ text enlargement leaves less room, and the header wraps rather than clipping con
 - Resizing assertions wait for container-query reflow and canvas resize observations before
   checking the same no-overflow condition. No geometry minimum was reduced.
 - Independent review caught the hidden compact roster; it was restored and covered before
-  acceptance. Game rules, CPU policies, protocol, sprite pixels and dependencies are unchanged.
+  acceptance. Game rules, CPU policies, protocol and sprite pixels are unchanged.
+- Release audits required compatible updates to `url`/`form_urlencoded`, `cross-spawn` and
+  `ws`, plus a fresh Debian runtime layer. Native package managers generate the locks; no
+  direct dependencies, overrides, advisory ignores or quality thresholds are added.
 
 These are dated presentation evidence, not images that must be refreshed with later artwork.
 

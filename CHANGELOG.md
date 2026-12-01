@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 1.3.33 — 2026-12-01
+
+- Redesign the game interface with a slate-and-brass palette, clearer play options, compact scores and binding-aware key hints.
+- Fit the arena to its available space, keep inventory growth bounded, and improve settings, keyboard navigation and small-screen layouts.
+
 ## 1.3.32 — 2026-11-05
 
 - Prevent monsters already in their target cell from selecting a blocked neighbor and becoming permanently stuck against a wall.

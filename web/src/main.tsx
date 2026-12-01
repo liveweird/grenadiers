@@ -19,7 +19,6 @@ import '@mantine/core/styles/InlineInput.css'
 import '@mantine/core/styles/Checkbox.css'
 import '@mantine/core/styles/Badge.css'
 import '@mantine/core/styles/Button.css'
-import '@mantine/core/styles/Container.css'
 import '@mantine/core/styles/Modal.css'
 import '@mantine/core/styles/SegmentedControl.css'
 import '@mantine/core/styles/SimpleGrid.css'
@@ -34,12 +33,13 @@ import { ErrorBoundary } from './ErrorBoundary'
 
 const theme = createTheme({
   colors: {
-    courtyardBlue: ['#eef3fb', '#d9e3f4', '#b8cae8', '#93add9', '#6f91c9', '#5275b8', '#385fa8', '#2f4f8d', '#273f70', '#1d2f54'],
+    courtyardGold: ['#fff8e6', '#f8ebca', '#efdaa2', '#e6c77e', '#e6ba68', '#d9a64d', '#c18e35', '#9c7027', '#78541d', '#543b18'],
+    dark: ['#f0eee6', '#bdc9d2', '#a4b4c1', '#718695', '#3a4e5e', '#2c4052', '#253747', '#1c2a38', '#15222f', '#111b26'],
   },
-  primaryColor: 'courtyardBlue',
-  primaryShade: 6,
-  fontFamily: '"Trebuchet MS", "Avenir Next", sans-serif',
-  headings: { fontFamily: '"Trebuchet MS", "Avenir Next", sans-serif', fontWeight: '900' },
+  primaryColor: 'courtyardGold',
+  primaryShade: 4,
+  fontFamily: '"Avenir Next", "Segoe UI", sans-serif',
+  headings: { fontFamily: '"Avenir Next", "Segoe UI", sans-serif', fontWeight: '700' },
   defaultRadius: 'sm',
   autoContrast: true,
   luminanceThreshold: 0.179,
@@ -48,7 +48,7 @@ const theme = createTheme({
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <MantineProvider theme={theme} defaultColorScheme="light">
+      <MantineProvider theme={theme} forceColorScheme="dark">
         <App />
       </MantineProvider>
     </ErrorBoundary>

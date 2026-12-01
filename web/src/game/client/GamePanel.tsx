@@ -1,4 +1,4 @@
-import { Alert, Button, Group, NativeSelect, Stack, Text, TextInput, Title } from '@mantine/core'
+import { Alert, Button, Group, Stack, Text } from '@mantine/core'
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { KeyboardBindings } from '../arena/bindings'
@@ -6,8 +6,8 @@ import { GameArena } from '../arena/GameArena'
 import type { Direction, PresentationDeaths, PresentationOpening } from '../arena/types'
 import type { AdmissionIntent, GameClientState } from './client'
 import { format, useGameCopy, type GameCopy } from './locale'
-import type { BoardSize, Difficulty, GameSettings, MatchInterruptReason, MatchResult, RoomConfiguration,
-  RoomPhase, RoundResult, Seat, VisibleActorView } from '../v21/schema'
+import type { GameSettings, MatchInterruptReason, MatchResult, RoomPhase, RoundResult, Seat,
+  VisibleActorView } from '../v21/schema'
 import { useGameClient } from './useGameClient'
 import { ControlsDialog } from './ControlsDialog'
 import { bindingsSummary, keyLabel } from './controlLabels'
@@ -21,13 +21,9 @@ import { controllersAvailable, isLegacySolo, roomCopy } from './roomControllers'
 import { CpuDebugPanel } from './CpuDebugPanel'
 import { useCpuDebug } from './useCpuDebug'
 import { cpuDebugOptedIn } from './cpuDebugOptIn'
-import { DifficultySelector } from './DifficultySelector'
 import { SettingsPane } from './SettingsPane'
-
-const CODE_PATTERN = /^[A-HJ-NP-Z2-9]{8}$/
-const BOARD_PRESETS = [{ width: 15, height: 13 }, { width: 13, height: 11 },
-  { width: 11, height: 9 }] as const satisfies readonly BoardSize[]
-const boardKey = ({ width, height }: BoardSize): string => `${width}x${height}`
+import { LobbyControls } from './LobbyControls'
+import { KeyboardHints } from './KeyboardHints'
 
 export interface GameActions {
   admit(intent: AdmissionIntent): boolean; ready(ready: boolean): boolean
@@ -133,83 +129,6 @@ function SeatLine({ state, seat, copy }: { state: GameClientState; seat: Seat; c
         )}
       </div>
     </li>
-  )
-}
-
-function LobbyControls({ state, actions, copy, pane }: {
-  state: GameClientState; actions: GameActions; copy: GameCopy; pane: SettingsPaneState
-}) {
-  const [code, setCode] = useState('')
-  const [difficulty, setDifficulty] = useState<Difficulty>('standard')
-  const [playerCount, setPlayerCount] = useState(2)
-  const [board, setBoard] = useState<BoardSize>(BOARD_PRESETS[0])
-  const [controllers, setControllers] = useState<Array<'human' | 'cpu'>>(['human', 'human'])
-  const busy = state.admissionPending
-    || ['connecting', 'authenticating', 'reconnecting'].includes(state.connection)
-  const resizeControllers = (count: number): void => {
-    if (count < 2 || count > 4) return
-    setPlayerCount(count)
-    setControllers((current) => Array.from({ length: count }, (_, index) => current[index] ?? 'human'))
-  }
-  const setController = (index: number, value: string): void => {
-    if (index === 0 || (value !== 'human' && value !== 'cpu')) return
-    setControllers((current) => current.map((controller, position) => position === index ? value : controller))
-  }
-  const selectBoard = (value: string): void => {
-    const selected = BOARD_PRESETS.find((preset) => boardKey(preset) === value)
-    if (selected) setBoard(selected)
-  }
-  const customConfiguration = (): RoomConfiguration => {
-    const hasCpu = controllers.includes('cpu')
-    return {
-      controllers, cpuDifficulty: hasCpu ? difficulty : null, board,
-      environment: { stormCloud: true, lairs: { enabled: true, spawnSeconds: 10, maxLivingMobs: 1 },
-        spikePits: { enabled: true, warningTicks: 60, raisedTicks: 300 } },
-    } as RoomConfiguration
-  }
-  return (
-    <div className="lobby-controls">
-      <Title order={2}>{copy.lobby.title}</Title>
-      <Text>{copy.lobby.explanation}</Text>
-      <Button size="lg" onClick={() => actions.admit({ type: 'create' })} loading={busy}>{copy.lobby.create}</Button>
-      <DifficultySelector copy={copy} value={difficulty} disabled={busy} onChange={setDifficulty} />
-      <Button size="lg" variant="light" disabled={busy}
-        onClick={() => actions.admit({ type: 'create', mode: { type: 'solo', difficulty } })}>
-        {copy.solo.play}
-      </Button>
-      <SettingsPane {...pane} title={copy.multiplayer.title} copy={copy}>
-      <fieldset className="custom-match">
-        <legend>{copy.multiplayer.title}</legend>
-        <NativeSelect label={copy.multiplayer.playerCount} value={String(playerCount)} disabled={busy}
-          onChange={(event) => resizeControllers(Number(event.currentTarget.value))}
-          data={['2', '3', '4']} />
-        <NativeSelect label={copy.multiplayer.boardSize} value={boardKey(board)} disabled={busy}
-          onChange={(event) => selectBoard(event.currentTarget.value)}
-          data={BOARD_PRESETS.map((preset) => ({
-            value: boardKey(preset),
-            label: format(copy.multiplayer.boardDimensions, preset),
-          }))} />
-        {controllers.slice(1).map((controller, index) => <NativeSelect
-          key={index + 1} label={format(copy.multiplayer.controller, { player: index + 2 })}
-          value={controller} disabled={busy} onChange={(event) => setController(index + 1, event.currentTarget.value)}
-          data={[{ value: 'human', label: copy.multiplayer.human }, { value: 'cpu', label: copy.multiplayer.cpu }]} />)}
-        {controllers.includes('cpu') && <DifficultySelector copy={copy} value={difficulty}
-          disabled={busy} onChange={setDifficulty} />}
-        <Button size="lg" variant="light" disabled={busy} onClick={() => {
-          if (actions.admit({ type: 'create', configuration: customConfiguration() })) pane.onClose()
-        }}>
-          {copy.multiplayer.create}
-        </Button>
-      </fieldset></SettingsPane>
-      <div className="join-rule"><span>{copy.lobby.or}</span></div>
-      <TextInput
-        label={copy.lobby.code} value={code} maxLength={8} autoComplete="off" spellCheck={false}
-        onChange={(event) => setCode(event.currentTarget.value.toUpperCase())}
-        error={code.length > 0 && !CODE_PATTERN.test(code) ? copy.lobby.codeHint : undefined}
-      />
-      <Button variant="outline" disabled={busy || !CODE_PATTERN.test(code)}
-        onClick={() => actions.admit({ type: 'join', roomCode: code })}>{copy.lobby.join}</Button>
-    </div>
   )
 }
 
@@ -335,33 +254,40 @@ export function GamePanelView({ state, actions, developerPanel, presentationDeat
   const settingsId = 'game-settings-pane'
   const settingsPane = { id: settingsId, opened: settingsOpen, onClose: () => setSettingsOpen(false) }
   return (
-    <section className="game-shell" aria-label={copy.label}>
+    <section className="game-shell" aria-label={copy.label} data-in-room={Boolean(state.room)}>
       <div className="arena-column">
         <div className="match-strip">
           {state.room?.scores.slice(0, Math.ceil(state.room.scores.length / 2)).map(({ seat, wins }) =>
             <span key={seat} className={`match-score seat-${seat}`} role="group"
               aria-label={format(copy.scoreLabel, { player: copy.player[seat] })}>
+              <span className="player-mark" aria-hidden="true" />
               <span>{copy.player[seat]}</span><strong>{wins}</strong></span>)}
           <span className="match-clock"><time aria-label={copy.timer}>{clock(timerTicks(state))}</time>
             <small>{round ? format(copy.room.round, { round }) : copy.room.beforeFirstRound}</small></span>
           {state.room?.scores.slice(Math.ceil(state.room.scores.length / 2)).map(({ seat, wins }) =>
             <span key={seat} className={`match-score seat-${seat}`} role="group"
               aria-label={format(copy.scoreLabel, { player: copy.player[seat] })}>
+              <span className="player-mark" aria-hidden="true" />
               <span>{copy.player[seat]}</span><strong>{wins}</strong></span>)}
         </div>
-        <GameArena label={copy.arena.label} waitingText={waitingText} failureText={copy.arena.failure}
-          focusHint={focusHint} instructionsId="game-instructions" snapshot={arenaSnapshot}
-          youSeat={state.youSeat} enabled={Boolean(enabled)}
-          bindings={bindings}
-          onDirection={(direction) => actions.movement(direction)} onBomb={() => actions.placeBomb()} />
+        <div className="arena-stage">
+          <GameArena label={copy.arena.label} waitingText={waitingText} failureText={copy.arena.failure}
+            focusHint={focusHint} instructionsId="game-instructions" snapshot={arenaSnapshot}
+            youSeat={state.youSeat} enabled={Boolean(enabled)}
+            bindings={bindings}
+            onDirection={(direction) => actions.movement(direction)} onBomb={() => actions.placeBomb()} />
+        </div>
         {ownActor && <OwnStatusBar actor={ownActor} copy={copy} />}
         <OwnPickupNotice state={state} copy={copy} />
-        <p id="game-instructions" className="game-instructions">{bindingsSummary(bindings, copy)}</p>
-        <div className="local-controls">
-          <Button className="controls-button" variant="subtle" color="dark" size="compact-sm"
-            onClick={() => setControlsOpen(true)}>{copy.controls.open}</Button>
-          <SoundControl state={state} copy={copy}
-            {...(presentationDeaths ? { presentationDeaths } : {})} />
+        <div className="arena-toolbar">
+          <p id="game-instructions" className="game-instructions">{bindingsSummary(bindings, copy)}</p>
+          <KeyboardHints bindings={bindings} copy={copy} />
+          <div className="local-controls">
+            <Button className="controls-button" variant="subtle" color="dark" size="compact-sm"
+              onClick={() => setControlsOpen(true)}>{copy.controls.open}</Button>
+            <SoundControl state={state} copy={copy}
+              {...(presentationDeaths ? { presentationDeaths } : {})} />
+          </div>
         </div>
       </div>
       <aside className="control-column">

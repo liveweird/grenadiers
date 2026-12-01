@@ -12,10 +12,12 @@
   "lobby": {
     "title": "Meet in the courtyard",
     "explanation": "Create a room and share its invitation, or enter the code from your friend. Set the rules together before the match.",
+    "quickPlay": "Quick play",
     "create": "Create room",
     "or": "or",
     "code": "Room code",
     "codeHint": "Use eight letters or digits from the invitation.",
+    "joinTitle": "Join a room",
     "join": "Join room"
   },
   "multiplayer": {
@@ -292,6 +294,7 @@
     "unsupported": "Use an arrow, letter, number, Space, or Enter without modifier keys.",
     "restore": "Restore defaults",
     "done": "Done",
+    "move": "Move",
     "actions": {
       "north": "North",
       "east": "East",

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { ArenaControls } from './controls'
 import type { ArenaRenderer } from './renderer'
 import type { GameArenaProps } from './types'
@@ -151,7 +152,10 @@ export function GameArena(props: GameArenaProps) {
   return (
     <div
       className="game-arena"
-      style={snapshot ? { aspectRatio: `${snapshot.state.arena.width} / ${snapshot.state.arena.height}` } : undefined}
+      style={snapshot ? {
+        aspectRatio: `${snapshot.state.arena.width} / ${snapshot.state.arena.height}`,
+        '--arena-ratio': snapshot.state.arena.width / snapshot.state.arena.height,
+      } as CSSProperties : undefined}
       role="region"
       aria-label={props.label}
       aria-describedby={props.instructionsId}

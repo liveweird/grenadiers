@@ -1,4 +1,4 @@
-import { Container, Group, SegmentedControl, Text, Title } from '@mantine/core'
+import { Group, SegmentedControl, Text, Title } from '@mantine/core'
 import { useTranslation } from 'react-i18next'
 import { Diagnostics } from './Diagnostics'
 import { GamePanel } from './game/client/GamePanel'
@@ -10,8 +10,8 @@ export function App() {
   const { t, i18n } = useTranslation()
 
   return (
-    <main>
-      <Container size="xl" className="page-frame">
+    <main className="app-main">
+      <div className="page-frame">
         <header className="site-header">
           <div className="brand-copy">
             <Title order={1} className="brand-heading">
@@ -33,7 +33,7 @@ export function App() {
         </header>
         <GamePanel />
         <Diagnostics />
-      </Container>
+      </div>
     </main>
   )
 }

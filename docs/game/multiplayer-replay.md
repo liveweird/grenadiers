@@ -164,3 +164,8 @@ rules. This changes no public frame shape and does not enable production recordi
 Run `cargo test -p grenadiers-server replay_v4 --no-fail-fast` for the focused verification suite.
 The [runtime guide](multiplayer-runtime.md) owns physical settlement; the
 [CPU guide](multiplayer-cpu.md) owns observation and policy boundaries.
+
+Private format41 retains gameplay21, generator7, pit-layout2, ContactV2 and CPU68/62/70, selecting
+sight-limited pursuit and deterministic patrol through mob navigation5. It rejects navigation4
+and format40 envelopes; Replay40 remains an immutable navigation4 reader. Settings updates,
+automatic rounds and rematches retain the selected navigation identity. No wire fields change.

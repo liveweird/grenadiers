@@ -28,8 +28,20 @@ without a hard wall. See [generation](generation.md) and the [live arena example
 
 ## Movement and combat
 
-Mobs move at 1.5 cells/second and chase the nearest reachable living, uncloaked player,
-using round priority for ties. Shared blast geometry guides bomb avoidance. Fixed-point
+Mobs move at 1.5 cells/second. Navigation5 chases only a living, uncloaked player in the same
+logical row or column with a clear corridor. Walls, soft blocks, bombs and unlit Oil block sight,
+including at the target cell. The nearest visible player wins, with round priority for ties.
+There is no pursuit around corners or remembered last-seen position. Sight works in both directions.
+
+With no safe direct chase, mobs patrol through local safe exits, avoiding immediate reversal
+when a nonreverse exit is available. Choices are deterministic and consume no random draws.
+Turns occur at cell centers; an unfinished leg may complete after sight is lost, but no later
+turn follows the hidden player. A dynamically blocked leg retreats to an accessible center.
+Same-cell targets stop ordinary pursuit while contact damage remains active. Patrol and pursuit
+use the same speed and collision constraints. Fire, blast danger, Pending Oil and pits can rule
+out movement even when they do not occlude sight.
+
+Shared blast geometry guides bomb avoidance. Fixed-point
 collision and committed retreat anchors prevent wall crossing. Navigation3 can cross multiple
 future blast cells to reach refuge before stationary timed bombs detonate. It accounts for whole
 mob footprints, fuse deadlines and chain ignition rather than requiring the first neighbouring
@@ -37,7 +49,8 @@ cell to be outside every future blast. Turns remain aligned to cell centers and 
 or obstructions are rechecked. Navigation4 retains these escapes and stops ordinary pursuit when
 a mob reaches its target cell. Stationary contact still deals damage; if the target leaves or dies,
 the next update can choose a new direction. A reached target cannot select an unreachable
-neighbor and strand the mob against a wall.
+neighbor and strand the mob against a wall. Navigation5 retains these escape/contact guarantees
+while replacing ordinary global pursuit with sight and patrol.
 
 The temporal search shares a bounded work allowance. Concealed/Pending Oil uses conservative
 potential blast geometry; Pending cells cannot be used as transit or refuge. Unrelated flames
@@ -68,8 +81,8 @@ obstructed. `State::mobs()` omits pursuit targets, paths and private thaw deadli
 Rules8 retains its periodic 1–8-mob lifecycle and finite `State::lairs()` view for historical
 contracts/replay7. Rules9 and rules10 use the separate view. Mob AI has its own immutable identity: all existing rules
 constructors and replay8 retain navigation1; replay9/10 retain navigation2. Live construction
-explicitly selects navigation4 through private replay40, with unchanged CPU68/62/70.
-Archived replay39 retains navigation3; private replay11 binds CPU26 and replay12 binds CPU27 under gameplay18. Replay13 binds
+explicitly selects navigation5 through private replay41, with unchanged CPU68/62/70.
+Archived replay40 retains navigation4; replay39 retains navigation3; private replay11 binds CPU26 and replay12 binds CPU27 under gameplay18. Replay13 binds
 gameplay19 with CPU27 on Easy/Standard and CPU28 on Hard; replay14 retains navigation3
 and advances Hard to CPU29. Replay15 retains navigation3 and binds Easy/Standard31 or Hard32. Replay16 retains navigation3 and binds
 Easy/Standard33 or Hard34 with certified one-update pickup handoffs. Replay17 retains navigation3 and binds

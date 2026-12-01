@@ -21,6 +21,7 @@ pub(super) fn assert_identity(
             == SpikePitLayoutPolicy::LairClearanceV2
         && simulation.state.rules().punch_activation_policy() == PunchActivationPolicy::ContactV2
         && inspection.mob_navigation == navigation
+        && simulation.state.rules().mob_navigation_policy() == navigation
         && inspection
             .lifecycle
             .settings()

@@ -21,6 +21,8 @@ pub const MOB_UNITS_PER_SECOND: u16 = 1_536;
 mod damage;
 #[path = "lair_navigation.rs"]
 mod navigation;
+#[path = "lair_sight_navigation.rs"]
+mod sight_navigation;
 #[path = "lair_spike_navigation.rs"]
 mod spike_navigation;
 pub(crate) use navigation::{
@@ -189,14 +191,23 @@ impl LairState {
                 .collect::<BTreeSet<_>>()
         });
         let navigation_danger = timed_danger.as_ref().unwrap_or(&danger);
-        let searches = navigation::target_searches(
-            world,
-            actors,
-            target_order,
-            tick,
-            navigation_danger,
-            spike_pits,
-        );
+        let sight_targets = if self.navigation_policy == MobNavigationPolicy::SightPatrolV5 {
+            sight_navigation::targets(actors, target_order, tick)
+        } else {
+            Vec::new()
+        };
+        let searches = if self.navigation_policy == MobNavigationPolicy::SightPatrolV5 {
+            Vec::new()
+        } else {
+            navigation::target_searches(
+                world,
+                actors,
+                target_order,
+                tick,
+                navigation_danger,
+                spike_pits,
+            )
+        };
         self.mobs
             .iter_mut()
             .map(|mob| {
@@ -210,6 +221,7 @@ impl LairState {
                     navigation::NavigationParameters {
                         tick,
                         policy: self.navigation_policy,
+                        sight_targets: &sight_targets,
                     },
                     &mut budget,
                 )

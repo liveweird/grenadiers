@@ -38,9 +38,10 @@ impl<'a> NavigationHazards<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct NavigationParameters {
+pub(super) struct NavigationParameters<'a> {
     pub(super) tick: Tick,
     pub(super) policy: MobNavigationPolicy,
+    pub(super) sight_targets: &'a [super::sight_navigation::SightTarget],
 }
 
 pub(super) fn target_searches(
@@ -103,7 +104,7 @@ pub(super) fn advance_mob(
     hazards: NavigationHazards<'_>,
     searches: &[(usize, Distances)],
     frozen: bool,
-    parameters: NavigationParameters,
+    parameters: NavigationParameters<'_>,
     budget: &mut WorkBudget,
 ) -> MovementTrace {
     let mut trace = MovementTrace::new(mob.position);
@@ -171,10 +172,14 @@ fn choose_direction(
     hazards: NavigationHazards<'_>,
     searches: &[(usize, Distances)],
     cell: CellId,
-    parameters: NavigationParameters,
+    parameters: NavigationParameters<'_>,
     budget: &mut WorkBudget,
 ) -> Option<u8> {
-    let NavigationParameters { tick, policy } = parameters;
+    let NavigationParameters {
+        tick,
+        policy,
+        sight_targets,
+    } = parameters;
     if policy.has_escape_navigation()
         && let Some(pits) = hazards.spike_pits
         && let Some(direction) =
@@ -249,6 +254,23 @@ fn choose_direction(
         mob.retreat_anchor = Some(mob.leg_origin);
         return Some(direction_index(opposite(mob.heading)));
     }
+    if policy == MobNavigationPolicy::SightPatrolV5
+        && mob.position != Position::center(cell)
+        && let Some(origin) = mob.leg_origin.cell()
+    {
+        let destination = super::adjacent(origin, direction_index(mob.heading));
+        if !super::spike_navigation::traversable(
+            destination,
+            world,
+            hazards.danger,
+            hazards.spike_pits,
+            tick,
+        ) {
+            mob.heading = opposite(mob.heading);
+            mob.retreat_anchor = Some(mob.leg_origin);
+            return Some(direction_index(mob.heading));
+        }
+    }
     if mob.position != Position::center(cell) {
         return Some(direction_index(mob.heading));
     }
@@ -262,6 +284,17 @@ fn choose_direction(
                 tick,
             )
         });
+    }
+    if policy == MobNavigationPolicy::SightPatrolV5 {
+        return super::sight_navigation::choose_direction(
+            cell,
+            mob.heading,
+            world,
+            hazards.danger,
+            hazards.spike_pits,
+            sight_targets,
+            tick,
+        );
     }
     searches
         .iter()

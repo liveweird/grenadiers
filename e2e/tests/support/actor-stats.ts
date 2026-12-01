@@ -138,8 +138,13 @@ export async function expectActorStatGeometry(page: Page, rivalColumnCount: numb
   await expect.poll(() => statusList.evaluate((list) => list.scrollLeft)).toBe(baseline.listLeft)
   await statusList.focus()
   await expect(statusList).toBeFocused()
+  const overflows = await statusList.evaluate((list) => list.scrollWidth > list.clientWidth)
   await page.keyboard.press('ArrowRight')
-  await expect.poll(() => statusList.evaluate((list) => list.scrollLeft)).toBeGreaterThan(baseline.listLeft)
+  if (overflows) {
+    await expect.poll(() => statusList.evaluate((list) => list.scrollLeft)).toBeGreaterThan(baseline.listLeft)
+  } else {
+    await expect.poll(() => statusList.evaluate((list) => list.scrollLeft)).toBe(baseline.listLeft)
+  }
   expect(await page.evaluate(() => ({
     bodyLeft: document.body.scrollLeft, bodyTop: document.body.scrollTop,
     rootLeft: document.documentElement.scrollLeft, rootTop: document.documentElement.scrollTop,

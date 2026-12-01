@@ -56,6 +56,8 @@
   .match-strip { gap: .375rem; margin-block-end: .375rem; }
   .match-score { border: 0; border-inline-start: 2px solid var(--color-border-subtle); border-radius: 0; padding: 0 .25rem; font-size: .625rem; }
   .match-score .player-mark { display: none; }
+  .game-shell[data-play-mode='true'] .match-score .player-mark { display: inline-block; grid-column: 1 / -1; justify-self: center; inline-size: .375rem; block-size: .375rem; }
+  .game-shell[data-play-mode='true'] .match-score strong { justify-self: center; }
   .game-shell[data-play-mode='true'] .match-score > span:not(.player-mark) { display: none; }
   .match-score > span:not(.player-mark), .match-score strong { grid-column: 1 / -1; }
   .match-clock { padding-inline: 0; }

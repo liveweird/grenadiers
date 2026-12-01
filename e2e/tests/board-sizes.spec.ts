@@ -3,6 +3,7 @@ import type { BoardSize, Difficulty, Seat } from '../../web/src/game/v21/schema'
 import { expectPaintedCanvas, latestSnapshot, observeGame, visibleActor,
   type ObservedGame } from './support/duel'
 import { admissionBaseline, disconnectTransport, installTransportProbe } from './support/reconnect'
+import { withMatchPanel } from './support/match-panel'
 import { openSettings } from './support/settings'
 
 type Controller = 'human' | 'cpu'
@@ -278,11 +279,11 @@ test('a small four-human room reconnects and rematches without changing geometry
       { seat: 'three', alive: false }, { seat: 'four', alive: true },
     ])
     const completedRound = completed.room.roundId
-    await Promise.all(group.pages.map(async (page) => {
+    await Promise.all(group.pages.map((page) => withMatchPanel(page, async () => {
       const rematch = page.getByRole('button', { name: 'Play again', exact: true })
       await expect(rematch).toBeEnabled({ timeout: 10_000 })
       await rematch.click()
-    }))
+    })))
     await Promise.all(group.games.map((game) =>
       expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
     for (const game of group.games) {

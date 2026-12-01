@@ -12,8 +12,12 @@ and restores focus to the opener. A screenshot records each closed layout.
 
 Four real browser contexts create, join, and start one authoritative match at the supported viewport
 sizes. Every player keeps the courtyard, eight-field own-status bar, keyboard button, and sound
-control inside the initial viewport without document scrolling. Screenshots record the live four-seat
-score strip and each player's private HUD.
+control inside the initial viewport without document scrolling. The 1440×900 client also verifies the
+projected playable board occupies at least 820×570 pixels, rather than merely checking the canvas.
+The match-and-players panel exposes the complete roster and restores focus to its opener when closed.
+Screenshots record the live four-seat score strip and each player's private HUD.
 The narrow client then duplicates rendered status entries and displays a pickup notice to stress the
 bounded horizontal inventory region: every timer remains present and reachable while the arena and
-local controls stay fixed in view.
+local controls stay fixed in view. At 320×568 and 200% root text size, the arena, own-status HUD, and
+match-panel toggle remain initially visible; the full-height panel keeps Leave room reachable and
+returns focus when dismissed.

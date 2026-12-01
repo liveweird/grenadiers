@@ -1,3 +1,4 @@
+import { withMatchPanel } from './support/match-panel'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import { latestSnapshot, observeGame, visibleActor, type ObservedGame } from './support/duel'
 import { admissionBaseline, disconnectTransport, installTransportProbe } from './support/reconnect'
@@ -205,12 +206,12 @@ test('four humans share the four-seat lobby at 320 pixels', async ({ browser }) 
     }
 
     await Promise.all(group.pages.map((page) =>
-      expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible()))
-    await group.pages[3].getByRole('button', { name: 'Play again', exact: true }).click()
+      withMatchPanel(page, () => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible())))
+    await withMatchPanel(group.pages[3], () => group.pages[3].getByRole('button', { name: 'Play again', exact: true }).click())
     await expect.poll(() => latestSnapshot(group.games[0])?.room.seats[3]?.rematchReady).toBe(true)
     expect(latestSnapshot(group.games[0])?.room.phase.type).toBe('matchResult')
     await Promise.all(group.pages.slice(0, 3).map((page) =>
-      page.getByRole('button', { name: 'Play again', exact: true }).click()))
+      withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
     await Promise.all(group.games.map((game) => expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
     for (const game of group.games) {
       const reset = latestRoom(game)!

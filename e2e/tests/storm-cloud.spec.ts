@@ -1,3 +1,4 @@
+import { withMatchPanel } from './support/match-panel'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import type { GameServerMessage, StormCloudView } from '../../web/src/game/v21/schema'
 import { expectPaintedCanvas, latestSnapshot, observeGame, type ObservedGame } from './support/duel'
@@ -155,8 +156,8 @@ test('enabled storm cloud moves in one shared rendered world and survives reconn
         expect.poll(() => latestSnapshot(game)?.room.phase.type).toBe('matchResult')))
       const completedRoundId = latestSnapshot(group.games[0])!.room.roundId
       await Promise.all([
-        group.pages[0].getByRole('button', { name: 'Play again', exact: true }).click(),
-        group.pages[1].getByRole('button', { name: 'Zagraj ponownie', exact: true }).click(),
+        withMatchPanel(group.pages[0], () => group.pages[0].getByRole('button', { name: 'Play again', exact: true }).click()),
+        withMatchPanel(group.pages[1], () => group.pages[1].getByRole('button', { name: 'Zagraj ponownie', exact: true }).click()),
       ])
       await Promise.all(group.games.map((game) =>
         expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))

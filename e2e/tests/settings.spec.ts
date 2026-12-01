@@ -1,3 +1,4 @@
+import { withMatchPanel } from './support/match-panel'
 import { openSettings, selectClassicSettings } from './support/settings'
 import { expect, test, type Page } from '@playwright/test'
 import { expectPaintedCanvas, latestSnapshot, observeGame, type ObservedGame } from './support/duel'
@@ -171,8 +172,8 @@ test('two browsers share configured rules that drive speed, fuse and match targe
       .toHaveText('Player two wins the match with one round win.')))
 
     await Promise.all([one, two].map((page) =>
-      expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeEnabled({ timeout: 10_000 })))
-    await Promise.all([one, two].map((page) => page.getByRole('button', { name: 'Play again', exact: true }).click()))
+      withMatchPanel(page, () => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeEnabled({ timeout: 10_000 }))))
+    await Promise.all([one, two].map((page) => withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
     await Promise.all(games.map((game) => expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
     expect(latestRoom(games[0])?.settings).toEqual(restored)
     await openSettings(one)

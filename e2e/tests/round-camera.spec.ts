@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { latestSnapshot, observeGame } from './support/duel'
+import { withMatchPanel } from './support/match-panel'
 import { selectClassicSettings } from './support/settings'
 import { observeBrowserPolicy } from './support/browser-policy'
 
@@ -87,7 +88,7 @@ test('real snapshot-free countdowns produce camera intros on the first and subse
     }
     expect(errors).toEqual([])
     expect(policy.violations).toEqual([])
-    await one.getByRole('button', { name: 'Leave room', exact: true }).click()
-    await two.getByRole('button', { name: 'Leave room', exact: true }).click()
+    await withMatchPanel(one, () => one.getByRole('button', { name: 'Leave room', exact: true }).click())
+    await withMatchPanel(two, () => two.getByRole('button', { name: 'Leave room', exact: true }).click())
   } finally { await Promise.all(contexts.map((owned) => owned.close())) }
 })

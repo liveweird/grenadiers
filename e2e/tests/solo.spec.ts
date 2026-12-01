@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import { latestSnapshot, observeGame, visibleActor, type ObservedGame } from './support/duel'
 import { admissionBaseline, disconnectTransport, installTransportProbe } from './support/reconnect'
 import { gameFrames, openGame, sendGame } from './support/game'
+import { openMatchPanel, withMatchPanel } from './support/match-panel'
 import { openSettings } from './support/settings'
 
 const latestRoom = (game: ObservedGame) => game.frames.filter((frame) =>
@@ -104,6 +105,7 @@ test('an Easy solo player completes, rematches, reconnects and leaves a real CPU
     const winnerLabel = winner === 'one' ? 'Player one' : 'CPU opponent'
     await expect(player.getByRole('status')).toHaveText(`${winnerLabel} wins the match with one round win.`)
 
+    await openMatchPanel(player)
     const rematch = player.getByRole('button', { name: 'Play again', exact: true })
     await expect(rematch).toBeEnabled({ timeout: 10_000 })
     await rematch.click()
@@ -126,9 +128,9 @@ test('an Easy solo player completes, rematches, reconnects and leaves a real CPU
     expect(latestRoom(game)?.seats[1]).toMatchObject({
       controller: { type: 'cpu', difficulty: 'easy' }, connection: { type: 'serverControlled' },
     })
-    await expect(player.getByText('Private solo match · Easy CPU', { exact: true })).toBeVisible()
+    await withMatchPanel(player, () => expect(player.getByText('Private solo match · Easy CPU', { exact: true })).toBeVisible())
 
-    await player.getByRole('button', { name: 'Leave room', exact: true }).click()
+    await withMatchPanel(player, () => player.getByRole('button', { name: 'Leave room', exact: true }).click())
     await expect(player.getByRole('button', { name: 'Play solo against CPU', exact: true })).toBeEnabled()
     const staleJoin = await sendGame(authority, { type: 'joinRoom', roomCode: created.roomCode })
     await expect.poll(() => gameFrames(authority)).toContainEqual({

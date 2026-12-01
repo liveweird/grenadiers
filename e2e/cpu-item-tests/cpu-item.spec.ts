@@ -1,3 +1,4 @@
+import { openMatchPanel } from '../tests/support/match-panel'
 import { expect, test } from '@playwright/test'
 import { latestSnapshot, observeGame, visibleActor } from '../tests/support/duel'
 import { openSettings } from '../tests/support/settings'
@@ -54,6 +55,7 @@ test('native CPU collects Wall Pass with all items enabled and renders its publi
   { timeout: 90_000 }).toBe(true)
   await expect.poll(() => visibleActor(latestSnapshot(game), 'two')?.inventory.equipment)
     .toBe('wallPass')
+  await openMatchPanel(page)
   const cpuPlayer = page.getByRole('list', { name: 'Players' }).getByRole('listitem')
     .filter({ has: page.getByText('CPU opponent', { exact: true }) })
   await expect(cpuPlayer).toHaveCount(1)

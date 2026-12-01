@@ -76,7 +76,7 @@ test('two players complete a rendered keyboard duel with shared authoritative re
     await arena.click()
     await one.keyboard.down('ArrowRight')
     await expect.poll(() => actor()?.position.x, { intervals: [20] }).toBeGreaterThan(1900)
-    await one.getByRole('button', { name: 'Leave room', exact: true }).focus()
+    await one.getByRole('button', { name: 'Open match panel', exact: true }).focus()
     await one.keyboard.up('ArrowRight')
     const beforeBlurRevision = latestSnapshot(games[0])!.room.revision
     await expect.poll(() => latestSnapshot(games[0])!.room.revision).toBeGreaterThan(beforeBlurRevision + 2)

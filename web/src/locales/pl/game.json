@@ -83,7 +83,11 @@
   "panel": {
     "open": "Otwórz ustawienia",
     "hide": "Ukryj ustawienia",
-    "close": "Zamknij ustawienia"
+    "close": "Zamknij ustawienia",
+    "match": "Mecz",
+    "matchTitle": "Mecz i gracze",
+    "openMatch": "Otwórz panel meczu",
+    "closeMatch": "Zamknij panel meczu"
   },
   "pickups": {
     "bombCapacity": "Limit bomb",

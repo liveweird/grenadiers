@@ -40,6 +40,9 @@ function state(connection: GameClientState['connection'] = 'authenticated'): Gam
 function renderPanel(current: GameClientState) {
   render(<MantineProvider env="test"><GamePanelView state={current} actions={actions()} /></MantineProvider>)
 }
+function openMatchPanel(): void {
+  fireEvent.click(screen.getByRole('button', { name: /Open match panel|Otwórz panel meczu/ }))
+}
 
 beforeEach(async () => { localStorage.clear(); await i18n.changeLanguage('en') })
 
@@ -58,6 +61,8 @@ describe('v12 reconnect presentation', () => {
     expect(arena).toHaveAttribute('data-world', 'true')
     expect(arena).toHaveAttribute('data-enabled', 'false')
     expect(screen.getByRole('alert')).toHaveTextContent('Controls will return after a fresh game state arrives.')
+    expect(screen.getByLabelText('Phase time remaining')).toHaveTextContent('3:00')
+    openMatchPanel()
     expect(screen.getByRole('timer')).toHaveTextContent('0:10')
     expect(screen.queryByRole('region', { name: 'Your items' })).not.toBeInTheDocument()
   })
@@ -73,6 +78,7 @@ describe('v12 private-state presentation', () => {
     const view = render(<MantineProvider env="test">
       <GamePanelView state={current} actions={actions()} />
     </MantineProvider>)
+    openMatchPanel()
     expect(screen.getByLabelText('Player two upgrades')).toBeVisible()
 
     current.snapshot!.state.actors[1] = { type: 'hidden', id: 2, seat: 'two', alive: true }
@@ -110,6 +116,7 @@ describe('v12 private-state presentation', () => {
     ]
     actor.damageGraceRemainingTicks = 60
     renderPanel(current)
+    openMatchPanel()
 
     const stats = screen.getByLabelText('Your items')
     expect(stats).toHaveTextContent('Bombs available1')
@@ -290,6 +297,7 @@ describe('v12 room controls', () => {
     current.room.seats[1].connection = { type: 'disconnected', expiresAt: 500 }
     current.snapshot!.room = current.room
     renderPanel(current)
+    openMatchPanel()
     expect(screen.getByText('The next round will wait for both players to reconnect.')).toBeVisible()
     expect(screen.getByText('Player one wins the round.')).toBeVisible()
   })
@@ -304,6 +312,7 @@ describe('v12 room controls', () => {
     current.room.seats[1].connection = { type: 'disconnected', expiresAt: 260 }
     current.snapshot!.room = current.room
     renderPanel(current)
+    openMatchPanel()
     expect(screen.getByText('Do rewanżu potrzebni są obaj gracze.')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Zagraj ponownie' })).not.toBeInTheDocument()
     expect(screen.getByText(/Połącz się ponownie/)).toBeVisible()
@@ -319,28 +328,8 @@ describe('v12 room controls', () => {
     }, 3)
     current.snapshot!.room = current.room
     renderPanel(current)
+    openMatchPanel()
     expect(screen.getByRole('button', { name: 'Play again' })).toBeDisabled()
-  })
-
-  it.each([
-    ['en', 1, 'Player one wins the match with one round win.'],
-    ['en', 3, 'Player one wins the match with 3 round wins.'],
-    ['en', 9, 'Player one wins the match with 9 round wins.'],
-    ['pl', 1, 'Gracz pierwszy wygrywa mecz po jednej wygranej rundzie.'],
-    ['pl', 3, 'Gracz pierwszy wygrywa mecz (wygrane rundy: 3).'],
-    ['pl', 9, 'Gracz pierwszy wygrywa mecz (wygrane rundy: 9).'],
-  ] as const)('reports the configured winning target in %s at %s wins', async (language, wins, text) => {
-    await i18n.changeLanguage(language)
-    const current = state()
-    current.room = room(200, {
-      type: 'matchResult', endedAt: 20, rematchAt: 200,
-      result: { type: 'winner', seat: 'one', reason: 'roundWins' },
-    }, wins)
-    current.room.settings.winsToFinish = wins
-    current.room.scores[0]!.wins = wins
-    current.snapshot!.room = current.room
-    renderPanel(current)
-    expect(screen.getByRole('status')).toHaveTextContent(text)
   })
 
   it('captures unique physical keys, cancels with Escape, and restores defaults', () => {

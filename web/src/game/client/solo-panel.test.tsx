@@ -74,6 +74,9 @@ it.each([
 ] as const)('renders the server-provided %s %s difficulty', async (language, difficulty, label, cpu) => {
   await i18n.changeLanguage(language)
   render(<MantineProvider env="test"><GamePanelView state={soloState(difficulty)} actions={actions()} /></MantineProvider>)
+  fireEvent.click(screen.getByRole('button', {
+    name: language === 'en' ? 'Open match panel' : 'Otwórz panel meczu',
+  }))
   expect(screen.getByText(label)).toBeVisible()
   expect(screen.getByRole('list', { name: language === 'en' ? 'Players' : 'Gracze' })).toHaveTextContent(cpu)
 })
@@ -86,6 +89,9 @@ it.each([
   const controls = actions()
   render(<MantineProvider env="test"><GamePanelView state={soloState()} actions={controls} /></MantineProvider>)
   expect(screen.getByRole('region', { name: label })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {
+    name: language === 'en' ? 'Open match panel' : 'Otwórz panel meczu',
+  }))
   expect(screen.getByText(outcome)).toBeVisible()
   expect(screen.queryByText('ABCDEFGH')).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: rematch }))

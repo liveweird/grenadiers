@@ -97,3 +97,5 @@ It replaces the ordinary pillar visual at that cell without changing the indestr
 
 Run `cargo test -p grenadiers-core --locked lair --lib` and repeat with `--release` for focused
 lifecycle, movement, death, obstruction, allocation and rollback regressions.
+
+See the [dated sight-patrol validation](../history/mob-sight-2026-12-02.md) for the fixed reference comparison and compatibility checks.

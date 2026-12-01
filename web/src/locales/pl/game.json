@@ -12,10 +12,12 @@
   "lobby": {
     "title": "Spotkajcie się na dziedzińcu",
     "explanation": "Utwórz pokój i udostępnij zaproszenie albo wpisz kod otrzymany od znajomego. Ustalcie zasady przed meczem.",
+    "quickPlay": "Szybka gra",
     "create": "Utwórz pokój",
     "or": "lub",
     "code": "Kod pokoju",
     "codeHint": "Wpisz osiem liter lub cyfr z zaproszenia.",
+    "joinTitle": "Dołącz do pokoju",
     "join": "Dołącz do pokoju"
   },
   "multiplayer": {
@@ -292,6 +294,7 @@
     "unsupported": "Użyj strzałki, litery, cyfry, spacji lub Enter bez klawiszy modyfikujących.",
     "restore": "Domyślne",
     "done": "Gotowe",
+    "move": "Ruch",
     "actions": {
       "north": "Północ",
       "east": "Wschód",

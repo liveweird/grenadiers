@@ -13,6 +13,7 @@ type Props = {
 
 export function SettingsPane({ children, copy, id, opened, title, onClose }: Props) {
   return <Modal opened={opened} onClose={onClose} title={title} keepMounted
+    transitionProps={{ transition: 'fade', duration: 120 }}
     closeButtonProps={{ 'aria-label': copy.panel.close }}
     classNames={{ inner: 'settings-pane-shell', content: 'settings-pane',
       header: 'settings-pane-header', body: 'settings-pane-body' }}>

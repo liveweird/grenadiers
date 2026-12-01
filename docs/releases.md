@@ -97,6 +97,44 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.33 — 2026-12-01
+
+The courtyard interface uses a consistent slate-and-brass frame with separate quick-play,
+solo and join paths, compact scores, binding-derived key hints and a horizontally bounded
+inventory. The arena fits both available dimensions; settings preserve drafts and keyboard
+focus, and compact screens retain access to the full room roster. See the
+[dated presentation review](history/ui-redesign-2026-12-01.md) for screenshots and design details.
+
+Release audits also required compatible lock updates for `url`/`form_urlencoded`, `cross-spawn`
+and `ws`, and a fresh Debian runtime layer. Direct manifests, dependency edges, game rules,
+CPU policies, protocol21 and sprite artwork remain unchanged. No overrides or advisory ignores
+were added. Moderate lint-tool advisories remain tracked in the backlog; HIGH/CRITICAL gates pass.
+
+### Verification
+
+- Reviewed runtime source: `ef36431b45b26b9f1f6cc9374e5fa99f96316412`. The UI and dependency
+  changes received separate independent review. Type checks, lint, unused-code checks, generated
+  contracts, scenario mappings and repository guards pass with unchanged limits.
+- All 7,441 frontend cases pass in two explicit groups: 7,434 under shuffled coverage (173 files,
+  303.53s) and seven generator cases in isolation (8.92s). Coverage is 95.52% lines, 92.54%
+  statements, 91.79% functions and 88.88% branches. An earlier concurrent image build caused a
+  generator timeout; partitioning retained every case and every existing threshold.
+- Ordinary server regression tests pass in debug and release: 881 cases per profile, including
+  real sockets and database configuration. The unchanged exhaustive item-mask sweep and five
+  isolated CPU timing workloads retain their earlier acceptance; no game-policy changes require
+  repeating them for the UI or SQLx URL dependency fix.
+- The production bundle stays within existing compressed budgets: JavaScript 399,368/400,000
+  bytes and CSS 16,962/20,000 bytes. Native Cargo and npm audits pass their configured gates.
+- Accepted image `sha256:2d055f038643fe5b5789dd8fdd136626e0feb5c89b41161906cc3697f3923650`
+  carries version 1.3.33 and the reviewed source label. Pinned Trivy 0.74.0 reports zero fixable
+  HIGH/CRITICAL findings after refreshing cached Debian packages. Local Compose health/readiness
+  and exact image identity pass. Kubernetes manifests are unchanged; no duplicate platform
+  rollout or remote CI run is required for this presentation change.
+- All nine deployed Chromium scenarios pass: four UI/accessibility/text-resizing cases (6.1s)
+  and five live duel, solo/reconnect/rematch, Polish and viewport cases (49.2s). The complete
+  four-player HUD and expanded inventory stay contained at every supported size. All nine served
+  files match the built bytes, with CSP, `nosniff` and immutable asset caching preserved.
+
 ## v1.3.32 — 2026-11-05
 
 Monsters already in their target cell now stop ordinary pursuit instead of treating an

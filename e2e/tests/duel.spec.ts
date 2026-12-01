@@ -63,7 +63,8 @@ test('two players complete a rendered keyboard duel with shared authoritative re
       }
     }
     await two.setViewportSize({ width: 320, height: 844 })
-    expect(await two.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+    // Container-query layout and the canvas ResizeObserver settle after the viewport event.
+    await expect.poll(() => two.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
     await expectActorStatGeometry(two, 2)
     await two.screenshot({ path: testInfo.outputPath('running-320.png'), fullPage: true })
     await two.setViewportSize({ width: 390, height: 844 })

@@ -12,8 +12,15 @@ room creation before admission and shared gameplay rules afterward. The panel sc
 retains unapplied drafts, contains keyboard focus and closes with Escape; focus returns to its
 opener. Opening settings suspends arena input while the match clock continues.
 
-On narrow screens, the item bar scrolls horizontally within its own bounded region so additional
-effects do not displace the courtyard or local keyboard/sound controls. Long room details and
+The interface uses a dark slate frame, brass primary actions and the original pixel artwork.
+Quick play, solo difficulty and joining by invitation are separate groups. A valid invitation
+can be submitted with Enter. The compact scoreboard distinguishes seats by name, shape and
+color; keyboard hints reflect the current bindings rather than assuming the defaults.
+
+The arena takes the space left after its scoreboard and compact toolbar. It fits its available
+width and height at the authoritative board ratio. The item bar scrolls horizontally within its
+own bounded region so additional effects do not displace the courtyard or local keyboard/sound
+controls. Narrow screens stack the room panel below the arena. Long room details and
 expanded diagnostics also remain inside bounded panels. Supported checks cover 1440×900,
 1024×768, 390×844 and 320×568, including a painted four-player arena and a dense inventory.
 
@@ -83,7 +90,7 @@ actual native sockets, keyboard events, and compositor screenshots, plus Axe che
 lobby, waiting, running, and result. See [verification](../verification.md) for observed results.
 
 Earlier item-release screenshots remain in [presentation history](../history/browser-presentation.md).
-Current accepted layouts are linked from the [release record](../releases.md#v1321--2026-11-02).
+The interface redesign is documented in [presentation history](../history/ui-redesign-2026-12-01.md).
 
 All Playwright configurations disable raw framework traces because personal admission
 frames contain capabilities. Failure screenshots, public reports, and redacted summaries remain.

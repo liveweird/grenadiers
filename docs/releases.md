@@ -97,6 +97,41 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.35 — 2026-12-02
+
+Mobs pursue only living, uncloaked players visible along an unobstructed cardinal line. Without
+such a target they patrol forward, left, right and finally reverse, while bomb and spike escape
+retain priority. Navigation5 is selected for new matches through private Replay41; Replay1–40,
+gameplay21, rules10 and Easy68/Standard62/Hard70 remain reproducible and unchanged. See the
+[dated sight-patrol record](history/mob-sight-2026-12-02.md) for the physical controls and fixed
+reference matrix.
+
+- Candidate source `c44368ef545423170683817d50282fd46b1a121e` produced image
+  `sha256:a8abb51ff834444a908d67f6eacfaa914a1b43167ecd890f73abb3f73c015804`;
+  its server binary SHA-256 is
+  `0141cb8d17e0cdbf7388c44e084ca08656b7f7bbff577468edded28907da7d3c`.
+  Pinned Trivy reports zero fixable HIGH/CRITICAL findings.
+- The accepted core/server evidence includes debug, release and instrumented coverage, strict
+  lint, Replay41 checks, isolated native CPU timing tests and the complete 48-case live reference
+  matrix. No coverage floor, exclusion, policy, protocol or archived replay was weakened.
+- The unchanged frontend suite passes all 7,448 cases with its existing coverage floors.
+  Compressed output remains within budget at 399,832/400,000 JavaScript bytes and
+  17,524/20,000 CSS bytes.
+- The refreshed generator7 complete-match fixture passes its browser scenario 1/1 in 68.188s
+  (68.531s report time), retaining the mutual draw, first-to-three match, rematch and HUD geometry
+  without overlapping players. The archived generator1 fixture remains unchanged.
+- The final isolated Kubernetes pod passes probes, served assets and exact server-binary identity.
+  Two earlier native WebSocket checks are reused because the final image has the same server
+  binary and runtime configuration. This is local exact-image acceptance, not a hosted rollout.
+
+The four-player viewport scenario passes, including a visually inspected Polish 320×568 capture
+at 200% root text. The test waits for repaint after responsive canvas resizing rather than
+capturing a cleared backing store. Both lair-browser cases pass, including movement, one mob per
+lair, reconnect and rematch. Local Compose port8085 runs this same immutable image without a
+fixture mount; health/readiness, both bundles, binary identity and two native WebSocket scenarios
+pass. The previous accepted
+v1.3.33 image remains available for rollback. No hosted service or image registry is claimed.
+
 ## v1.3.34 — 2026-12-02
 
 Starting a match expands the complete arena across the available viewport. Own inventory,

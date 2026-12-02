@@ -207,6 +207,12 @@ test('a running four-player HUD remains contained at every supported viewport', 
       expect(box!.y + box!.height).toBeLessThanOrEqual(column.y + column.height)
     }
     await narrow.screenshot({ path: testInfo.outputPath('running-320x568-dense-hud.png') })
+    await narrow.getByText('Polski', { exact: true }).click()
+    await expectInitiallyVisible(narrow.locator('.game-arena canvas'), narrow)
+    expect((await narrow.locator('.game-arena canvas').boundingBox())!.height).toBeGreaterThanOrEqual(100)
+    await expectInitiallyVisible(narrow.locator('.own-status-bar'), narrow)
+    await expectInitiallyVisible(narrow.locator('.match-panel-toggle'), narrow)
+    await narrow.screenshot({ path: testInfo.outputPath('running-320x568-polish-200-percent.png') })
   } finally {
     await Promise.all(contexts.map((context) => context.close()))
   }

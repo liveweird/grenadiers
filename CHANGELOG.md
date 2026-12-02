@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 1.3.35 — 2026-12-02
+
+- Keep long Polish inventory labels readable on compact screens and refresh complete-match acceptance for generator7 and non-overlapping players.
+
+- Limit monster pursuit to visible players in clear rows or columns, and patrol when sight is blocked.
+- Retain bomb/spike avoidance and archived replay behavior while selecting sight-patrol navigation for new matches.
+
 ## 1.3.34 — 2026-12-02
 
 - Expand the match arena across the viewport while keeping inventory, effect timers and controls visible.

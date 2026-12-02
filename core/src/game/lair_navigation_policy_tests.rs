@@ -48,6 +48,7 @@ fn rejected_mid_leg_escape_remains_pending_across_updates() {
             NavigationParameters {
                 tick: Tick(tick),
                 policy: MobNavigationPolicy::EscapeV2,
+                sight_targets: &[],
             },
             &mut budget,
         );
@@ -81,6 +82,7 @@ fn safe_current_center_on_either_side_clamps_then_resumes_perpendicularly() {
                 NavigationParameters {
                     tick: Tick(tick),
                     policy: MobNavigationPolicy::EscapeV2,
+                    sight_targets: &[],
                 },
                 &mut budget,
             );
@@ -106,6 +108,7 @@ fn safe_current_center_on_either_side_clamps_then_resumes_perpendicularly() {
             NavigationParameters {
                 tick: Tick(11),
                 policy: MobNavigationPolicy::EscapeV2,
+                sight_targets: &[],
             },
             &mut budget,
         );

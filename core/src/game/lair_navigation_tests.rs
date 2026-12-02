@@ -38,6 +38,7 @@ fn advance(
         NavigationParameters {
             tick: Tick(tick),
             policy,
+            sight_targets: &[],
         },
         &mut budget,
     );
@@ -144,4 +145,82 @@ fn danger_after_crossing_a_boundary_retreats_to_the_true_leg_origin_on_every_axi
 
 fn manhattan(left: Position, right: Position) -> u64 {
     i64::from(left.x).abs_diff(i64::from(right.x)) + i64::from(left.y).abs_diff(i64::from(right.y))
+}
+
+#[test]
+fn sight_patrol_retreats_from_a_dynamically_blocked_leg_on_both_sides_of_the_boundary() {
+    let destination = CellId::new(4, 3);
+    let world = crate::game::World::new(
+        crate::game::Arena::new(
+            crate::game::fixtures::classic_terrain(),
+            BTreeSet::from([destination]),
+            crate::game::fixtures::classic_spawns(),
+        )
+        .unwrap(),
+    );
+    let origin = Position::center(CellId::new(3, 3));
+    for offset in [100, 700] {
+        let position = Position {
+            x: origin.x + offset,
+            y: origin.y,
+        };
+        let mut mob = mob(position, Direction::East, origin);
+        mob.residual = 0;
+
+        advance(
+            &mut mob,
+            &world,
+            &BTreeSet::new(),
+            1,
+            MobNavigationPolicy::SightPatrolV5,
+        );
+
+        assert!(mob.position.x < position.x, "offset {offset}");
+        assert_eq!(mob.heading, Direction::West);
+        assert_eq!(mob.retreat_anchor, Some(origin));
+        for tick in 2..=40 {
+            advance(
+                &mut mob,
+                &world,
+                &BTreeSet::new(),
+                tick,
+                MobNavigationPolicy::SightPatrolV5,
+            );
+            if mob.position == origin {
+                break;
+            }
+        }
+        assert_eq!(mob.position, origin, "offset {offset}");
+    }
+}
+
+#[test]
+fn sight_patrol_does_not_retreat_for_a_block_beyond_the_next_center() {
+    let world = crate::game::World::new(
+        crate::game::Arena::new(
+            crate::game::fixtures::classic_terrain(),
+            BTreeSet::from([CellId::new(5, 3)]),
+            crate::game::fixtures::classic_spawns(),
+        )
+        .unwrap(),
+    );
+    let origin = Position::center(CellId::new(3, 3));
+    let position = Position {
+        x: origin.x + 700,
+        y: origin.y,
+    };
+    let mut mob = mob(position, Direction::East, origin);
+    mob.residual = 0;
+
+    advance(
+        &mut mob,
+        &world,
+        &BTreeSet::new(),
+        1,
+        MobNavigationPolicy::SightPatrolV5,
+    );
+
+    assert!(mob.position.x > position.x);
+    assert_eq!(mob.heading, Direction::East);
+    assert_eq!(mob.retreat_anchor, None);
 }

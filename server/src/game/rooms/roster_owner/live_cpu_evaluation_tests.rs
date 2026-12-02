@@ -6,7 +6,7 @@ use grenadiers_core::{
 use serde_json::json;
 
 use super::{
-    live_cpu_evaluation::{FULL_ROUND_CAP, run, run_archived_v39},
+    live_cpu_evaluation::{FULL_ROUND_CAP, run, run_archived_v39, run_archived_v40},
     live_cpu_evaluation_types::{EvaluationCase, ReferenceScript},
 };
 use crate::game::rooms::measurement;
@@ -35,7 +35,7 @@ fn standard_seed3_reached_target_navigation_physically_clears_the_archived_stall
         script: ReferenceScript::FixedIdle,
     };
     let archived = run_archived_v39(case, FULL_ROUND_CAP).unwrap();
-    let evidence = run(case, FULL_ROUND_CAP).unwrap();
+    let evidence = run_archived_v40(case, FULL_ROUND_CAP).unwrap();
     let measurement = &evidence.measurement.deterministic;
     let archived_measurement = &archived.measurement.deterministic;
     assert_eq!(archived_measurement.profile_version, 62);
@@ -278,7 +278,8 @@ fn live_difficulty_round_evaluation_measurement() {
         json!({
             "metadata": metadata,
             "identity": {
-                "replayFormat": 40,
+                "replayFormat": 41,
+                "mobNavigationVersion": 5,
                 "generatorVersion": 7,
                 "spikePitLayoutVersion": 2,
                 "gameplayVersion": 21,

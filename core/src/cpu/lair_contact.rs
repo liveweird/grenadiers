@@ -394,3 +394,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "lair_contact_rules_v9_tests.rs"]
 mod rules_v9_tests;
+
+#[cfg(test)]
+#[path = "lair_contact_sight_patrol_tests.rs"]
+mod sight_patrol_tests;

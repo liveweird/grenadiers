@@ -68,7 +68,8 @@
   .own-status-list { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior: contain; }
   .own-status-item { min-inline-size: 6rem; flex: 0 0 6rem; padding: .125rem .375rem; }
   .own-status-item .item-icon { display: none; }
-  .own-status-item small, .own-status-item strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .own-status-item small { white-space: normal; overflow-wrap: anywhere; }
+  .own-status-item strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .own-status-item strong { font-size: .75rem; }
   .own-pickup-notice { inset-block-start: 3.5rem; inset-inline-start: .5rem; max-inline-size: calc(100% - 1rem); }
   .game-shell[data-play-mode='true'] .own-pickup-notice > span { max-inline-size: 100%; overflow: hidden; padding-block: .125rem; text-overflow: ellipsis; white-space: nowrap; }

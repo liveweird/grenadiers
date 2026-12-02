@@ -39,7 +39,7 @@ or a private arena/simulation random stream.
 `CpuProfile::CERTIFIED_CADENCE_V68_EASY` selects Utility68 for live Easy rooms; its planner
 retains Standard62 decisions and adds checked post-navigation pacing. `RECOVERY_V62_STANDARD`
 selects Utility62 for Standard; `HARD_V70` selects Utility70 for Hard with the same observation
-boundary. Private replay40 binds these profiles to generator7, pit-layout2, ContactV2 and mob navigation4;
+boundary. Private replay41 binds these profiles to generator7, pit-layout2, ContactV2 and sight-limited mob navigation5;
 replay39 retains the same CPU profiles with navigation3.
 Archived replay38 retains Easy68/Standard62/Hard69.
 Archived replay37 retains Easy68/Standard62/Hard67.

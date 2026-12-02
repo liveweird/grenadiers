@@ -32,10 +32,6 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 
 ## Engineering follow-ups
 
-- [next] **MATCH-FIXTURE — refresh complete-match acceptance.** Replace the legacy operator
-  seed/route for generator7 and non-overlapping players while preserving the shared-bomb draw,
-  first-to-three match, rematch and HUD assertions. Keep archived fixtures unchanged.
-
 - [todo] **Tooling advisory maintenance.** Resolve the remaining moderate `minimatch` advisories
   in the ESLint/TypeScript tooling chain through reviewed dependency updates. Current native
   audits pass the HIGH/CRITICAL policy; avoid forced broad remediation or advisory ignores.

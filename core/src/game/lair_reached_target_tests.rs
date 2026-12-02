@@ -39,6 +39,7 @@ fn advance(mob: &mut Mob, world: &World, target: CellId, policy: MobNavigationPo
         NavigationParameters {
             tick: Tick(1),
             policy,
+            sight_targets: &[],
         },
         &mut budget,
     );

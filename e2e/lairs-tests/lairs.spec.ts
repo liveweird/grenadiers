@@ -1,6 +1,6 @@
 import { withMatchPanel } from '../tests/support/match-panel'
 import { expect, test, type Browser, type Page } from '@playwright/test'
-import type { GameServerMessage, MobView } from '../../web/src/game/v21/schema'
+import type { Environment, GameServerMessage, MobView } from '../../web/src/game/v21/schema'
 import { createResponsiveBrowserContexts } from '../tests/support/browser-contexts'
 import { expectPaintedCanvas, latestSnapshot, observeGame, type ObservedGame } from '../tests/support/duel'
 import { openSettings } from '../tests/support/settings'
@@ -167,14 +167,17 @@ test('enabled lairs keep one mob each, render on both clients, reconnect and rem
       await one.getByRole('button', { name: 'Apply rules', exact: true }).click()
       const environment = {
         stormCloud: false, lairs: { enabled: true, spawnSeconds: 5, maxLivingMobs: 1 },
-      }
+        spikePits: { enabled: true, warningTicks: 60, raisedTicks: 300 },
+      } satisfies Environment
       await Promise.all(group.games.map((game) =>
         expect.poll(() => latestRoom(game)?.settings.environment).toEqual(environment)))
+      await openSettings(two)
       await expect(two.getByRole('checkbox', { name: 'Legowiska potworów', exact: true })).toBeChecked()
       await expect(two.getByRole('textbox', { name: 'Opóźnienie odrodzenia (sekundy)', exact: true }))
         .toHaveValue('5')
       await expect(two.getByRole('textbox', { name: 'Żywe potwory na legowisko', exact: true }))
         .toHaveCount(0)
+      await two.getByRole('button', { name: 'Zamknij ustawienia', exact: true }).click()
       await startRound(group, true)
 
       for (const game of group.games) {
@@ -320,7 +323,8 @@ test('disabled lairs publish empty lair and mob arrays', async ({ browser }) => 
     await group.pages[0].getByRole('button', { name: 'Apply rules', exact: true }).click()
     const environment = {
       stormCloud: false, lairs: { enabled: false, spawnSeconds: 10, maxLivingMobs: 1 },
-    }
+      spikePits: { enabled: false, warningTicks: 60, raisedTicks: 300 },
+    } satisfies Environment
     for (const game of group.games) {
       await expect.poll(() => latestRoom(game)?.settingsRevision).toBeGreaterThan(before)
       await expect.poll(() => latestRoom(game)?.settings.environment).toEqual(environment)

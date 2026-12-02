@@ -323,7 +323,7 @@ leaves the CPU standing on a pit when its warning expires.
 
 Complete planting and continuation routes keep their time-dependent pit proofs and may cross
 pits when the entire escape is certified. Already-on-pit recovery remains checked and can still
-be impossible. Private replay40 binds the current CPU68/62/70 profiles, navigation4 and ContactV2;
+be impossible. Private replay41 binds the current CPU68/62/70 profiles, navigation5 and ContactV2;
 replay39 retains navigation3 and the same CPU profiles, replay33 retains CPU62/64,
 replay31/32 retain CPU60/61; archived replay30 retains
 CPU56/59 with ManualV1, replay29 retains CPU56/58,

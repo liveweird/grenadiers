@@ -13,16 +13,19 @@ A genuine multiplier-only change advances the settings revision and resets human
 an identical update does neither. Creator, phase, epoch and stale-revision checks are unchanged.
 
 V21 retains rules10, ContactV2 Punch, Bomb-only manual input, recipient privacy,
-board sizes and bounded frames. Live rooms select mob navigation4. CPU68/62/70 observe
+board sizes and bounded frames. Live rooms select sight-limited mob navigation5. CPU68/62/70 observe
 accepted settings and public pit facts without learning concealed items.
 New rooms use generator7 with lair clearance and pit-layout2. The explicit published v21
 constructor remains pinned to generator6/pits1 and CPU60/61; older construction/replay profiles
 retain their original settings and algorithms. Snapshot and admission binding validate the
 expected construction profile as well as accepted settings; they never infer it from a capture.
 
-Private replay40 binds gameplay21, generator7, pit-layout2, navigation4, CPU68/62/70 and complete
+Private replay41 binds gameplay21, generator7, pit-layout2, navigation5, CPU68/62/70 and complete
 accepted settings. Archived replay39 retains navigation3 and the same CPU profiles; replay33
 retains navigation3 and CPU62/64. Published replay32 retains generator6, pit-layout1 and CPU60/61.
 Reconstruction uses the same initial configuration and accepted updates. Historical replay
 profiles reject new multiplier provenance rather than silently ignoring it. The
 [archived v20 contract](protocol-v20.md) remains a reference for the unchanged contact controls.
+
+Private Replay40 retains reached-target navigation4; Replay41 changes ordinary mob pursuit and
+patrol without adding public observation fields or changing CPU policy identities.

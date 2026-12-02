@@ -21,3 +21,5 @@ bounded horizontal inventory region: every timer remains present and reachable w
 local controls stay fixed in view. At 320×568 and 200% root text size, the arena, own-status HUD, and
 match-panel toggle remain initially visible; the full-height panel keeps Leave room reachable and
 returns focus when dismissed.
+
+The active 320×568 view also switches to Polish at 200% root text and retains the 100px canvas floor, visible inventory and reachable Match control.

@@ -149,6 +149,9 @@ test('a running four-player HUD remains contained at every supported viewport', 
     const zoomScore = (await narrow.locator('.match-strip').boundingBox())!
     const zoomBoard = projectedBoardFootprint({ width: zoomArena.width, height: zoomArena.height })
     expect(zoomScore.y + zoomScore.height).toBeLessThanOrEqual(zoomArena.y + zoomBoard.y)
+    const playerMarks = narrow.locator('.match-score .player-mark')
+    await expect(playerMarks).toHaveCount(4)
+    for (let index = 0; index < 4; index++) await expect(playerMarks.nth(index)).toBeVisible()
     await expect.poll(async () => {
       try { await expectPaintedCanvas(narrow); return true } catch { return false }
     }).toBe(true)

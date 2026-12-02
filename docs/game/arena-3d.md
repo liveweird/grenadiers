@@ -18,6 +18,7 @@ Escape closes it and restores focus. Opening a panel suspends local gameplay inp
 changes and recovery close transient panels without recreating the arena renderer. Waiting rooms
 keep their controls alongside the preview. Narrow screens and enlarged text retain reachable
 controls through bounded panel and inventory scrolling.
+See the [match-view release record](../releases.md#v1334--2026-12-02) for acceptance evidence.
 
 ## Round camera transitions
 

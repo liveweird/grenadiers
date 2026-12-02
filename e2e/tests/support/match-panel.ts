@@ -2,7 +2,6 @@ import { expect, type Page } from '@playwright/test'
 
 const panelName = /^(Match and players|Mecz i gracze)$/
 const openName = /^(Open match panel|Otwórz panel meczu)$/
-const closeName = /^(Close match panel|Zamknij panel meczu)$/
 
 export async function openMatchPanel(page: Page): Promise<boolean> {
   const panel = page.getByRole('dialog', { name: panelName })
@@ -19,7 +18,9 @@ export async function withMatchPanel<T>(page: Page, inspect: () => Promise<T>): 
   try { return await inspect() } finally {
     const panel = page.getByRole('dialog', { name: panelName })
     if (opened && await panel.isVisible()) {
-      await panel.getByRole('button', { name: closeName }).click()
+      // The final rematch vote can unmount the drawer between this visibility
+      // check and cleanup. Escape also succeeds after that authoritative reset.
+      await page.keyboard.press('Escape')
       await expect(panel).toBeHidden()
     }
   }

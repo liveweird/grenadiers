@@ -65,12 +65,16 @@ async function joinRoom(group: Group): Promise<void> {
   await expect(one.getByRole('combobox', { name: 'Players', exact: true })).toHaveCount(0)
   await expect(one.getByRole('combobox', { name: 'Board size', exact: true })).toHaveCount(0)
   await expect(one.getByRole('combobox', { name: 'CPU difficulty', exact: true })).toHaveCount(0)
+  await openSettings(one)
   await expect(one.getByRole('checkbox', { name: 'Storm cloud', exact: true })).toBeChecked()
+  await one.getByRole('button', { name: 'Close settings', exact: true }).click()
   await two.getByText('Polski', { exact: true }).click()
   await two.getByRole('textbox', { name: 'Kod pokoju', exact: true }).fill(created.roomCode)
   await two.getByRole('button', { name: 'Dołącz do pokoju', exact: true }).click()
   await expect.poll(() => latestRoom(group.games[1])?.roomId).toBe(created.roomId)
+  await openSettings(two)
   await expect(two.getByRole('checkbox', { name: 'Chmura burzowa', exact: true })).toBeChecked()
+  await two.getByRole('button', { name: 'Zamknij ustawienia', exact: true }).click()
 }
 
 async function startRound(group: Group): Promise<void> {
@@ -172,10 +176,15 @@ test('enabled storm cloud moves in one shared rendered world and survives reconn
           } },
         })
       }
-      await expect(group.pages[0].getByRole('checkbox', { name: 'Storm cloud', exact: true }))
-        .toBeDisabled()
-      await expect(group.pages[1].getByRole('checkbox', { name: 'Chmura burzowa', exact: true }))
-        .toBeDisabled()
+      await Promise.all(group.pages.map(openSettings))
+      await Promise.all([
+        expect(group.pages[0].getByRole('checkbox', { name: 'Storm cloud', exact: true })).toBeDisabled(),
+        expect(group.pages[1].getByRole('checkbox', { name: 'Chmura burzowa', exact: true })).toBeDisabled(),
+      ])
+      await Promise.all([
+        group.pages[0].getByRole('button', { name: 'Close settings', exact: true }).click(),
+        group.pages[1].getByRole('button', { name: 'Zamknij ustawienia', exact: true }).click(),
+      ])
       await startRound(group)
       await Promise.all(group.games.map((game) => expect.poll(() => {
         const frame = latestSnapshot(game)

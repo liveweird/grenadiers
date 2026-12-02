@@ -1,12 +1,25 @@
 import { withMatchPanel } from './support/match-panel'
 import { openSettings, selectClassicSettings } from './support/settings'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test'
 import { expectPaintedCanvas, latestSnapshot, observeGame, type ObservedGame } from './support/duel'
 import { admissionBaseline, disconnectTransport, installTransportProbe } from './support/reconnect'
 
 function latestRoom(game: ObservedGame) {
   return game.frames.filter((frame) =>
     frame.type === 'roomState' || frame.type === 'snapshot' || frame.type === 'admitted').at(-1)?.room
+}
+
+const createReducedMotionContexts = (browser: Browser) => Promise.all([
+  browser.newContext({ reducedMotion: 'reduce' }), browser.newContext({ reducedMotion: 'reduce' }),
+])
+
+async function expectLiveSettingsReadonly(page: Page, stormCloud: Locator) {
+  await withMatchPanel(page, async () => {
+    await openSettings(page)
+    await expect(stormCloud).toBeDisabled()
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click()
+    await expect(page.locator('#game-settings-pane')).toBeHidden()
+  })
 }
 
 async function expectPolishDropWeight(page: Page) {
@@ -24,7 +37,7 @@ async function expectPolishDropWeight(page: Page) {
 }
 
 test('two browsers share configured rules that drive speed, fuse and match target', async ({ browser }) => {
-  const contexts = await Promise.all([browser.newContext(), browser.newContext()])
+  const contexts = await createReducedMotionContexts(browser)
   try {
     const [one, two] = await Promise.all(contexts.map((context) => context.newPage()))
     const games = [observeGame(one), observeGame(two)]
@@ -34,18 +47,20 @@ test('two browsers share configured rules that drive speed, fuse and match targe
     await expect.poll(() => latestRoom(games[0])).toBeTruthy()
     await openSettings(one)
     expect(latestRoom(games[0])?.settings.enabledItems).toEqual(latestRoom(games[0])?.availableItems)
-    await expect(one.getByRole('button', { name: 'All on', exact: true })).toBeVisible()
-    await expect(one.getByRole('button', { name: 'All off', exact: true })).toBeVisible()
+    await Promise.all([
+      expect(one.getByRole('button', { name: 'All on', exact: true })).toBeVisible(),
+      expect(one.getByRole('button', { name: 'All off', exact: true })).toBeVisible(),
+    ])
     const stormCloud = one.getByRole('checkbox', { name: 'Storm cloud', exact: true })
     const lairs = one.getByRole('checkbox', { name: 'Monster lairs', exact: true })
     const spawnSeconds = one.getByRole('textbox', { name: 'Respawn delay (seconds)', exact: true })
     const maxLivingMobs = one.getByRole('textbox', { name: 'Living monsters per lair', exact: true })
     const dropWeight = one.getByRole('combobox', { name: 'Extra-bomb drop weight', exact: true })
-    await expect(stormCloud).toBeChecked()
-    await expect(lairs).toBeChecked()
-    await expect(spawnSeconds).toHaveValue('10')
-    await expect(maxLivingMobs).toHaveCount(0)
-    await expect(dropWeight).toHaveValue('5')
+    await Promise.all([
+      expect(stormCloud).toBeChecked(), expect(lairs).toBeChecked(),
+      expect(spawnSeconds).toHaveValue('10'), expect(maxLivingMobs).toHaveCount(0),
+      expect(dropWeight).toHaveValue('5'),
+    ])
     const defaultEnvironment = {
       stormCloud: true,
       lairs: { enabled: true, spawnSeconds: 10, maxLivingMobs: 1 },
@@ -55,29 +70,29 @@ test('two browsers share configured rules that drive speed, fuse and match targe
     expect(latestRoom(games[0])?.configuration.environment).toEqual(defaultEnvironment)
     await spawnSeconds.fill('11')
     await one.getByRole('button', { name: 'All off', exact: true }).click()
-    await expect(dropWeight).toHaveValue('5')
-    await expect(stormCloud).not.toBeChecked()
-    await expect(lairs).not.toBeChecked()
-    await expect(spawnSeconds).toHaveValue('11')
-    await expect(maxLivingMobs).toHaveCount(0)
+    await Promise.all([
+      expect(dropWeight).toHaveValue('5'), expect(stormCloud).not.toBeChecked(),
+      expect(lairs).not.toBeChecked(), expect(spawnSeconds).toHaveValue('11'),
+      expect(maxLivingMobs).toHaveCount(0),
+    ])
     await one.getByRole('button', { name: 'All on', exact: true }).click()
-    await expect(dropWeight).toHaveValue('5')
-    await expect(stormCloud).toBeChecked()
-    await expect(lairs).toBeChecked()
-    await expect(spawnSeconds).toHaveValue('11')
-    await expect(maxLivingMobs).toHaveCount(0)
+    await Promise.all([
+      expect(dropWeight).toHaveValue('5'), expect(stormCloud).toBeChecked(),
+      expect(lairs).toBeChecked(), expect(spawnSeconds).toHaveValue('11'),
+      expect(maxLivingMobs).toHaveCount(0),
+    ])
     await one.getByRole('button', { name: 'Classic settings', exact: true }).click()
-    await expect(dropWeight).toHaveValue('1')
-    await expect(stormCloud).not.toBeChecked()
-    await expect(lairs).not.toBeChecked()
-    await expect(spawnSeconds).toHaveValue('10')
-    await expect(maxLivingMobs).toHaveCount(0)
+    await Promise.all([
+      expect(dropWeight).toHaveValue('1'), expect(stormCloud).not.toBeChecked(),
+      expect(lairs).not.toBeChecked(), expect(spawnSeconds).toHaveValue('10'),
+      expect(maxLivingMobs).toHaveCount(0),
+    ])
     await one.getByRole('button', { name: 'Restore match defaults', exact: true }).click()
-    await expect(dropWeight).toHaveValue('5')
-    await expect(stormCloud).toBeChecked()
-    await expect(lairs).toBeChecked()
-    await expect(spawnSeconds).toHaveValue('10')
-    await expect(maxLivingMobs).toHaveCount(0)
+    await Promise.all([
+      expect(dropWeight).toHaveValue('5'), expect(stormCloud).toBeChecked(),
+      expect(lairs).toBeChecked(), expect(spawnSeconds).toHaveValue('10'),
+      expect(maxLivingMobs).toHaveCount(0),
+    ])
     await one.getByRole('button', { name: 'Close settings', exact: true }).click()
     await expect(one.locator('#game-settings-pane')).toBeHidden()
     await expectPolishDropWeight(one)
@@ -117,9 +132,11 @@ test('two browsers share configured rules that drive speed, fuse and match targe
       })))
     await Promise.all(games.map((game) => expect.poll(() => latestRoom(game)?.seats[1]?.ready).toBe(false)))
     await openSettings(two)
-    await expect(two.getByLabel('Starting speed')).toHaveValue('4')
-    await expect(two.getByLabel('Bomb fuse')).toHaveValue('60')
-    await expect(two.getByLabel('Extra-bomb drop weight')).toHaveValue('10')
+    await Promise.all([
+      expect(two.getByLabel('Starting speed')).toHaveValue('4'),
+      expect(two.getByLabel('Bomb fuse')).toHaveValue('60'),
+      expect(two.getByLabel('Extra-bomb drop weight')).toHaveValue('10'),
+    ])
     await two.getByRole('button', { name: 'Close settings', exact: true }).click()
     await expect(two.locator('#game-settings-pane')).toBeHidden()
 
@@ -150,10 +167,7 @@ test('two browsers share configured rules that drive speed, fuse and match targe
     await expect.poll(async () => (await admissionBaseline(two))?.index ?? 0)
       .toBeGreaterThan(beforeReconnect?.index ?? 0)
     await expect.poll(() => latestRoom(games[1])?.settings.bombCapacityDropMultiplier).toBe(5)
-    await openSettings(one)
-    await expect(stormCloud).toBeDisabled()
-    await one.getByRole('button', { name: 'Close settings', exact: true }).click()
-    await expect(one.locator('#game-settings-pane')).toBeHidden()
+    await expectLiveSettingsReadonly(one, stormCloud)
 
     await one.getByRole('region', { name: 'Grenadiers courtyard' }).click()
     await one.keyboard.press('Space')

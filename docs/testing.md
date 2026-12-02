@@ -63,6 +63,11 @@ otherwise a test can accidentally exercise another running stack. Preserve pod s
 before failure cleanup so routing failures can be distinguished from application failures.
 Keep helper scripts unchanged while their acceptance command is running.
 
+Set `E2E_BASE_URL` explicitly for every ad-hoc browser acceptance invocation. Confirm the
+browser's origin and the served artifact against the intended image before diagnosing a failure;
+an omitted variable can silently exercise the older default stack on port 8085. Discard results
+from an unintended target rather than adapting fixtures to its interface.
+
 The historical verification records below describe the workflow used at the time; they do not
 make repeated remote runs a current release requirement.
 

@@ -83,7 +83,11 @@
   "panel": {
     "open": "Open settings",
     "hide": "Hide settings",
-    "close": "Close settings"
+    "close": "Close settings",
+    "match": "Match",
+    "matchTitle": "Match and players",
+    "openMatch": "Open match panel",
+    "closeMatch": "Close match panel"
   },
   "pickups": {
     "bombCapacity": "Bomb capacity",

@@ -1,3 +1,4 @@
+import { openMatchPanel } from '../tests/support/match-panel'
 import { expect, test } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 import { latestSnapshot, observeGame, visibleActor } from '../tests/support/duel'
@@ -39,6 +40,8 @@ test('opted-in CPU intents transition from lobby to play and render in English a
     expect(debug.statuses).not.toContain(404)
     await page.getByRole('button', { name: 'Ready', exact: true }).click()
     await expect.poll(() => latestSnapshot(game)?.room.phase.type).toBe('running')
+    await openMatchPanel(page)
+    await page.getByRole('button', { name: englishTitle, exact: true }).click()
     await expect.poll(() => debug.responses.some((response) => response.cpus.some(
       (row) => row.status === 'available'))).toBe(true)
     await expect(panel.getByText('Objective', { exact: true }).first()).toBeVisible()
@@ -49,16 +52,20 @@ test('opted-in CPU intents transition from lobby to play and render in English a
     expect(result.youSeat).toBe('one')
     expect(JSON.stringify(result)).not.toMatch(/[0-9a-f]{64}/)
     const arena = page.getByRole('region', { name: 'Grenadiers courtyard' })
+    await page.getByRole('button', { name: 'Close match panel', exact: true }).click()
     await arena.click()
     const before = visibleActor(latestSnapshot(game), 'one')!.position.y
     await page.keyboard.down('ArrowDown')
     try {
       await expect.poll(() => visibleActor(latestSnapshot(game), 'one')?.position.y).toBeGreaterThan(before)
     } finally { await page.keyboard.up('ArrowDown') }
+    await openMatchPanel(page)
     await expect(panel.getByText('Objective', { exact: true }).first()).toBeVisible()
     await testInfo.attach('cpu-intent-en', { body: await panel.screenshot(), contentType: 'image/png' })
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([])
+    await page.getByRole('button', { name: 'Close match panel', exact: true }).click()
     await page.getByText('Polski', { exact: true }).click()
+    await openMatchPanel(page)
     const polish = page.getByRole('region', { name: polishTitle, exact: true })
     await expect(polish.getByText('Ostatni powód zmiany', { exact: true }).first()).toBeVisible()
     await testInfo.attach('cpu-intent-pl', { body: await polish.screenshot(), contentType: 'image/png' })

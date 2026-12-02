@@ -155,16 +155,18 @@ async function beginRoom(user: ReturnType<typeof userEvent.setup>, action: 'crea
   return socket
 }
 
+async function prepareAppTest(): Promise<void> {
+  appSockets.length = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
+    ok: true,
+    json: async () => String(input).endsWith('/api/v1/health') ? { status: 'ok' } : { token },
+  } as Response)))
+  vi.stubGlobal('WebSocket', AppSocketStub)
+  await i18n.changeLanguage('en')
+}
+
 describe('App game flow', () => {
-  beforeEach(async () => {
-    appSockets.length = 0
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
-      ok: true,
-      json: async () => String(input).endsWith('/api/v1/health') ? { status: 'ok' } : { token },
-    } as Response)))
-    vi.stubGlobal('WebSocket', AppSocketStub)
-    await i18n.changeLanguage('en')
-  })
+  beforeEach(prepareAppTest)
 
   it('creates a room, reports player readiness, and clears only the correlated leave', async () => {
     const user = userEvent.setup()
@@ -194,7 +196,8 @@ describe('App game flow', () => {
     countdown.seats.forEach((seat) => { seat.ready = true })
     act(() => socket.message({ type: 'roomState', room: countdown }))
     expect(screen.getByLabelText('Phase time remaining')).toHaveTextContent('0:03')
-    expect(within(players).getAllByText('Ready')).toHaveLength(2)
+    await user.click(screen.getByRole('button', { name: 'Open match panel' }))
+    expect(within(screen.getByRole('list', { name: 'Players' })).getAllByText('Ready')).toHaveLength(2)
 
     await user.click(screen.getByRole('button', { name: 'Leave room' }))
     const leave = JSON.parse(socket.sent[3]) as { sequence: number }
@@ -204,7 +207,6 @@ describe('App game flow', () => {
     act(() => socket.message({ type: 'leftRoom', roomId, sequence: leave.sequence }))
     expect(await screen.findByRole('button', { name: 'Create room' })).toBeVisible()
   })
-
   it('joins canonical codes, keeps the socket through locale changes, and localizes typed errors', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -221,7 +223,6 @@ describe('App game flow', () => {
     expect(screen.getByText('Oba miejsca są zajęte.')).toBeVisible()
     expect(socket.close).not.toHaveBeenCalled()
   })
-
   it('shows authoritative play, timer, and result states', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -233,8 +234,10 @@ describe('App game flow', () => {
     act(() => socket.message(live))
     expect(await screen.findByLabelText('Phase time remaining')).toHaveTextContent('3:00')
     expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'true')
+    await user.click(screen.getByRole('button', { name: 'Open match panel' }))
     expect(screen.getAllByText('Alive')).toHaveLength(2)
     expect(screen.queryByText('Not ready')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
     const upgrades = screen.getByRole('region', { name: 'Your items' })
     expect(within(upgrades).getByText('Bombs available').nextElementSibling).toHaveTextContent('5')
     expect(within(upgrades).getByText('Bomb capacity').nextElementSibling).toHaveTextContent('8')
@@ -247,7 +250,9 @@ describe('App game flow', () => {
       type: 'manualAction', action: 'bomb', actionId: 1,
     })
 
+    await user.click(screen.getByRole('button', { name: 'Open match panel' }))
     await user.click(screen.getByRole('button', { name: 'Leave room' }))
+    await user.keyboard('{Escape}')
     expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'false')
     expect(screen.queryByRole('button', { name: 'Test move' })).not.toBeInTheDocument()
 
@@ -257,7 +262,6 @@ describe('App game flow', () => {
     act(() => socket.message(draw))
     expect(await screen.findByText('Draw: time ran out.')).toBeVisible()
   })
-
   it('keeps frozen round physics while the authoritative result-hold clock advances', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -273,6 +277,7 @@ describe('App game flow', () => {
     finished.room.tick = 300
     act(() => socket.message(finished))
     expect(await screen.findByText('Player two wins the round.')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Open match panel' }))
     expect(screen.getByText('Eliminated')).toBeVisible()
     expect(screen.getByText('Alive')).toBeVisible()
     expect(screen.getByLabelText('Phase time remaining')).toHaveTextContent('0:03')
@@ -280,7 +285,6 @@ describe('App game flow', () => {
     expect(screen.getByLabelText('Phase time remaining')).toHaveTextContent('0:02')
     expect(finished.state.remainingTicks).toBe(10_500)
   })
-
   it('localizes authoritative actor status and upgrade labels without reconnecting', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -288,7 +292,9 @@ describe('App game flow', () => {
     act(() => admit(socket, room(1)))
     act(() => socket.message(snapshot(2)))
     await user.click(screen.getByRole('radio', { name: 'Polski' }))
+    await user.click(screen.getByRole('button', { name: 'Otwórz panel meczu' }))
     expect(await screen.findAllByText('W grze')).toHaveLength(2)
+    await user.keyboard('{Escape}')
     const upgrades = screen.getByRole('region', { name: 'Twoje przedmioty' })
     expect(within(upgrades).getByText('Dostępne bomby')).toBeVisible()
     expect(within(upgrades).getByText('Limit bomb')).toBeVisible()
@@ -296,7 +302,6 @@ describe('App game flow', () => {
     expect(within(upgrades).getByText('Poziom szybkości')).toBeVisible()
     expect(socket.close).not.toHaveBeenCalled()
   })
-
   it('shows a pre-start interruption without inventing a winner', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -305,7 +310,6 @@ describe('App game flow', () => {
     expect(await screen.findByText('a player lost their connection')).toBeVisible()
     expect(screen.queryByText(/wins the round/)).not.toBeInTheDocument()
   })
-
   it('keeps diagnostic Connect and Ping controls in their disclosure', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -323,7 +327,6 @@ describe('App game flow', () => {
     await user.click(screen.getByRole('button', { name: 'Disconnect' }))
     expect(socket.close).toHaveBeenCalled()
   })
-
   it('reports diagnostic health and message failures without exposing play controls', async () => {
     vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'))
     const user = userEvent.setup()
@@ -336,7 +339,6 @@ describe('App game flow', () => {
     expect(await screen.findByText('The server sent an invalid message.')).toBeVisible()
     expect(socket.close).toHaveBeenCalled()
   })
-
   it('aborts requests and closes both game and diagnostic sockets on cleanup', async () => {
     const user = userEvent.setup()
     const view = renderApp()

@@ -24,6 +24,7 @@ import { cpuDebugOptedIn } from './cpuDebugOptIn'
 import { SettingsPane } from './SettingsPane'
 import { LobbyControls } from './LobbyControls'
 import { KeyboardHints } from './KeyboardHints'
+import { MatchPanel, MatchPanelToggle } from './MatchPanel'
 
 export interface GameActions {
   admit(intent: AdmissionIntent): boolean; ready(ready: boolean): boolean
@@ -177,7 +178,6 @@ function RoomControls({ state, actions, copy, pane }: {
       <ol className="seat-list" aria-label={copy.room.players}>
         {room.seats.map(({ seat }) => <SeatLine key={seat} state={state} seat={seat} copy={copy} />)}
       </ol>
-      <AuthoritativeOutcome state={state} copy={copy} />
       <SettingsPane {...pane} title={copy.settings.title} copy={copy}>
         <GameplaySettingsPanel key={room.settingsRevision} room={room} youSeat={state.youSeat}
           pending={state.settingsPending || state.admissionPending} copy={copy}
@@ -209,6 +209,27 @@ function gameInputEnabled(state: GameClientState): boolean {
     && state.room?.phase.type === 'running' && ownActorAlive(state)
 }
 
+function arenaInputEnabled(state: GameClientState, overlayOpen: boolean): boolean {
+  return !overlayOpen && gameInputEnabled(state)
+}
+
+function activeMatchLayout(state: GameClientState): boolean {
+  const phase = state.room?.phase.type
+  return phase === 'countdown' || phase === 'running' || phase === 'result' || phase === 'matchResult'
+}
+
+function MatchAlerts({ reconnecting, failureText, copy }: {
+  reconnecting: boolean | null
+  failureText: string
+  copy: GameCopy
+}) {
+  if (!reconnecting && !failureText) return null
+  return <div className="match-alerts">
+    {reconnecting && <Alert color="yellow" title={copy.reconnect.title}>{copy.reconnect.retrying}</Alert>}
+    {failureText && <Alert color="red" title={copy.error.title}>{failureText}</Alert>}
+  </div>
+}
+
 function ownStatusActor(state: GameClientState): VisibleActorView | null {
   if (state.connection !== 'authenticated' || state.admissionPending || !state.youSeat) return null
   return visibleActor(state, state.youSeat)
@@ -225,20 +246,41 @@ function arenaFocusHint(state: GameClientState, snapshot: ReturnType<typeof pres
   return actor?.punchEquipped ? copy.arena.punchHint : copy.arena.focusHint
 }
 
-export function GamePanelView({ state, actions, developerPanel, presentationDeaths, presentationOpening }: {
+type GamePanelViewProps = {
   state: GameClientState
   actions: GameActions
   developerPanel?: ReactNode
   presentationDeaths?: PresentationDeaths
   presentationOpening?: PresentationOpening | null
-}) {
+}
+
+function transientPanelScope(state: GameClientState, playMode: boolean): string {
+  const recovering = state.connection !== 'authenticated' || state.admissionPending
+    || Boolean(state.failure)
+  return `${playMode}:${state.room?.roomId}:${state.room?.roundId}:${recovering}`
+}
+
+function GamePanelContent({ state, actions, developerPanel, presentationDeaths, presentationOpening,
+  playMode }: GamePanelViewProps & { playMode: boolean }) {
   const translatedCopy = useGameCopy()
   const copy = useMemo(() => roomCopy(translatedCopy, state.room), [translatedCopy, state.room])
   const [bindings, setBindings] = useState(loadControlBindings)
   const [controlsOpen, setControlsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [matchPanelOpen, setMatchPanelOpen] = useState(false)
+  const scope = transientPanelScope(state, playMode)
+  const [panelScope, setPanelScope] = useState(scope)
+  // Reset only transient panels before committing the new room/round state. Keeping
+  // the content mounted preserves the arena renderer, textures and presentation.
+  if (panelScope !== scope) {
+    setPanelScope(scope)
+    setMatchPanelOpen(false)
+    setSettingsOpen(false)
+    setControlsOpen(false)
+  }
   const failureText = state.failure ? copy.error[state.failure as keyof typeof copy.error] : ''
-  const enabled = !controlsOpen && !settingsOpen && gameInputEnabled(state)
+  const enabled = arenaInputEnabled(state,
+    controlsOpen || settingsOpen || (playMode && matchPanelOpen))
   const waitingText = state.room ? phaseText(copy, state.room.phase) : copy.connection[state.connection]
   const round = state.room?.roundNumber
   const reconnecting = state.room && (state.admissionPending
@@ -253,8 +295,23 @@ export function GamePanelView({ state, actions, developerPanel, presentationDeat
   }
   const settingsId = 'game-settings-pane'
   const settingsPane = { id: settingsId, opened: settingsOpen, onClose: () => setSettingsOpen(false) }
+  const matchPanelId = 'match-panel'
+  const controlPanel = <>
+    <Button className="settings-pane-toggle" variant="light" size="compact-sm"
+      aria-controls={settingsId} aria-expanded={settingsOpen}
+      onClick={() => setSettingsOpen((opened) => !opened)}>
+      {settingsOpen ? copy.panel.hide : copy.panel.open}
+    </Button>
+    {state.room ? <RoomControls state={state} actions={actions} copy={copy} pane={settingsPane} />
+      : <LobbyControls state={state} actions={actions} copy={copy} pane={settingsPane} />}
+    {developerPanel}
+    {state.connection !== 'disconnected' && !state.room && <Group gap="xs" className="connection-note">
+      <span className="connection-dot" aria-hidden="true" /><Text size="sm">{copy.connection[state.connection]}</Text>
+    </Group>}
+  </>
   return (
-    <section className="game-shell" aria-label={copy.label} data-in-room={Boolean(state.room)}>
+    <section className="game-shell" aria-label={copy.label} data-in-room={Boolean(state.room)}
+      data-play-mode={playMode}>
       <div className="arena-column">
         <div className="match-strip">
           {state.room?.scores.slice(0, Math.ceil(state.room.scores.length / 2)).map(({ seat, wins }) =>
@@ -270,6 +327,7 @@ export function GamePanelView({ state, actions, developerPanel, presentationDeat
               <span className="player-mark" aria-hidden="true" />
               <span>{copy.player[seat]}</span><strong>{wins}</strong></span>)}
         </div>
+        <MatchAlerts reconnecting={reconnecting} failureText={failureText} copy={copy} />
         <div className="arena-stage">
           <GameArena label={copy.arena.label} waitingText={waitingText} failureText={copy.arena.failure}
             focusHint={focusHint} instructionsId="game-instructions" snapshot={arenaSnapshot}
@@ -277,12 +335,15 @@ export function GamePanelView({ state, actions, developerPanel, presentationDeat
             bindings={bindings}
             onDirection={(direction) => actions.movement(direction)} onBomb={() => actions.placeBomb()} />
         </div>
+        <div className="match-outcome"><AuthoritativeOutcome state={state} copy={copy} /></div>
         {ownActor && <OwnStatusBar actor={ownActor} copy={copy} />}
         <OwnPickupNotice state={state} copy={copy} />
         <div className="arena-toolbar">
           <p id="game-instructions" className="game-instructions">{bindingsSummary(bindings, copy)}</p>
           <KeyboardHints bindings={bindings} copy={copy} />
           <div className="local-controls">
+            <MatchPanelToggle active={playMode} opened={matchPanelOpen} panelId={matchPanelId} copy={copy}
+              onToggle={() => setMatchPanelOpen((opened) => !opened)} />
             <Button className="controls-button" variant="subtle" color="dark" size="compact-sm"
               onClick={() => setControlsOpen(true)}>{copy.controls.open}</Button>
             <SoundControl state={state} copy={copy}
@@ -290,25 +351,17 @@ export function GamePanelView({ state, actions, developerPanel, presentationDeat
           </div>
         </div>
       </div>
-      <aside className="control-column">
-        <Button className="settings-pane-toggle" variant="light" size="compact-sm"
-          aria-controls={settingsId} aria-expanded={settingsOpen}
-          onClick={() => setSettingsOpen((opened) => !opened)}>
-          {settingsOpen ? copy.panel.hide : copy.panel.open}
-        </Button>
-        {reconnecting && <Alert color="yellow" title={copy.reconnect.title}>{copy.reconnect.retrying}</Alert>}
-        {failureText && <Alert color="red" title={copy.error.title}>{failureText}</Alert>}
-        {state.room ? <RoomControls state={state} actions={actions} copy={copy} pane={settingsPane} />
-          : <LobbyControls state={state} actions={actions} copy={copy} pane={settingsPane} />}
-        {developerPanel}
-        {state.connection !== 'disconnected' && !state.room && <Group gap="xs" className="connection-note">
-          <span className="connection-dot" aria-hidden="true" /><Text size="sm">{copy.connection[state.connection]}</Text>
-        </Group>}
-      </aside>
-      <ControlsDialog opened={controlsOpen} bindings={bindings} copy={copy}
+      <MatchPanel active={playMode} opened={matchPanelOpen} panelId={matchPanelId} copy={copy}
+        onClose={() => setMatchPanelOpen(false)}>{controlPanel}</MatchPanel>
+      <ControlsDialog key={scope} opened={controlsOpen} bindings={bindings} copy={copy}
         onChange={updateBindings} onClose={() => setControlsOpen(false)} />
     </section>
   )
+}
+
+export function GamePanelView(props: GamePanelViewProps) {
+  const playMode = activeMatchLayout(props.state)
+  return <GamePanelContent {...props} playMode={playMode} />
 }
 
 export function GamePanel() {

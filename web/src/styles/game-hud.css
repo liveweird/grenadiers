@@ -1,4 +1,10 @@
 .match-strip { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .75rem; margin-block-end: .75rem; }
+.game-shell[data-play-mode='true'] .match-strip { position: absolute; z-index: 3; inset-block-start: .625rem; inset-inline-start: 50%; inline-size: min(42rem, calc(100% - 18rem)); margin: 0; transform: translateX(-50%); border: 1px solid var(--color-border-subtle); border-radius: .375rem; background: var(--color-panel-background); padding: .25rem; box-shadow: 0 .25rem 1rem var(--color-panel-shadow); }
+.game-shell[data-play-mode='true'] .match-alerts { position: absolute; z-index: 4; inset-block-start: 4.5rem; inset-inline-start: 50%; inline-size: min(38rem, calc(100% - 2rem)); transform: translateX(-50%); }
+.match-alerts { display: grid; gap: .375rem; }
+.match-outcome { color: var(--color-text-primary); text-align: center; }
+.match-outcome:empty { display: none; }
+.game-shell[data-play-mode='true'] .match-alerts .mantine-Alert-root { padding: .375rem .625rem; box-shadow: 0 .25rem 1rem var(--color-panel-shadow); }
 .match-strip:has(.seat-three) { grid-template-columns: repeat(2, minmax(0, 1fr)) auto repeat(2, minmax(0, 1fr)); }
 .match-score { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; min-inline-size: 0; gap: .5rem; border: 1px solid var(--color-border-subtle); border-radius: .375rem; padding: .5rem .75rem; color: var(--color-text-secondary); font-size: .75rem; }
 .match-score > span:not(.player-mark) { overflow-wrap: anywhere; }
@@ -25,8 +31,11 @@
 .actor-stats .grace-active { border-inline-start-color: var(--color-heart-accent); background: var(--color-heart-background); }
 .actor-stats .grace-active dd { color: var(--color-heart-text); }
 .own-status-bar { display: grid; gap: .375rem; margin-block-start: .75rem; border: 1px solid var(--color-border-subtle); border-radius: .375rem; background: var(--color-panel-background); padding: .5rem; }
+.game-shell[data-play-mode='true'] .own-status-bar { gap: .125rem; margin-block-start: .25rem; padding: .25rem; }
+.game-shell[data-play-mode='true'] .own-status-heading { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
+.game-shell[data-play-mode='true'] .own-status-item { padding-block: .125rem; }
 .own-status-heading { color: var(--color-text-secondary); font-size: .75rem; font-weight: 500; }
-.own-status-list { display: flex; flex-wrap: nowrap; gap: .25rem; overflow-x: auto; overscroll-behavior: contain; }
+.own-status-list { display: flex; min-inline-size: 0; max-inline-size: 100%; flex-wrap: nowrap; gap: .25rem; overflow-x: auto; overscroll-behavior: contain; }
 .own-status-item { display: flex; min-inline-size: 6rem; max-inline-size: 16rem; flex: 0 0 auto; align-items: center; gap: .5rem; border-inline-start: 2px solid var(--color-border-subtle); padding: .25rem .5rem; }
 .own-status-item.is-active { border-inline-start-color: var(--color-attention-accent); background: var(--color-attention-background); }
 .own-status-item > span:not(.item-icon) { display: grid; min-inline-size: 0; }
@@ -42,9 +51,14 @@
   .match-score strong { grid-column: 2; font-size: 1rem; }
 }
 @media (max-width: 760px) {
+  .game-shell[data-play-mode='true'] .match-strip { position: static; inline-size: 100%; margin-block-end: .25rem; transform: none; }
+  .game-shell[data-play-mode='true'] .match-alerts { inset-block-start: 3.75rem; inline-size: calc(100% - 1rem); }
   .match-strip { gap: .375rem; margin-block-end: .375rem; }
   .match-score { border: 0; border-inline-start: 2px solid var(--color-border-subtle); border-radius: 0; padding: 0 .25rem; font-size: .625rem; }
   .match-score .player-mark { display: none; }
+  .game-shell[data-play-mode='true'] .match-score .player-mark { display: inline-block; grid-column: 1 / -1; justify-self: center; inline-size: .375rem; block-size: .375rem; }
+  .game-shell[data-play-mode='true'] .match-score strong { justify-self: center; }
+  .game-shell[data-play-mode='true'] .match-score > span:not(.player-mark) { display: none; }
   .match-score > span:not(.player-mark), .match-score strong { grid-column: 1 / -1; }
   .match-clock { padding-inline: 0; }
   .match-clock small { font-size: .6rem; }
@@ -57,6 +71,7 @@
   .own-status-item small, .own-status-item strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .own-status-item strong { font-size: .75rem; }
   .own-pickup-notice { inset-block-start: 3.5rem; inset-inline-start: .5rem; max-inline-size: calc(100% - 1rem); }
+  .game-shell[data-play-mode='true'] .own-pickup-notice > span { max-inline-size: 100%; overflow: hidden; padding-block: .125rem; text-overflow: ellipsis; white-space: nowrap; }
   .seat-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .seat-line { padding: .5rem; gap: .5rem; }
   .actor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

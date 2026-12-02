@@ -1,3 +1,4 @@
+import { withMatchPanel } from '../tests/support/match-panel'
 import { selectClassicSettings } from '../tests/support/settings'
 import { setTimeout as delay } from 'node:timers/promises'
 import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test'
@@ -118,7 +119,7 @@ test('a hidden gameplay tab clears held input and recovers on a fresh native act
       .some((command) => command.type === 'movement' && command.direction === null)).toBe(true)
     await expectStableFreshPosition(games[1], 'one', returned.revision)
     await expect(two.getByLabel('Phase time remaining')).toBeVisible()
-    await expect(two.getByText('Alive', { exact: true })).toHaveCount(2)
+    await withMatchPanel(two, () => expect(two.getByText('Alive', { exact: true })).toHaveCount(2))
     expect(games[0].sockets).toBe(socketCount)
   } catch (error) {
     failure = error

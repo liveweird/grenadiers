@@ -1,5 +1,11 @@
 import { expect, type Page } from '@playwright/test'
-import type { GameServerMessage } from '../../../web/src/game/v21/schema'
+import type { GameServerMessage, RoomConfiguration } from '../../../web/src/game/v21/schema'
+
+const DEFAULT_ENVIRONMENT = {
+  stormCloud: true,
+  lairs: { enabled: true, spawnSeconds: 10, maxLivingMobs: 1 },
+  spikePits: { enabled: true, warningTicks: 60, raisedTicks: 300 },
+} satisfies RoomConfiguration['environment']
 
 type RoomFrame = Extract<GameServerMessage, { type: 'roomState' | 'admitted' }>
 type AdmissionFrame = Extract<GameServerMessage, { type: 'admitted' }>
@@ -69,18 +75,12 @@ export async function sendGame(page: Page, command: Record<string, unknown>): Pr
               controllers: ['human', 'cpu'],
               cpuDifficulty: 'difficulty' in command.mode ? command.mode.difficulty : 'standard',
               board: { width: 15, height: 13 },
-              environment: {
-                stormCloud: true,
-                lairs: { enabled: true, spawnSeconds: 10, maxLivingMobs: 1 },
-              },
+              environment: DEFAULT_ENVIRONMENT,
             }
           : {
               controllers: ['human', 'human'], cpuDifficulty: null,
               board: { width: 15, height: 13 },
-              environment: {
-                stormCloud: true,
-                lairs: { enabled: true, spawnSeconds: 10, maxLivingMobs: 1 },
-              },
+              environment: DEFAULT_ENVIRONMENT,
             },
       }
     : command

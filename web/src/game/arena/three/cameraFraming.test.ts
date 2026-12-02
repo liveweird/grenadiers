@@ -33,8 +33,9 @@ describe('round camera framing envelope', () => {
           // Includes the actual tray and a conservative 1.1-unit interior scenery bound.
           for (const corner of sceneryCorners(width, height)) {
             const projected = corner.clone().project(camera)
-            expect(Math.abs(projected.x)).toBeLessThan(1)
-            expect(Math.abs(projected.y)).toBeLessThan(1)
+            const context = `${viewport.width}x${viewport.height} ${JSON.stringify(offset)} ${corner.toArray()}`
+            expect(Math.abs(projected.x), context).toBeLessThan(1)
+            expect(Math.abs(projected.y), context).toBeLessThan(1)
             expect(Math.abs(projected.z)).toBeLessThan(1)
           }
         }

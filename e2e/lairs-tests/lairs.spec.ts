@@ -1,3 +1,4 @@
+import { withMatchPanel } from '../tests/support/match-panel'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import type { GameServerMessage, MobView } from '../../web/src/game/v21/schema'
 import { createResponsiveBrowserContexts } from '../tests/support/browser-contexts'
@@ -297,8 +298,8 @@ test('enabled lairs keep one mob each, render on both clients, reconnect and rem
       await Promise.all(group.games.map((game) =>
         expect.poll(() => latestSnapshot(game)?.room.phase.type, { timeout: 15_000 }).toBe('matchResult')))
       await Promise.all([
-        one.getByRole('button', { name: 'Play again', exact: true }).click(),
-        two.getByRole('button', { name: 'Zagraj ponownie', exact: true }).click(),
+        withMatchPanel(one, () => one.getByRole('button', { name: 'Play again', exact: true }).click()),
+        withMatchPanel(two, () => two.getByRole('button', { name: 'Zagraj ponownie', exact: true }).click()),
       ])
       await Promise.all(group.games.map((game) =>
         expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))

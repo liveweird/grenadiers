@@ -3,7 +3,7 @@ import { WORLD_TILE } from './coordinates'
 
 const ELEVATION = 55 * Math.PI / 180
 const MAX_SCENERY_HEIGHT = 1.1
-const FIT_PADDING = 1.13
+const FIT_PADDING = 1.105
 const CAMERA_DISTANCE = 26
 
 export interface ArenaCameraOffset {
@@ -22,8 +22,8 @@ export function fitArenaCamera(
   board: { width: number; height: number },
   viewport: { width: number; height: number },
 ): void {
-  const boardWidth = (board.width + 2.2) * WORLD_TILE
-  const boardDepth = (board.height + 2.2) * WORLD_TILE
+  const boardWidth = (board.width + 2) * WORLD_TILE
+  const boardDepth = (board.height + 2) * WORLD_TILE
   const projectedHeight = boardDepth * Math.sin(ELEVATION) + MAX_SCENERY_HEIGHT * Math.cos(ELEVATION)
   const aspect = Math.max(1, viewport.width) / Math.max(1, viewport.height)
   const viewHeight = Math.max(projectedHeight, boardWidth / aspect) * FIT_PADDING

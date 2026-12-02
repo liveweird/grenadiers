@@ -74,6 +74,7 @@ it('disables arena input while settings have focus', () => {
     snapshot: current, youSeat: 'one' })
   const arena = screen.getByRole('region', { name: 'Grenadiers courtyard' })
   expect(arena).toHaveAttribute('data-enabled', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Open match panel' }))
   fireEvent.click(screen.getByRole('button', { name: 'Open settings' }))
   expect(arena).toHaveAttribute('data-enabled', 'false')
 })

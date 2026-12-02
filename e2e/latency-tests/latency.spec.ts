@@ -1,3 +1,4 @@
+import { withMatchPanel } from '../tests/support/match-panel'
 import { selectClassicSettings } from '../tests/support/settings'
 import { observeGame } from '../tests/support/duel'
 import { performance } from 'node:perf_hooks'
@@ -40,7 +41,7 @@ async function joinRunning(pages: Page[], readiness: LatencyReadiness): Promise<
   await Promise.all(pages.map((page) => page.getByRole('button', { name: 'Ready', exact: true }).click()))
   readiness.setStage('running')
   await Promise.all(pages.map((page) => expect(page.getByText('Round 1', { exact: true })).toBeVisible()))
-  await Promise.all(pages.map((page) => expect(page.getByText('Round in progress', { exact: true })).toBeVisible()))
+  await Promise.all(pages.map((page) => withMatchPanel(page, () => expect(page.getByText('Round in progress', { exact: true })).toBeVisible())))
 }
 
 async function observeMovement(

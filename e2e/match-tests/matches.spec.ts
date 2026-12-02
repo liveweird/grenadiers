@@ -1,3 +1,4 @@
+import { withMatchPanel } from '../tests/support/match-panel'
 import { createResponsiveBrowserContexts } from '../tests/support/browser-contexts'
 import { selectClassicSettings } from '../tests/support/settings'
 import AxeBuilder from '@axe-core/playwright'
@@ -109,11 +110,11 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
 
     const final = latestRoom(games[0])!
     expect(final.phase).toMatchObject({ type: 'matchResult', result: { type: 'winner', seat: 'two', reason: 'roundWins' } })
-    await expect(one.getByRole('button', { name: 'Play again', exact: true })).not.toBeVisible()
+    await withMatchPanel(one, () => expect(one.getByRole('button', { name: 'Play again', exact: true })).not.toBeVisible())
     await Promise.all(pages.map((page) =>
       expect(page.getByRole('status')).toHaveText('Player two wins the match with 3 round wins.'),
     ))
-    await Promise.all(pages.map((page) => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible()))
+    await Promise.all(pages.map((page) => withMatchPanel(page, () => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible())))
     await Promise.all(pages.map(async (page, index) => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
       expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([])
@@ -131,12 +132,12 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
     await two.screenshot({ path: testInfo.outputPath('match-result-polish-mobile.png'), fullPage: true })
     await two.getByText('English', { exact: true }).click()
 
-    await one.getByRole('button', { name: 'Play again', exact: true }).click()
+    await withMatchPanel(one, () => one.getByRole('button', { name: 'Play again', exact: true }).click())
     await expect.poll(() => latestRoom(games[1])?.seats[0].rematchReady).toBe(true)
-    await one.getByRole('button', { name: 'Withdraw rematch vote', exact: true }).click()
+    await withMatchPanel(one, () => one.getByRole('button', { name: 'Withdraw rematch vote', exact: true }).click())
     await expect.poll(() => latestRoom(games[1])?.seats[0].rematchReady).toBe(false)
     expect(latestRoom(games[1])?.phase.type).toBe('matchResult')
-    await Promise.all(pages.map((page) => page.getByRole('button', { name: 'Play again', exact: true }).click()))
+    await Promise.all(pages.map((page) => withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
     await Promise.all(games.map((game) => expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
     for (const [index, page] of pages.entries()) {
       const reset = latestRoom(games[index])!

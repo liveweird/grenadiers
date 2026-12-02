@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 1.3.34 — 2026-12-02
+
+- Expand the match arena across the viewport while keeping inventory, effect timers and controls visible.
+- Move the active-match roster and settings into a keyboard-accessible side panel without resetting the renderer on recovery or round changes.
+
 ## 1.3.33 — 2026-12-01
 
 - Redesign the game interface with a slate-and-brass palette, clearer play options, compact scores and binding-aware key hints.

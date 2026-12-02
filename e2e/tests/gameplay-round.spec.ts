@@ -1,9 +1,14 @@
 import { expect, test } from '@playwright/test'
-import type { GameServerMessage } from '../../web/src/game/v21/schema'
+import type { Environment, GameServerMessage } from '../../web/src/game/v21/schema'
 import { gameFrames, openGame, roomFrame, sendGame } from './support/game'
 import { visibleActor } from './support/duel'
 
 type Snapshot = Extract<GameServerMessage, { type: 'snapshot' }>
+const CLASSIC_ENVIRONMENT = {
+  stormCloud: false,
+  lairs: { enabled: false, spawnSeconds: 10, maxLivingMobs: 1 },
+  spikePits: { enabled: false, warningTicks: 60, raisedTicks: 300 },
+} satisfies Environment
 
 function snapshot(frames: GameServerMessage[]): Snapshot | undefined {
   return frames.filter((frame) => frame.type === 'snapshot').at(-1)
@@ -53,18 +58,12 @@ test('two native gameplay sockets finish one authoritative cloud-disabled genera
       settings: {
         ...joined.room.settings,
         enabledItems: [],
-        environment: {
-          stormCloud: false,
-          lairs: { enabled: false, spawnSeconds: 10, maxLivingMobs: 1 },
-        },
+        environment: CLASSIC_ENVIRONMENT,
       },
     })
     const configured = await roomFrame(one, joined.room.revision)
     expect(configured.room.settings.enabledItems).toEqual([])
-    expect(configured.room.configuration.environment).toEqual({
-      stormCloud: false,
-      lairs: { enabled: false, spawnSeconds: 10, maxLivingMobs: 1 },
-    })
+    expect(configured.room.configuration.environment).toEqual(CLASSIC_ENVIRONMENT)
     await sendGame(one, { type: 'ready', ...binding, ready: true, settingsRevision: configured.room.settingsRevision })
     await sendGame(two, { type: 'ready', ...binding, ready: true, settingsRevision: configured.room.settingsRevision })
     await expect.poll(async () => snapshot(await gameFrames(one))?.room.phase.type).toBe('running')
@@ -76,10 +75,7 @@ test('two native gameplay sockets finish one authoritative cloud-disabled genera
       'diarrhea', 'slowFoot', 'shortFlame', 'longFuse', 'reverseControls', 'invisibleBombs', 'oilBarrel', 'teleporter',
     ])
     expect(firstRunning.room.settings.enabledItems).toEqual([])
-    expect(firstRunning.room.settings.environment).toEqual({
-      stormCloud: false,
-      lairs: { enabled: false, spawnSeconds: 10, maxLivingMobs: 1 },
-    })
+    expect(firstRunning.room.settings.environment).toEqual(CLASSIC_ENVIRONMENT)
     expect(firstRunning.state.stormCloud).toBeNull()
     expect(firstRunning.state.lairs).toEqual([])
     expect(firstRunning.state.mobs).toEqual([])

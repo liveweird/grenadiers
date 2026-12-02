@@ -12,7 +12,7 @@ interface ArenaProjection {
 
 const CAMERA_ELEVATION = 55 * Math.PI / 180
 const MAX_SCENERY_HEIGHT = 1.1
-const FIT_PADDING = 1.13
+const FIT_PADDING = 1.105
 const FOOTPRINT_HALF_WIDTH = 0.42
 const FOOTPRINT_HALF_DEPTH = 0.32
 const FOOTPRINT_BOTTOM = 0.02
@@ -24,9 +24,9 @@ function projectedPoint(
   const board = projection.board ?? { width: 15, height: 13 }
   const { width, height } = projection.viewport
   const aspect = Math.max(1, width) / Math.max(1, height)
-  const projectedHeight = (board.height + 2.2) * Math.sin(CAMERA_ELEVATION)
+  const projectedHeight = (board.height + 2) * Math.sin(CAMERA_ELEVATION)
     + MAX_SCENERY_HEIGHT * Math.cos(CAMERA_ELEVATION)
-  const viewHeight = Math.max(projectedHeight, (board.width + 2.2) / aspect) * FIT_PADDING
+  const viewHeight = Math.max(projectedHeight, (board.width + 2) / aspect) * FIT_PADDING
   const pixelsPerWorldUnit = height / viewHeight
   return {
     x: width / 2 + (world.x - board.width / 2) * pixelsPerWorldUnit,
@@ -51,4 +51,19 @@ export function projectedCellFootprint(
   const right = Math.min(viewport.width, Math.ceil(Math.max(...points.map(({ x }) => x))))
   const bottom = Math.min(viewport.height, Math.ceil(Math.max(...points.map(({ y }) => y))))
   return { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) }
+}
+
+/** Screen-space ground footprint occupied by the complete playable board. */
+export function projectedBoardFootprint(
+  viewport: { width: number, height: number },
+  board: { width: number, height: number } = { width: 15, height: 13 },
+): PixelRectangle {
+  const projection = { board, viewport }
+  const points = [0, board.width].flatMap((x) => [0, board.height]
+    .map((z) => projectedPoint(projection, { x, y: 0, z })))
+  const left = Math.min(...points.map(({ x }) => x))
+  const top = Math.min(...points.map(({ y }) => y))
+  const right = Math.max(...points.map(({ x }) => x))
+  const bottom = Math.max(...points.map(({ y }) => y))
+  return { x: left, y: top, width: right - left, height: bottom - top }
 }

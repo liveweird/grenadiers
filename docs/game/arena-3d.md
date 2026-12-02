@@ -6,6 +6,20 @@ The normal view has no yaw: keyboard directions correspond to the board's rows a
 Rust retains movement, collisions, visibility, fuses, damage and victory; rendering never advances
 gameplay time or introduces a second physics simulation.
 
+## Match view
+
+Countdown, active play and results expand the arena across the available viewport. The camera
+fits the complete tray in both dimensions, including the round transitions; it never crops
+the board to fill a different screen aspect ratio. Scores overlay the upper frame, while the
+local player's inventory, effect timers and controls remain below the arena.
+
+Use **Match** to open the roster, settings, readiness/rematch and leave actions in a side panel.
+Escape closes it and restores focus. Opening a panel suspends local gameplay input; room/round
+changes and recovery close transient panels without recreating the arena renderer. Waiting rooms
+keep their controls alongside the preview. Narrow screens and enlarged text retain reachable
+controls through bounded panel and inventory scrolling.
+See the [match-view release record](../releases.md#v1334--2026-12-02) for acceptance evidence.
+
 ## Round camera transitions
 
 When the first arena arrives after an observed countdown, and at an observed round or match result,

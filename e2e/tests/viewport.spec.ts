@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectPaintedCanvas, latestSnapshot, observeGame } from './support/duel'
 import { openSettings } from './support/settings'
+import { projectedBoardFootprint } from './support/arena-projection'
 
 const SIZES = [
   { width: 1440, height: 900 }, { width: 1024, height: 768 },
@@ -81,7 +82,7 @@ test('the game shell contains play and settings at every supported viewport', as
 })
 
 test('a running four-player HUD remains contained at every supported viewport', async ({ browser }, testInfo) => {
-  test.setTimeout(60_000)
+  test.setTimeout(90_000)
   const contexts = await Promise.all(SIZES.map((size) => browser.newContext({ viewport: size })))
   try {
     const pages = await Promise.all(contexts.map((context) => context.newPage()))
@@ -102,6 +103,7 @@ test('a running four-player HUD remains contained at every supported viewport', 
     await Promise.all(pages.map(expectPaintedCanvas))
 
     for (const [index, page] of pages.entries()) {
+      await expect(page.locator('.game-shell')).toHaveAttribute('data-play-mode', 'true')
       const column = (await page.locator('.arena-column').boundingBox())!
       for (const selector of ['.game-arena', '.own-status-bar', '.local-controls']) {
         await expectInitiallyVisible(page.locator(selector), page)
@@ -110,6 +112,17 @@ test('a running four-player HUD remains contained at every supported viewport', 
         expect(box.y + box.height).toBeLessThanOrEqual(column.y + column.height)
       }
       const arena = (await page.locator('.game-arena').boundingBox())!
+      if (SIZES[index].width === 1440) {
+        const board = projectedBoardFootprint({ width: arena.width, height: arena.height })
+        expect(board.width).toBeGreaterThanOrEqual(820)
+        expect(board.height).toBeGreaterThanOrEqual(570)
+        const diagnostics = (await page.locator('.diagnostics summary').boundingBox())!
+        const controls = (await page.locator('.local-controls').boundingBox())!
+        expect(diagnostics.y + diagnostics.height).toBeLessThan(controls.y)
+        await page.locator('.diagnostics summary').click()
+        await expectReachable(page.locator('.diagnostics > div'), page)
+        await page.locator('.diagnostics summary').click()
+      }
       if (SIZES[index].width === 320) expect(arena.width).toBeGreaterThanOrEqual(240)
       expect(await page.evaluate(() => ({
         bodyX: document.body.scrollWidth - document.body.clientWidth,
@@ -117,7 +130,63 @@ test('a running four-player HUD remains contained at every supported viewport', 
       }))).toEqual({ bodyX: 0, bodyY: 0 })
       await page.screenshot({ path: testInfo.outputPath(`running-${SIZES[index].width}x${SIZES[index].height}.png`) })
     }
+    const matchToggle = pages[0].getByRole('button', { name: 'Open match panel', exact: true })
+    await matchToggle.click()
+    await expect(pages[0].getByRole('dialog', { name: 'Match and players', exact: true })).toBeVisible()
+    await expect(pages[0].getByRole('list', { name: 'Players', exact: true })).toBeVisible()
+    await pages[0].keyboard.press('Escape')
+    await expect(matchToggle).toBeFocused()
     const narrow = pages.at(-1)!
+    await narrow.locator('html').evaluate((root) => { root.style.fontSize = '200%' })
+    await expect.poll(() => narrow.locator('html').evaluate((root) => getComputedStyle(root).fontSize))
+      .toBe('32px')
+    for (const selector of ['.game-arena', '.own-status-bar', '.match-panel-toggle']) {
+      await expectInitiallyVisible(narrow.locator(selector), narrow)
+    }
+    expect((await narrow.locator('.game-arena canvas').boundingBox())!.height).toBeGreaterThanOrEqual(100)
+    expect((await narrow.locator('.own-status-bar').boundingBox())!.height).toBeGreaterThanOrEqual(40)
+    const zoomArena = (await narrow.locator('.game-arena').boundingBox())!
+    const zoomScore = (await narrow.locator('.match-strip').boundingBox())!
+    const zoomBoard = projectedBoardFootprint({ width: zoomArena.width, height: zoomArena.height })
+    expect(zoomScore.y + zoomScore.height).toBeLessThanOrEqual(zoomArena.y + zoomBoard.y)
+    const playerMarks = narrow.locator('.match-score .player-mark')
+    await expect(playerMarks).toHaveCount(4)
+    for (let index = 0; index < 4; index++) await expect(playerMarks.nth(index)).toBeVisible()
+    await expect.poll(async () => {
+      try { await expectPaintedCanvas(narrow); return true } catch { return false }
+    }).toBe(true)
+    await narrow.screenshot({ path: testInfo.outputPath('running-320x568-200-percent.png') })
+    await expect(narrow.locator('.diagnostics')).toBeHidden()
+    await narrow.locator('.arena-toolbar').evaluate((toolbar) => { toolbar.scrollLeft = toolbar.scrollWidth })
+    await expect(narrow.getByRole('button', { name: 'Enable sound', exact: true })).toBeVisible()
+    expect(await narrow.evaluate(() => ({
+      rootX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      rootY: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+      scrollX: window.scrollX, scrollY: window.scrollY,
+    }))).toEqual({ rootX: 0, rootY: 0, scrollX: 0, scrollY: 0 })
+    const narrowMatchToggle = narrow.getByRole('button', { name: 'Open match panel', exact: true })
+    await narrow.locator('.arena-toolbar').evaluate((toolbar) => { toolbar.scrollLeft = 0 })
+    await expect(narrowMatchToggle).toBeVisible()
+    await narrowMatchToggle.focus()
+    await narrow.keyboard.press('Tab')
+    await expect(narrow.getByRole('button', { name: 'Keyboard controls', exact: true })).toBeFocused()
+    await narrow.keyboard.press('Tab')
+    const soundToggle = narrow.getByRole('button', { name: 'Enable sound', exact: true })
+    await expect(soundToggle).toBeFocused()
+    await expectReachable(soundToggle, narrow)
+    await narrow.keyboard.press('Tab')
+    const volume = narrow.getByRole('slider', { name: 'Sound volume', exact: true })
+    await expect(volume).toBeFocused()
+    await expectReachable(volume, narrow)
+    await narrow.locator('.arena-toolbar').evaluate((toolbar) => { toolbar.scrollLeft = 0 })
+    await narrowMatchToggle.click()
+    const narrowMatchPanel = narrow.getByRole('dialog', { name: 'Match and players', exact: true })
+    await expect(narrowMatchPanel).toBeVisible()
+    // At 200% root text, the .5rem modal shell consumes 32 CSS pixels of the 568px viewport.
+    expect((await narrowMatchPanel.boundingBox())!.height).toBeGreaterThanOrEqual(530)
+    await expectReachable(narrow.getByRole('button', { name: 'Leave room', exact: true }), narrow)
+    await narrow.keyboard.press('Escape')
+    await expect(narrowMatchToggle).toBeFocused()
     const statusList = narrow.locator('.own-status-list')
     await statusList.evaluate((list) => {
       const items = [...list.children]

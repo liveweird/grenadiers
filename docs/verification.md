@@ -15,7 +15,7 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.33 release](releases.md#v1333--2026-12-01).
+The canonical release record is [v1.3.34 release](releases.md#v1334--2026-12-02).
 
 ## Historical fragment compatibility
 

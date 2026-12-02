@@ -97,6 +97,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.34 — 2026-12-02
+
+Starting a match expands the complete arena across the available viewport. Own inventory,
+effect timers and outcomes remain visible; Match opens roster/settings/rematch/leave actions.
+Mobile scores reserve their own row, and transient panels close on recovery without recreating
+the renderer. See the [dated match-view record](history/match-view-2026-12-02.md) for screenshots,
+check groups and fixture corrections.
+
+- Application source: `7c1a55cf1a38c9201698e346e18d12afafb47387`; later changes are E2E fixtures,
+  acceptance documentation and screenshots. Production server rules/CPU policies remain unchanged.
+- 7,448 frontend cases, unchanged coverage floors, all 28 default browser scenarios across
+  accepted groups, static/contract/repository guards and Kubernetes schemas pass.
+- Exact image `sha256:bd00228a0f4344733eb24724207c724d3b65ec969e73d22e4ce629fdf4e1baf1`
+  passes the pinned vulnerability gate and isolated Docker Compose/OrbStack runtime acceptance,
+  including UI/assets, probes, non-root security and real gameplay WebSockets. The runtime binary
+  hash agrees between image and both deployments. Deployment manifests retain their existing limits.
+- Bundle budgets remain 399,834/400,000 compressed JS bytes and 17,522/20,000 CSS bytes.
+
 ## v1.3.33 — 2026-12-01
 
 The courtyard interface uses a consistent slate-and-brass frame with separate quick-play,

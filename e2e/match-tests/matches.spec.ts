@@ -10,7 +10,7 @@ import { expectActorStatGeometry } from '../tests/support/actor-stats'
 
 test.beforeAll(() => {
   expect(process.env.E2E_MATCH_FIXTURE, 'Configure the documented generated match fixture before acceptance')
-    .toBe('arena-v1-matches')
+    .toBe('arena-v7-matches')
 })
 
 function latestRoom(game: ObservedGame): RoomView | undefined {
@@ -77,10 +77,13 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
     await Promise.all(pages.map(expectPaintedCanvas))
     await one.getByRole('region', { name: 'Grenadiers courtyard', exact: true }).click()
 
-    // The public fixture has an ordinary open corridor. One shared bomb gives
-    // simultaneous elimination without synchronizing two independent commands.
-    for (const [column, row] of [[5, 1], [5, 5], [7, 5], [7, 7], [9, 7], [9, 9], [11, 9], [11, 11], [13, 11]]) {
-      await moveTo(one, games[0], { column, row })
+    // The generator7 fixture has an ordinary open corridor to the clear cell
+    // beside Player two. One shared bomb gives simultaneous elimination without
+    // synchronizing two independent commands or overlapping the actors.
+    for (const [column, row] of [[1, 5], [13, 5], [13, 10]]) {
+      await test.step(`move Player one to (${column}, ${row})`, async () => {
+        await moveTo(one, games[0], { column, row })
+      })
     }
     await plant(one, games[0])
     const drawn = await finished(games, 1, false)

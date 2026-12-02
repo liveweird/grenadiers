@@ -1,6 +1,6 @@
 # Reserved-seat recovery
 
-Use `E2E_MATCH_FIXTURE=arena-v1-matches npm --prefix e2e run test:reconnect` against the same read-only generated fixture as the full-match suite. Retries are disabled. Native WebSocket transport closes and fresh normal authentication drive recovery; no game state, input command, simulation clock, or outcome is injected. Private capabilities remain inside browser memory; traces are disabled for this fixture and only public summaries/screenshots leave it.
+Use `E2E_MATCH_FIXTURE=arena-v1-matches npm --prefix e2e run test:reconnect` against its declared read-only `arena-v1-matches.seed` fixture. Retries are disabled. Native WebSocket transport closes and fresh normal authentication drive recovery; no game state, input command, simulation clock, or outcome is injected. Private capabilities remain inside browser memory; traces are disabled for this fixture and only public summaries/screenshots leave it.
 
 ## Scenario: a browser restores its full live world and action floor before a fenced takeover
 

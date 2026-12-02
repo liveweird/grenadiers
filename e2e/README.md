@@ -92,7 +92,8 @@ application starts and is not created as a directory. Keep each suite's separate
 cleanup does not require the selector.
 Run the dedicated configurable-controls acceptance with `npm run test:controls`; it needs no
 fixture and verifies persisted UI remapping with native keys against a live round.
-The reconnect suite reuses the full-match fixture; run it with
+The complete-match suite uses `arena-v7-matches.seed` with `E2E_MATCH_FIXTURE=arena-v7-matches`.
+The reconnect suite retains its separate `arena-v1-matches.seed`; run it with
 `E2E_MATCH_FIXTURE=arena-v1-matches npm run test:reconnect` from this directory.
 Every suite disables native tracing because personal gameplay frames contain stable private seat
 capabilities. Keep failure screenshots, public HTML reports, explicit compositor checkpoints,

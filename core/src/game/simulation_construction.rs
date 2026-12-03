@@ -40,8 +40,11 @@ impl State {
             rules.storm_cloud_config(),
             crate::game::rules::StormCloudConfig::Single
         );
+        let rewards_need_randomness = rules.version() == 10
+            && rules.mob_reward_policy() == crate::game::MobRewardPolicy::BasicUpgradeV1
+            && matches!(rules.lair_config(), crate::room::LairConfig::Enabled(_));
         if rules.version() >= 6
-            && (enabled.contains_teleporter() || cloud_enabled)
+            && (enabled.contains_teleporter() || cloud_enabled || rewards_need_randomness)
             && randomness.is_none()
         {
             return Err(StateError::MissingSimulationRandomness);
@@ -198,6 +201,7 @@ impl State {
             storm_cloud,
             lairs,
             spike_pits,
+            pending_mob_rewards: std::collections::VecDeque::new(),
         })
     }
 }

@@ -9,6 +9,15 @@ use super::MobContactEnvelope;
 
 #[test]
 fn two_physical_v5_patrol_traces_remain_inside_the_existing_contact_envelope() {
+    check_physical_traces(MobNavigationPolicy::SightPatrolV5, false);
+}
+
+#[test]
+fn physical_v6_bomb_escape_and_patrol_stay_inside_the_existing_contact_envelope() {
+    check_physical_traces(MobNavigationPolicy::SightEscapeV6, true);
+}
+
+fn check_physical_traces(navigation: MobNavigationPolicy, bomb_escape: bool) {
     let settings = RoomSettings::DEFAULT;
     let lairs = RespawnLairSettings::new(5).unwrap();
     let rules = RulesConfig::environment_v10_with_mob_navigation(
@@ -16,7 +25,7 @@ fn two_physical_v5_patrol_traces_remain_inside_the_existing_contact_envelope() {
         StormCloudConfig::Disabled,
         RespawnLairConfig::Enabled(lairs),
         SpikePitConfig::Disabled,
-        MobNavigationPolicy::SightPatrolV5,
+        navigation,
     );
     let mut arena = fixed_arena();
     arena.remove_blocks(&arena.blocks().clone());
@@ -30,6 +39,23 @@ fn two_physical_v5_patrol_traces_remain_inside_the_existing_contact_envelope() {
     let mut state = State::new(rules, World::new(arena), actors).unwrap();
     for _ in 0..lairs.spawn_ticks() {
         state.step(&[]).unwrap();
+    }
+    if bomb_escape {
+        let mob = state.mobs()[0];
+        let cell = mob.position.cell().unwrap();
+        assert_eq!(cell, crate::game::CellId::new(6, 5));
+        state
+            .insert_test_bomb(
+                EntityId(500),
+                crate::game::CellId::new(cell.column - 2, cell.row),
+                EntityId(1),
+                3,
+                state.tick(),
+                crate::game::BombTrigger::Timed {
+                    detonates_at: Tick(state.tick().0 + 100),
+                },
+            )
+            .unwrap();
     }
     let basis = crate::cpu::survival::observe_with_lairs(&state, (settings, lairs));
     let initial = state.mobs();

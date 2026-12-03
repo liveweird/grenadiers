@@ -9,8 +9,9 @@ These Rust contracts support the [solo opponent](single-player.md) and the broad
 `core::room::RoomMode` derives controller kinds independently of occupancy and socket state.
 Human duels have two human controllers. Solo fixes the human at seat One and the CPU at seat
 Two. Live selection uses `CERTIFIED_CADENCE_V68_EASY`, `RECOVERY_V62_STANDARD` and
-`HARD_V70`; private replay41 binds those identities, generator7, pit-layout2, ContactV2 and
-sight-limited mob navigation5. Archived replay40 retains navigation4; replay39 retains the same CPU profiles with navigation3.
+`HARD_V70`; private replay42 binds those identities, generator7, pit-layout2, ContactV2,
+`SightEscapeV6` (navigation6) and `BasicUpgradeV1` (rewards1). Archived replay41 retains navigation5
+with rewards disabled; replay40 retains navigation4; replay39 retains the same CPU profiles with navigation3.
 Archived generator7/replay38 retains Easy68, Standard62 and Hard69.
 Archived generator7/replay37 retains Easy68, Standard62 and Hard67.
 Archived generator7/replay36 retains Easy/Standard62 and Hard67.

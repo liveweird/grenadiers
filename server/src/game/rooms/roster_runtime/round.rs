@@ -105,6 +105,7 @@ impl RosterRuntime {
                     ),
                 },
             )
+            .with_mob_reward_policy(self.mob_reward_policy)
             .with_punch_activation_policy(self.punch_activation)
             .with_spike_pit_layout_policy(self.construction_profile.spike_pit_layout_policy());
         let state = State::new_round(

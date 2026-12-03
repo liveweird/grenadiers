@@ -16,16 +16,20 @@ pub const LAIR_LAYOUT_VERSION: u16 = 1;
 pub const MAX_LAIRS: usize = 2;
 pub const MAX_MOBS: usize = 16;
 pub const MOB_UNITS_PER_SECOND: u16 = 1_536;
-
+#[path = "lair_contact_geometry.rs"]
+mod contact_geometry;
 #[path = "lair_damage.rs"]
 mod damage;
+pub(crate) use damage::MobDeath;
+#[path = "lair_escape_commitment.rs"]
+mod escape_commitment;
 #[path = "lair_navigation.rs"]
 mod navigation;
 #[path = "lair_sight_navigation.rs"]
 mod sight_navigation;
 #[path = "lair_spike_navigation.rs"]
 mod spike_navigation;
-pub(crate) use navigation::{
+pub(crate) use contact_geometry::{
     actor_position_contacts_mobs, actor_segment_contacts_mobs, actor_trace_contacts_mobs,
     traces_contact_actor,
 };
@@ -62,6 +66,7 @@ pub(crate) struct Mob {
     pub(super) residual: u16,
     pub(super) leg_origin: Position,
     pub(super) retreat_anchor: Option<Position>,
+    hazard_escape: Option<escape_commitment::EscapeCommitment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,11 +182,13 @@ impl LairState {
     ) -> Vec<MovementTrace> {
         let danger = super::explosions::bomb_danger_cells(world);
         let mut budget = super::mob_hazards::WorkBudget::new();
-        let timed = if self.navigation_policy.has_timed_escape_navigation() && !frozen {
-            super::mob_hazards::TimedMobHazards::build(world, tick, &mut budget)
-        } else {
-            None
-        };
+        let timed = escape_commitment::build_hazards(
+            self.navigation_policy,
+            frozen,
+            world,
+            tick,
+            &mut budget,
+        );
         let timed_danger = timed.as_ref().map(|hazards| {
             hazards
                 .cells()
@@ -191,12 +198,12 @@ impl LairState {
                 .collect::<BTreeSet<_>>()
         });
         let navigation_danger = timed_danger.as_ref().unwrap_or(&danger);
-        let sight_targets = if self.navigation_policy == MobNavigationPolicy::SightPatrolV5 {
+        let sight_targets = if self.navigation_policy.has_sight_navigation() {
             sight_navigation::targets(actors, target_order, tick)
         } else {
             Vec::new()
         };
-        let searches = if self.navigation_policy == MobNavigationPolicy::SightPatrolV5 {
+        let searches = if self.navigation_policy.has_sight_navigation() {
             Vec::new()
         } else {
             navigation::target_searches(
@@ -291,6 +298,7 @@ impl LairState {
                 residual: 0,
                 leg_origin: Position::center(cell),
                 retreat_anchor: None,
+                hazard_escape: None,
             });
             if self.lifecycle == LairLifecycle::ReplaceOnDeath {
                 self.lairs[index].next_spawn_at = None;
@@ -334,6 +342,7 @@ impl LairState {
             residual: 0,
             leg_origin: Position::center(position.cell().expect("test mob is on the board")),
             retreat_anchor: None,
+            hazard_escape: None,
         });
     }
 }
@@ -354,18 +363,6 @@ pub(crate) fn adjacent(cell: CellId, direction: u8) -> CellId {
         1 => CellId::new(cell.column + 1, cell.row),
         2 => CellId::new(cell.column, cell.row + 1),
         _ => CellId::new(cell.column - 1, cell.row),
-    }
-}
-
-fn direction_toward(position: Position, target: Position) -> Direction {
-    if position.x < target.x {
-        Direction::East
-    } else if position.x > target.x {
-        Direction::West
-    } else if position.y < target.y {
-        Direction::South
-    } else {
-        Direction::North
     }
 }
 

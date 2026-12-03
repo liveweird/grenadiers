@@ -108,6 +108,7 @@ impl RosterRuntime {
                             &self.reports,
                             sim.generation,
                             self.construction_profile,
+                            self.mob_reward_policy,
                         )?
                     } else {
                         publication_v21::view_notice(room)

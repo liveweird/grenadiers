@@ -244,6 +244,7 @@ impl State {
                 u64::from(ids[spawned - 1].0) + 1
             };
         }
+        self.flush_pending_mob_rewards(next_tick);
         self.tick = next_tick;
         Ok(StepReport {
             tick: next_tick,

@@ -85,13 +85,18 @@ fn nav2_waits_in_a_multi_cell_blast_corridor_while_nav3_reaches_refuge() {
 
 #[test]
 fn insufficient_fuse_does_not_authorize_the_threatened_transit_cell() {
-    let mut game = state(MobNavigationPolicy::TimedEscapeV3, 50);
+    for policy in [
+        MobNavigationPolicy::TimedEscapeV3,
+        MobNavigationPolicy::SightEscapeV6,
+    ] {
+        let mut game = state(policy, 50);
 
-    for _ in 0..20 {
-        game.step(&[]).unwrap();
+        for _ in 0..20 {
+            game.step(&[]).unwrap();
+        }
+
+        assert_eq!(game.mobs()[0].position, Position::center(START));
     }
-
-    assert_eq!(game.mobs()[0].position, Position::center(START));
 }
 
 #[test]
@@ -385,3 +390,6 @@ fn projection_work_exhaustion_returns_no_partial_hazard_model() {
 
     assert!(TimedMobHazards::build(&world, Tick(1), &mut budget).is_none());
 }
+
+#[path = "mob_escape_v6_tests.rs"]
+mod v6_tests;

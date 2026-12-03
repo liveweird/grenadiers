@@ -18,6 +18,7 @@ fn mob(position: Position, heading: Direction, leg_origin: Position) -> Mob {
         residual: 36,
         leg_origin,
         retreat_anchor: None,
+        hazard_escape: None,
     }
 }
 
@@ -159,39 +160,70 @@ fn sight_patrol_retreats_from_a_dynamically_blocked_leg_on_both_sides_of_the_bou
         .unwrap(),
     );
     let origin = Position::center(CellId::new(3, 3));
-    for offset in [100, 700] {
-        let position = Position {
-            x: origin.x + offset,
-            y: origin.y,
-        };
-        let mut mob = mob(position, Direction::East, origin);
-        mob.residual = 0;
+    for policy in [
+        MobNavigationPolicy::SightPatrolV5,
+        MobNavigationPolicy::SightEscapeV6,
+    ] {
+        for offset in [100, 700] {
+            let position = Position {
+                x: origin.x + offset,
+                y: origin.y,
+            };
+            let mut mob = mob(position, Direction::East, origin);
+            mob.residual = 0;
 
-        advance(
-            &mut mob,
-            &world,
-            &BTreeSet::new(),
-            1,
-            MobNavigationPolicy::SightPatrolV5,
-        );
+            advance(&mut mob, &world, &BTreeSet::new(), 1, policy);
 
-        assert!(mob.position.x < position.x, "offset {offset}");
-        assert_eq!(mob.heading, Direction::West);
-        assert_eq!(mob.retreat_anchor, Some(origin));
-        for tick in 2..=40 {
-            advance(
-                &mut mob,
-                &world,
-                &BTreeSet::new(),
-                tick,
-                MobNavigationPolicy::SightPatrolV5,
+            assert!(
+                mob.position.x < position.x,
+                "policy {policy:?}, offset {offset}"
             );
-            if mob.position == origin {
-                break;
+            assert_eq!(mob.heading, Direction::West);
+            assert_eq!(mob.retreat_anchor, Some(origin));
+            for tick in 2..=40 {
+                advance(&mut mob, &world, &BTreeSet::new(), tick, policy);
+                if mob.position == origin {
+                    break;
+                }
             }
+            assert_eq!(mob.position, origin, "policy {policy:?}, offset {offset}");
         }
-        assert_eq!(mob.position, origin, "offset {offset}");
     }
+}
+
+#[test]
+fn sight_escape_commitment_still_retreats_from_a_new_hard_obstacle() {
+    let destination = CellId::new(4, 3);
+    let world = crate::game::World::new(
+        crate::game::Arena::new(
+            crate::game::fixtures::classic_terrain(),
+            BTreeSet::from([destination]),
+            crate::game::fixtures::classic_spawns(),
+        )
+        .unwrap(),
+    );
+    let origin = Position::center(CellId::new(3, 3));
+    let position = Position {
+        x: origin.x + 100,
+        y: origin.y,
+    };
+    let mut mob = mob(position, Direction::East, origin);
+    mob.hazard_escape = Some(super::super::escape_commitment::EscapeCommitment::for_test(
+        destination,
+    ));
+
+    advance(
+        &mut mob,
+        &world,
+        &BTreeSet::from([CellId::new(3, 3), destination]),
+        1,
+        MobNavigationPolicy::SightEscapeV6,
+    );
+
+    assert!(mob.position.x < position.x);
+    assert_eq!(mob.heading, Direction::West);
+    assert_eq!(mob.retreat_anchor, Some(origin));
+    assert!(mob.hazard_escape.is_none());
 }
 
 #[test]

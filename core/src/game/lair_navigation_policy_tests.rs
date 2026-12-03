@@ -17,6 +17,7 @@ fn retreating_mob(position: Position, origin: Position) -> Mob {
         residual: 0,
         leg_origin: origin,
         retreat_anchor: Some(origin),
+        hazard_escape: None,
     }
 }
 

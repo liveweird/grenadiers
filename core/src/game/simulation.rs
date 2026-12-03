@@ -148,6 +148,7 @@ pub struct State {
     storm_cloud: Option<Box<StormCloudState>>,
     lairs: Option<LairState>,
     spike_pits: Option<SpikePitState>,
+    pending_mob_rewards: std::collections::VecDeque<mob_rewards::PendingMobReward>,
 }
 
 impl State {
@@ -205,6 +206,8 @@ mod actor_state;
 mod lair_step;
 #[path = "simulation_manual_actions.rs"]
 mod manual_actions;
+#[path = "simulation_mob_rewards.rs"]
+mod mob_rewards;
 #[cfg(test)]
 include!("simulation_test_modules.rs");
 mod contacts;

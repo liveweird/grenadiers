@@ -1,5 +1,7 @@
 use super::RulesConfig;
-use crate::game::{EnabledItems, MobNavigationPolicy, PunchActivationPolicy, SpeedLevel};
+use crate::game::{
+    EnabledItems, MobNavigationPolicy, MobRewardPolicy, PunchActivationPolicy, SpeedLevel,
+};
 use crate::room::{
     RespawnLairConfig, RespawnLairSettings, RoomSettings, SpikePitConfig, SpikePitSettings,
 };
@@ -46,6 +48,23 @@ fn contact_punch_is_an_explicit_policy_without_changing_the_rules_version() {
         PunchActivationPolicy::ContactV2
     );
     assert_eq!(contact.version(), legacy.version());
+}
+
+#[test]
+fn mob_rewards_are_an_explicit_private_policy_with_disabled_constructor_defaults() {
+    let legacy = RulesConfig::environment_v10(
+        RoomSettings::DEFAULT,
+        super::StormCloudConfig::Disabled,
+        RespawnLairConfig::Disabled,
+        SpikePitConfig::Disabled,
+    );
+    let rewards = legacy.with_mob_reward_policy(MobRewardPolicy::BasicUpgradeV1);
+
+    assert_eq!(MobRewardPolicy::Disabled.version(), 0);
+    assert_eq!(MobRewardPolicy::BasicUpgradeV1.version(), 1);
+    assert_eq!(legacy.mob_reward_policy(), MobRewardPolicy::Disabled);
+    assert_eq!(rewards.mob_reward_policy(), MobRewardPolicy::BasicUpgradeV1);
+    assert_eq!(rewards.version(), legacy.version());
 }
 
 #[test]

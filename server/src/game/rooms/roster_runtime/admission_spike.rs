@@ -119,6 +119,7 @@ impl RosterRuntime {
                 &[],
                 sim.generation,
                 self.construction_profile,
+                self.mob_reward_policy,
             )?
         } else {
             publication_v21::view_notice(room.clone())
@@ -130,6 +131,7 @@ impl RosterRuntime {
                 capture,
                 generation: state.generation,
                 construction: self.construction_profile,
+                mob_reward_policy: self.mob_reward_policy,
             },
             notice,
         ))

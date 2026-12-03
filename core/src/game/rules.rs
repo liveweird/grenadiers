@@ -4,50 +4,9 @@ use crate::room::{LairConfig, RespawnLairConfig, RoomSettings, SpikePitConfig};
 
 const FORGIVING_TURN_ASSIST: i32 = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StormCloudConfig {
-    Disabled,
-    Single,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MobNavigationPolicy {
-    LegacyV1,
-    EscapeV2,
-    TimedEscapeV3,
-    ReachedTargetV4,
-    SightPatrolV5,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PunchActivationPolicy {
-    ManualV1,
-    ContactV2,
-}
-
-impl MobNavigationPolicy {
-    #[must_use]
-    pub const fn version(self) -> u16 {
-        match self {
-            Self::LegacyV1 => 1,
-            Self::EscapeV2 => 2,
-            Self::TimedEscapeV3 => 3,
-            Self::ReachedTargetV4 => 4,
-            Self::SightPatrolV5 => 5,
-        }
-    }
-
-    pub(crate) const fn has_timed_escape_navigation(self) -> bool {
-        matches!(
-            self,
-            Self::TimedEscapeV3 | Self::ReachedTargetV4 | Self::SightPatrolV5
-        )
-    }
-
-    pub(crate) const fn has_escape_navigation(self) -> bool {
-        !matches!(self, Self::LegacyV1)
-    }
-}
+#[path = "rule_policies.rs"]
+mod policies;
+pub use policies::{MobNavigationPolicy, MobRewardPolicy, PunchActivationPolicy, StormCloudConfig};
 
 /// Immutable parameters for the initial deterministic rules profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +29,7 @@ pub struct RulesConfig {
     lair_config: LairConfig,
     spike_pit_config: SpikePitConfig,
     mob_navigation_policy: MobNavigationPolicy,
+    mob_reward_policy: MobRewardPolicy,
     punch_activation_policy: PunchActivationPolicy,
     spike_pit_layout_policy: SpikePitLayoutPolicy,
 }
@@ -96,6 +56,7 @@ impl RulesConfig {
             lair_config: LairConfig::Disabled,
             spike_pit_config: SpikePitConfig::Disabled,
             mob_navigation_policy: MobNavigationPolicy::LegacyV1,
+            mob_reward_policy: MobRewardPolicy::Disabled,
             punch_activation_policy: PunchActivationPolicy::ManualV1,
             spike_pit_layout_policy: SpikePitLayoutPolicy::LegacyV1,
         }
@@ -246,6 +207,19 @@ impl RulesConfig {
     #[must_use]
     pub const fn mob_navigation_policy(self) -> MobNavigationPolicy {
         self.mob_navigation_policy
+    }
+
+    #[must_use]
+    pub const fn with_mob_reward_policy(self, mob_reward_policy: MobRewardPolicy) -> Self {
+        Self {
+            mob_reward_policy,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn mob_reward_policy(self) -> MobRewardPolicy {
+        self.mob_reward_policy
     }
 
     #[must_use]

@@ -8,6 +8,7 @@ mod cpu_family;
 mod environment;
 mod environment_clearance;
 mod environment_notice;
+mod environment_rewards;
 mod environment_spike;
 mod error;
 #[cfg(test)]

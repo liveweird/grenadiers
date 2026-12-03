@@ -119,8 +119,10 @@ pub(super) fn advance_mob(
     if mob.retreat_anchor == Some(mob.position) {
         mob.retreat_anchor = None;
         mob.leg_origin = mob.position;
+        mob.hazard_escape = None;
     } else if mob.retreat_anchor.is_none() && mob.position == center {
         mob.leg_origin = center;
+        mob.hazard_escape = None;
     }
     let direction = choose_direction(mob, world, hazards, searches, cell, parameters, budget);
     let Some(direction) = direction else {
@@ -187,7 +189,21 @@ fn choose_direction(
     {
         return direction;
     }
+    if policy == MobNavigationPolicy::SightEscapeV6
+        && let Some(direction) = super::escape_commitment::plan_direction(
+            mob,
+            world,
+            hazards.danger,
+            hazards.spike_pits,
+            hazards.timed,
+            tick,
+            budget,
+        )
+    {
+        return Some(direction);
+    }
     if policy.has_timed_escape_navigation()
+        && policy != MobNavigationPolicy::SightEscapeV6
         && let Some(timed) = hazards.timed
         && let Some(direction) = crate::game::mob_escape::escape_direction(
             crate::game::mob_escape::EscapeEnvironment {
@@ -223,7 +239,7 @@ fn choose_direction(
             tick,
         ) && mob.position != center
         {
-            (super::direction_toward(mob.position, center), center)
+            (direction_toward(mob.position, center), center)
         } else {
             let heading = opposite(mob.heading);
             let direction = direction_index(heading);
@@ -241,6 +257,7 @@ fn choose_direction(
         };
         mob.heading = heading;
         mob.retreat_anchor = Some(anchor);
+        mob.hazard_escape = None;
         return Some(direction_index(heading));
     }
     if mob.position != mob.leg_origin
@@ -252,24 +269,19 @@ fn choose_direction(
                 .is_some_and(|origin| !hazards.danger.contains(&origin)))
     {
         mob.retreat_anchor = Some(mob.leg_origin);
+        mob.hazard_escape = None;
         return Some(direction_index(opposite(mob.heading)));
     }
-    if policy == MobNavigationPolicy::SightPatrolV5
-        && mob.position != Position::center(cell)
-        && let Some(origin) = mob.leg_origin.cell()
-    {
-        let destination = super::adjacent(origin, direction_index(mob.heading));
-        if !super::spike_navigation::traversable(
-            destination,
-            world,
-            hazards.danger,
-            hazards.spike_pits,
-            tick,
-        ) {
-            mob.heading = opposite(mob.heading);
-            mob.retreat_anchor = Some(mob.leg_origin);
-            return Some(direction_index(mob.heading));
-        }
+    if let Some(direction) = super::escape_commitment::blocked_leg_retreat_direction(
+        mob,
+        policy,
+        world,
+        hazards.danger,
+        hazards.spike_pits,
+        hazards.timed,
+        tick,
+    ) {
+        return Some(direction);
     }
     if mob.position != Position::center(cell) {
         return Some(direction_index(mob.heading));
@@ -285,7 +297,7 @@ fn choose_direction(
             )
         });
     }
-    if policy == MobNavigationPolicy::SightPatrolV5 {
+    if policy.has_sight_navigation() {
         return super::sight_navigation::choose_direction(
             cell,
             mob.heading,
@@ -351,34 +363,16 @@ fn distance_to_target(position: Position, target: Position, direction: Direction
     .max(0)
 }
 
-pub(crate) fn traces_contact_actor(traces: &[MovementTrace], actor: Position) -> bool {
-    traces.iter().any(|trace| {
-        trace
-            .segments()
-            .any(|segment| crate::game::stationary_contact_entry(segment, actor))
-    })
-}
-
-pub(crate) fn actor_trace_contacts_mobs(trace: &MovementTrace, mobs: &[Mob]) -> bool {
-    mobs.iter().any(|mob| {
-        trace
-            .segments()
-            .any(|segment| crate::game::stationary_contact_entry(segment, mob.position))
-    })
-}
-
-pub(crate) fn actor_segment_contacts_mobs(segment: MovementSegment, mobs: &[Mob]) -> bool {
-    mobs.iter()
-        .any(|mob| crate::game::stationary_sweep_contact(segment, mob.position))
-}
-
-pub(crate) fn actor_position_contacts_mobs(position: Position, mobs: &[Mob]) -> bool {
-    mobs.iter().any(|mob| {
-        (i64::from(position.x) - i64::from(mob.position.x)).abs()
-            < i64::from(crate::game::types::HALF_FOOTPRINT) * 2
-            && (i64::from(position.y) - i64::from(mob.position.y)).abs()
-                < i64::from(crate::game::types::HALF_FOOTPRINT) * 2
-    })
+fn direction_toward(position: Position, target: Position) -> Direction {
+    if position.x < target.x {
+        Direction::East
+    } else if position.x > target.x {
+        Direction::West
+    } else if position.y < target.y {
+        Direction::South
+    } else {
+        Direction::North
+    }
 }
 
 #[cfg(test)]

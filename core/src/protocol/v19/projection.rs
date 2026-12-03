@@ -96,6 +96,34 @@ pub(crate) fn bind_expanded_with_expected_settings(
     expected_settings: crate::room::RoomSettings,
     punch_activation: crate::game::PunchActivationPolicy,
 ) -> Result<BoundPublication, ProjectionError> {
+    bind_expanded_with_expected_policies(
+        room,
+        state_epoch,
+        capture,
+        generation,
+        construction,
+        expected_settings,
+        ExpectedRulesPolicies {
+            punch_activation,
+            mob_reward: crate::game::MobRewardPolicy::Disabled,
+        },
+    )
+}
+
+pub(crate) struct ExpectedRulesPolicies {
+    pub(crate) punch_activation: crate::game::PunchActivationPolicy,
+    pub(crate) mob_reward: crate::game::MobRewardPolicy,
+}
+
+pub(crate) fn bind_expanded_with_expected_policies(
+    room: &RoomView,
+    state_epoch: Counter,
+    capture: &ExpandedCapture,
+    generation: GenerationRecord,
+    construction: crate::game::ArenaConstructionProfile,
+    expected_settings: crate::room::RoomSettings,
+    policies: ExpectedRulesPolicies,
+) -> Result<BoundPublication, ProjectionError> {
     super::room_validation::validate_room_view(room)?;
     let facts = &capture.base;
     let base = room.configuration.domain().base().base();
@@ -131,7 +159,8 @@ pub(crate) fn bind_expanded_with_expected_settings(
             room,
             expected_settings,
             facts.rules.mob_navigation_policy(),
-            punch_activation,
+            policies.mob_reward,
+            policies.punch_activation,
             construction.spike_pit_layout_policy(),
         )?
         || facts.world.rules_version != 10
@@ -268,6 +297,7 @@ fn expected_rules(
     room: &RoomView,
     settings: crate::room::RoomSettings,
     navigation: crate::game::MobNavigationPolicy,
+    mob_rewards: crate::game::MobRewardPolicy,
     punch_activation: crate::game::PunchActivationPolicy,
     spike_pit_layout: crate::game::SpikePitLayoutPolicy,
 ) -> Result<RulesConfig, ProjectionError> {
@@ -285,6 +315,7 @@ fn expected_rules(
         spike_pits.config(),
         navigation,
     )
+    .with_mob_reward_policy(mob_rewards)
     .with_punch_activation_policy(punch_activation)
     .with_spike_pit_layout_policy(spike_pit_layout))
 }

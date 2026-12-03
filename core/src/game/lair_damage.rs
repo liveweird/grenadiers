@@ -1,10 +1,20 @@
 use std::collections::BTreeSet;
 
 use super::{LairLifecycle, LairState};
-use crate::game::{EntityId, Tick, World, movement};
+use crate::game::{EntityId, Position, Tick, World, movement};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MobDeath {
+    pub(crate) id: EntityId,
+    pub(crate) position: Position,
+}
 
 impl LairState {
-    pub(crate) fn kill_on_fire(&mut self, world: &World, tick: Tick) -> Result<(), ()> {
+    pub(crate) fn kill_on_fire(
+        &mut self,
+        world: &World,
+        tick: Tick,
+    ) -> Result<Vec<super::MobDeath>, ()> {
         let killed = self
             .mobs
             .iter()
@@ -18,7 +28,11 @@ impl LairState {
         self.kill_mobs(&killed, tick)
     }
 
-    pub(crate) fn kill_mobs(&mut self, killed: &BTreeSet<EntityId>, tick: Tick) -> Result<(), ()> {
+    pub(crate) fn kill_mobs(
+        &mut self,
+        killed: &BTreeSet<EntityId>,
+        tick: Tick,
+    ) -> Result<Vec<super::MobDeath>, ()> {
         let killed_lairs = self
             .mobs
             .iter()
@@ -33,6 +47,16 @@ impl LairState {
             } else {
                 None
             };
+        let mut deaths = self
+            .mobs
+            .iter()
+            .filter(|mob| killed.contains(&mob.id))
+            .map(|mob| super::MobDeath {
+                id: mob.id,
+                position: mob.position,
+            })
+            .collect::<Vec<_>>();
+        deaths.sort_unstable_by_key(|death| death.id);
         self.mobs.retain(|mob| !killed.contains(&mob.id));
         if let Some(next_spawn_at) = replacement {
             for index in killed_lairs {
@@ -41,6 +65,6 @@ impl LairState {
                 }
             }
         }
-        Ok(())
+        Ok(deaths)
     }
 }

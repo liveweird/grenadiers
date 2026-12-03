@@ -196,7 +196,7 @@ impl State {
         raised: &BTreeSet<CellId>,
         tick: Tick,
     ) -> Result<(), super::StepError> {
-        let Some(lairs) = &mut self.lairs else {
+        let Some(lairs) = &self.lairs else {
             return Ok(());
         };
         let killed = lairs
@@ -209,9 +209,7 @@ impl State {
             })
             .map(|mob| mob.id)
             .collect();
-        lairs
-            .kill_mobs(&killed, tick)
-            .map_err(|()| super::StepError::LairTimerOverflow)
+        self.kill_mobs_for_rewards(&killed, tick)
     }
 
     pub(super) fn advance_spike_pits_for_mob_traces(
@@ -247,12 +245,7 @@ impl State {
             })
             .map(|(id, _)| *id)
             .collect();
-        if let Some(lairs) = &mut self.lairs {
-            lairs
-                .kill_mobs(&killed, tick)
-                .map_err(|()| super::StepError::LairTimerOverflow)?;
-        }
-        Ok(())
+        self.kill_mobs_for_rewards(&killed, tick)
     }
 
     pub(super) fn advance_spike_pits_for_player_traces(

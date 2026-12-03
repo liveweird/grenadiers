@@ -97,6 +97,30 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.37 — 2026-12-03
+
+Mobs now follow their approved bomb-escape legs instead of reversing inside the same future
+blast corridor. New obstacles and earlier destination danger force replanning; uncertain
+Remote/Contact timing uses bounded best effort. Sight-only pursuit and deterministic patrol
+remain unchanged. Every actual mob death creates one capacity/range/speed reward, protected
+through the killing flame and deferred when no legal drop cell exists. Private Replay42 binds
+navigation6/rewards1; public gameplay21, CPU68/62/70 and all archived replay profiles are retained.
+See the [dated mob escape/rewards record](history/mob-escape-rewards-2026-12-03.md).
+
+- Source candidate: `b0047825118bf18f950e38e9e2be0875ec8ec56a`; final evidence edits are docs only.
+- Accepted image: `sha256:0276d761ae0d0e14ac7bcecb73a68eaba87d0e1e85d7d7231bf06e04851f418b`.
+  Server SHA-256: `23213bb13b6c9fb01347052b8a382a1cd897f1cff004174c36c6239b15102d49`.
+- Independent core/runtime review, strict lint, debug/release/instrumented ordinary suites
+  (2,095 core + 888 server), 93.17% line coverage, targeted physical/binding tests and all
+  48 live reference cases pass. CPU work limits and coverage floors remain unchanged.
+- Rust/npm audits and pinned image scan pass; npm vulnerabilities and fixable image
+  HIGH/CRITICAL findings are zero. Unchanged frontend acceptance is reused, and all nine
+  built web files match accepted v1.3.35 byte-for-byte.
+- New-image native multiplayer (2/2), seeded lair browsers (2/2) and isolated Kubernetes native
+  multiplayer (2/2) pass. Compose localhost:8085 runs this exact accepted image without fixture
+  mounts; health/readiness, server binary and served bundles agree. v1.3.35 remains available
+  for rollback. Distribution remains source/release notes and locally accepted images.
+
 ## v1.3.36 — 2026-12-03
 
 Update ESLint to 10.16.0, TypeScript ESLint to 8.74.0 and SonarJS to 4.2.3 in both npm projects.

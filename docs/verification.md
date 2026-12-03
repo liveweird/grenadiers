@@ -15,9 +15,10 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.35 release](releases.md#v1335--2026-12-02).
-The [dated mob-sight record](history/mob-sight-2026-12-02.md) covers the exact accepted image,
-core/server and browser checks, Kubernetes acceptance and local Compose promotion.
+The canonical release record is [v1.3.36 release](releases.md#v1336--2026-12-03).
+The [dated dependency record](history/dependency-maintenance-2026-12-03.md) covers fresh tooling,
+security, frontend and artifact-identity checks. This source/tooling-only release retains the
+[v1.3.35 runtime](history/mob-sight-2026-12-02.md) and its Compose/Kubernetes acceptance.
 
 ## Historical fragment compatibility
 

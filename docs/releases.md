@@ -97,6 +97,25 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.36 — 2026-12-03
+
+Update ESLint to 10.16.0, TypeScript ESLint to 8.74.0 and SonarJS to 4.2.3 in both npm projects.
+Native npm audits now report zero vulnerabilities at every severity, resolving the tracked
+moderate matcher advisories through supported upstream ranges. Exact pins, install-script
+blocking during verification, lockfile/signature review and existing check thresholds are retained.
+See the [dated dependency record](history/dependency-maintenance-2026-12-03.md).
+
+- Source candidate: `066dce7bd096d979e88fbe65d2a305956675669d`; later edits are documentation.
+- Both clean installs, all registry signatures, available attestations, independent review and
+  the committed-candidate Rust/npm security gate pass.
+- All 7,448 frontend cases, coverage floors, API/validator/contract checks, lint, unused-code,
+  e2e types/scenarios, repository checks and production build/budgets pass.
+- All nine rebuilt web files are byte-identical to accepted v1.3.35. Runtime dependencies,
+  Rust sources and deployment inputs are unchanged, so their existing runtime acceptance is reused.
+
+This is a source/tooling-only release. No v1.3.36 runtime image is published or relabeled;
+localhost:8085 retains the accepted v1.3.35 image so ongoing playtesting is uninterrupted.
+
 ## v1.3.35 — 2026-12-02
 
 Mobs pursue only living, uncloaked players visible along an unobstructed cardinal line. Without

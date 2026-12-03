@@ -32,9 +32,6 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 
 ## Engineering follow-ups
 
-- [todo] **Tooling advisory maintenance.** Resolve the remaining moderate `minimatch` advisories
-  in the ESLint/TypeScript tooling chain through reviewed dependency updates. Current native
-  audits pass the HIGH/CRITICAL policy; avoid forced broad remediation or advisory ignores.
 - [new] **Capability rotation and production replay export.** Establish recovery/consumer needs
   before changing authentication or adding durable storage. Current limitations are documented
   in [security](docs/security.md) and [architecture](docs/architecture.md).

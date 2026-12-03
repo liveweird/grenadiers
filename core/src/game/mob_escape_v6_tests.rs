@@ -4,10 +4,10 @@ use crate::room::SpikePitConfig;
 
 fn uncertain_state(trigger: BombTrigger) -> State {
     let arena = corridor_arena(BTreeSet::from([CellId::new(2, 3), CellId::new(4, 3)]));
-    state_in_arena(arena, trigger)
+    state_in_arena(MobNavigationPolicy::SightEscapeV6, arena, trigger)
 }
 
-fn state_in_arena(arena: Arena, trigger: BombTrigger) -> State {
+fn state_in_arena(policy: MobNavigationPolicy, arena: Arena, trigger: BombTrigger) -> State {
     let actors = SeatId::DUEL.map(|seat| ActorInit {
         id: EntityId(10 + seat.index() as u32),
         seat,
@@ -21,7 +21,7 @@ fn state_in_arena(arena: Arena, trigger: BombTrigger) -> State {
         StormCloudConfig::Disabled,
         RespawnLairConfig::Enabled(RespawnLairSettings::new(60).unwrap()),
         SpikePitConfig::Disabled,
-        MobNavigationPolicy::SightEscapeV6,
+        policy,
     );
     let mut state = State::new_at_tick_with_assignment_and_seed(
         rules,
@@ -60,46 +60,52 @@ fn keeps_its_timed_commitment_across_unchanged_hazardous_transit_cells() {
 
 #[test]
 fn retreats_when_a_new_short_deadline_makes_the_committed_destination_unsafe() {
-    let mut game = state_in_arena(
-        corridor_arena(BTreeSet::new()),
-        BombTrigger::Timed {
-            detonates_at: Tick(200),
-        },
-    );
-    let origin = Position::center(START);
+    for policy in [
+        MobNavigationPolicy::SightEscapeV6,
+        MobNavigationPolicy::SightEscapeV7,
+    ] {
+        let mut game = state_in_arena(
+            policy,
+            corridor_arena(BTreeSet::new()),
+            BombTrigger::Timed {
+                detonates_at: Tick(200),
+            },
+        );
+        let origin = Position::center(START);
 
-    game.step(&[]).unwrap();
-    assert!(game.mobs()[0].position.x > origin.x);
-    game.insert_test_bomb(
-        EntityId(92),
-        CellId::new(6, 3),
-        EntityId(11),
-        2,
-        Tick(1),
-        BombTrigger::Timed {
-            detonates_at: Tick(50),
-        },
-    )
-    .unwrap();
-    game.insert_test_bomb(
-        EntityId(93),
-        CellId::new(3, 1),
-        EntityId(10),
-        2,
-        Tick(1),
-        BombTrigger::Timed {
-            detonates_at: Tick(49),
-        },
-    )
-    .unwrap();
-
-    game.step(&[]).unwrap();
-    assert_eq!(game.mobs()[0].position, origin);
-    assert_eq!(game.mobs()[0].heading, Direction::West);
-    for _ in 2..50 {
         game.step(&[]).unwrap();
+        assert!(game.mobs()[0].position.x > origin.x);
+        game.insert_test_bomb(
+            EntityId(92),
+            CellId::new(6, 3),
+            EntityId(11),
+            2,
+            Tick(1),
+            BombTrigger::Timed {
+                detonates_at: Tick(50),
+            },
+        )
+        .unwrap();
+        game.insert_test_bomb(
+            EntityId(93),
+            CellId::new(3, 1),
+            EntityId(10),
+            2,
+            Tick(1),
+            BombTrigger::Timed {
+                detonates_at: Tick(49),
+            },
+        )
+        .unwrap();
+
+        game.step(&[]).unwrap();
+        assert_eq!(game.mobs()[0].position, origin);
+        assert_eq!(game.mobs()[0].heading, Direction::West);
+        for _ in 2..50 {
+            game.step(&[]).unwrap();
+        }
+        assert_eq!(game.mobs().len(), 1);
     }
-    assert_eq!(game.mobs().len(), 1);
 }
 
 #[test]

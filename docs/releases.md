@@ -97,6 +97,25 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.38 — 2026-12-03
+
+Fix a mob freezing when a newly planted bomb interrupts sight pursuit between tile centers.
+Navigation7 evaluates both reachable centers with swept-footprint deadlines and a complete
+escape check. Private Replay43 selects this behavior; Replay42/navigation6, reward1,
+gameplay21/rules10, generator7/pits2 and CPU68/62/70 remain unchanged.
+See the [dated off-center escape record](history/mob-off-center-escape-2026-12-03.md).
+
+- Candidate: `6f0efe0009e9e80540c3d2db043cb62efad406cd`; later evidence changes are docs only.
+- Image: `sha256:77246291e3fbf13bbfef0db7629c773fb1464b25a20af22c73f349d7f1c6848e`.
+  Server SHA-256: `87093efcb24a112b8e9081f9fe01352c376230591e94d5ecf65f6bdba13afeb4`.
+- Independent review, strict workspace lint, ordinary debug/release/coverage (2,101 core + 892
+  server cases), 93.17% line coverage, physical position/deadline regressions and all 48 exact
+  live reference cases pass. The original 8,192 mob-work cap and other guardrails are retained.
+- Clean-export image scan, native multiplayer 2/2, lair browsers 2/2 and Kubernetes native
+  multiplayer 2/2 pass. All nine web artifacts equal v1.3.37; unchanged frontend, dependency
+  audit and archived heavy-case acceptance is reused. This record accepts the isolated local
+  Compose/Kubernetes image; it does not claim a hosted deployment.
+
 ## v1.3.37 — 2026-12-03
 
 Mobs now follow their approved bomb-escape legs instead of reversing inside the same future

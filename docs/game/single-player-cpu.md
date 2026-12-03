@@ -323,8 +323,8 @@ leaves the CPU standing on a pit when its warning expires.
 
 Complete planting and continuation routes keep their time-dependent pit proofs and may cross
 pits when the entire escape is certified. Already-on-pit recovery remains checked and can still
-be impossible. Private replay42 binds the current CPU68/62/70 profiles, `SightEscapeV6` (navigation6),
-`BasicUpgradeV1` (rewards1) and ContactV2; replay41 remains the navigation5/no-rewards archive;
+be impossible. Private replay43 binds the current CPU68/62/70 profiles, `SightEscapeV7` (navigation7),
+`BasicUpgradeV1` (rewards1) and ContactV2; replay42 retains navigation6/rewards1; replay41 remains the navigation5/no-rewards archive;
 replay39 retains navigation3 and the same CPU profiles, replay33 retains CPU62/64,
 replay31/32 retain CPU60/61; archived replay30 retains
 CPU56/59 with ManualV1, replay29 retains CPU56/58,

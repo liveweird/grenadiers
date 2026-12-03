@@ -17,6 +17,11 @@ fn physical_v6_bomb_escape_and_patrol_stay_inside_the_existing_contact_envelope(
     check_physical_traces(MobNavigationPolicy::SightEscapeV6, true);
 }
 
+#[test]
+fn physical_v7_bomb_escape_and_patrol_stay_inside_the_existing_contact_envelope() {
+    check_physical_traces(MobNavigationPolicy::SightEscapeV7, true);
+}
+
 fn check_physical_traces(navigation: MobNavigationPolicy, bomb_escape: bool) {
     let settings = RoomSettings::DEFAULT;
     let lairs = RespawnLairSettings::new(5).unwrap();

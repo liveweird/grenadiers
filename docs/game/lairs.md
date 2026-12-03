@@ -28,7 +28,7 @@ without a hard wall. See [generation](generation.md) and the [live arena example
 
 ## Movement and combat
 
-Mobs move at 1.5 cells/second. Navigation6 chases only a living, uncloaked player in the same
+Mobs move at 1.5 cells/second. Navigation7 chases only a living, uncloaked player in the same
 logical row or column with a clear corridor. Walls, soft blocks, bombs and unlit Oil block sight,
 including at the target cell. The nearest visible player wins, with round priority for ties.
 There is no pursuit around corners or remembered last-seen position. Sight works in both directions.
@@ -43,15 +43,21 @@ out movement even when they do not occlude sight.
 
 Bomb escape takes priority over pursuit and patrol. A bounded timed search can cross several
 future blast cells to reach refuge, accounting for the whole mob footprint, fuse deadlines and
-chain ignition. Navigation6 preserves each authorized movement leg instead of reversing merely
+chain ignition. Navigation7 preserves each authorized movement leg instead of reversing merely
 because its next tile lies inside the blast being escaped. A new obstacle or earlier destination
 blast deadline invalidates that commitment and triggers retreat/replanning at a reachable center.
+If a pursuing mob is caught between centers when a bomb appears, navigation7 evaluates both
+reachable leg centers using exact travel time and whole-footprint blast deadlines. It completes
+a feasible leg even through future blast cells, then replans toward refuge. Active fire, pits
+and hard obstructions still forbid travel; a center must lead to a complete timed escape when
+it remains threatened.
 
 When moving, Remote, Contact or fire-triggered bombs make exact timing unavailable, mobs seek
 the nearest refuge using current potential blast geometry. This is best-effort escape rather
 than prediction of a player's remote trigger. The shared 8,192-work allowance reserves movement
 search work before hazard projection, so projection exhaustion cannot consume the entire escape
-allowance. Concealed/Pending Oil remains conservative; Pending cells, active fire, blocked floor
+allowance. Navigation7 reserves up to two bounded center searches per mob; the total allowance
+is unchanged. Concealed/Pending Oil remains conservative; Pending cells, active fire, blocked floor
 and pits cannot be crossed as an escape shortcut. Unchanged precise-fuse checks still refuse
 routes that cannot clear the footprint before detonation.
 
@@ -97,8 +103,8 @@ obstructed. `State::mobs()` omits pursuit targets, paths and private thaw deadli
 Rules8 retains its periodic 1–8-mob lifecycle and finite `State::lairs()` view for historical
 contracts/replay7. Rules9 and rules10 use the separate view. Mob AI has its own immutable identity: all existing rules
 constructors and replay8 retain navigation1; replay9/10 retain navigation2. Live construction
-explicitly selects navigation6 and basic reward policy1 through private replay42, with unchanged
-CPU68/62/70. Archived replay41 retains navigation5 with rewards disabled; all earlier replay
+explicitly selects navigation7 and basic reward policy1 through private replay43, with unchanged
+CPU68/62/70. Archived replay42 retains navigation6 with basic rewards; replay41 retains navigation5 with rewards disabled; all earlier replay
 profiles also keep rewards disabled.
 Archived replay40 retains navigation4; replay39 retains navigation3; private replay11 binds CPU26 and replay12 binds CPU27 under gameplay18. Replay13 binds
 gameplay19 with CPU27 on Easy/Standard and CPU28 on Hard; replay14 retains navigation3
@@ -116,5 +122,5 @@ It replaces the ordinary pillar visual at that cell without changing the indestr
 Run `cargo test -p grenadiers-core --locked lair --lib` and repeat with `--release` for focused
 lifecycle, movement, death, obstruction, allocation and rollback regressions.
 
-See the [dated escape/reward validation](../history/mob-escape-rewards-2026-12-03.md) for compatibility,
-physical movement, projection and runtime acceptance evidence.
+See the [latest release evidence](../releases.md#v1338--2026-12-03) and
+[reward validation](../history/mob-escape-rewards-2026-12-03.md) for dated acceptance records.

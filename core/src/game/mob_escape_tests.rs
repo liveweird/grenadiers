@@ -393,3 +393,6 @@ fn projection_work_exhaustion_returns_no_partial_hazard_model() {
 
 #[path = "mob_escape_v6_tests.rs"]
 mod v6_tests;
+
+#[path = "mob_escape_v7_tests.rs"]
+mod v7_tests;

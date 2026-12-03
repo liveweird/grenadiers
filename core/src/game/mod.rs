@@ -42,6 +42,7 @@ pub mod inventory;
 mod lairs;
 mod layout_clearance;
 mod mob_escape;
+mod mob_escape_off_center;
 mod mob_hazards;
 mod movement;
 mod movement_collision;

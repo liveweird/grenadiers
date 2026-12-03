@@ -174,3 +174,9 @@ Private format42 retains gameplay21, generator7, pit-layout2, ContactV2 and CPU6
 `SightEscapeV6` (navigation6) and `BasicUpgradeV1` (rewards1). It rejects format41 envelopes; Replay41
 remains the immutable navigation5/no-rewards archive. Settings updates, automatic rounds and
 rematches retain both private identities. No wire fields change.
+
+Private format43 retains gameplay21, generator7, pit-layout2, ContactV2, CPU68/62/70 and
+`BasicUpgradeV1` (rewards1), selecting `SightEscapeV7` (navigation7). It permits a pursuing mob
+caught between centers to select a feasible center using footprint-clearance timing and replan
+from that center under future blast danger. It rejects format42/navigation6 envelopes. Replay42 retains navigation6 and its
+original reward policy. Settings changes, later rounds and rematches preserve format43's selection.

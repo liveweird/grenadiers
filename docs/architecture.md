@@ -32,7 +32,7 @@ The owner executes bounded logical intentions; public snapshots carry the accept
 Matches configure two to four seats and require at least one human controller. Transport sockets
 are not player seats; the diagnostic v2 welcome's `maxPlayers: 4` describes the live match-capacity
 ceiling, not a connection limit. Live two-to-four-seat matches use the exact profiles in the
-[CPU profile table](game/multiplayer-cpu.md#policies-and-controller-ownership), rules10 physics and `SightEscapeV6` (navigation6). Cloud, lair and spike-pit settings may be
+[CPU profile table](game/multiplayer-cpu.md#policies-and-controller-ownership), rules10 physics and `SightEscapeV7` (navigation7). Cloud, lair and spike-pit settings may be
 enabled or disabled per room. The [CPU guide](game/multiplayer-cpu.md) defines their recovery
 and demolition behavior. Typed construction pairs generator7 with spike layout2; archived
 construction and replay retain their original identities. The board

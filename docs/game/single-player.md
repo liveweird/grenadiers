@@ -46,7 +46,8 @@ code because another player cannot join this room.
 
 Round results and the configured match target work normally. After the result hold, the CPU
 consents to a rematch while you are connected. Choose Play again to return to Waiting with the
-same rules, then Ready to start the next match.
+same rules, then Ready to start the next match. The visible [match controls](match-controls.md)
+also provide a confirmed restart with preserved rules and an exit to the main menu.
 
 ## Reconnect and departure
 

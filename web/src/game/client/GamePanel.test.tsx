@@ -22,7 +22,7 @@ function actions(): GameActions {
     admit: vi.fn(() => true), ready: vi.fn(() => true), updateSettings: vi.fn(() => true),
     rematch: vi.fn(() => true),
     movement: vi.fn(() => true), placeBomb: vi.fn(() => true),
-    leave: vi.fn(() => true),
+    leave: vi.fn(() => true), restart: vi.fn(() => true),
   }
 }
 function state(connection: GameClientState['connection'] = 'authenticated'): GameClientState {
@@ -69,6 +69,15 @@ describe('v12 reconnect presentation', () => {
   it('enables input only after a connected admitted baseline', () => {
     renderPanel(state('authenticated'))
     expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'true')
+  })
+
+  it('suppresses gameplay input while a lifecycle confirmation is open', () => {
+    renderPanel(state('authenticated'))
+    const arena = screen.getByRole('region', { name: 'Grenadiers courtyard' })
+    fireEvent.click(screen.getByRole('button', { name: 'Exit match' }))
+    expect(screen.getByRole('dialog', { name: 'Exit match' })).toBeVisible()
+    expect(arena).toHaveAttribute('data-enabled', 'false')
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' })
   })
 })
 
@@ -312,9 +321,8 @@ describe('v12 room controls', () => {
     current.room.seats[1].connection = { type: 'disconnected', expiresAt: 260 }
     current.snapshot!.room = current.room
     renderPanel(current)
-    openMatchPanel()
     expect(screen.getByText('Do rewanżu potrzebni są obaj gracze.')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Zagraj ponownie' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zagraj ponownie' })).toBeDisabled()
     expect(screen.getByText(/Połącz się ponownie/)).toBeVisible()
     cleanup()
   })
@@ -328,7 +336,6 @@ describe('v12 room controls', () => {
     }, 3)
     current.snapshot!.room = current.room
     renderPanel(current)
-    openMatchPanel()
     expect(screen.getByRole('button', { name: 'Play again' })).toBeDisabled()
   })
 

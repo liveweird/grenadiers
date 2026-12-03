@@ -14,6 +14,24 @@ automatic countdowns, spawn parity, and fresh base world/upgrades.
 The final hold gates rematch. One player votes and withdraws, then both consent. The same
 two sockets return to occupied/unready Waiting with zero scores/count and no old world;
 readying again starts actual round one and resets bomb action IDs without replacing transport.
+During a live round, the compact Restart and Exit actions open native confirmations with Cancel
+focused; Escape dismisses them without sending leave. At match end, Play again and Return to
+main menu are visible beside the authoritative result without opening the match drawer.
 Screenshots and Axe cover the actual desktop and 320-pixel match result. Rendered text ranges for
 all eight HUD labels stay visible inside their own cells without overlapping, using four columns
 on the English desktop and two columns on the Polish 320-pixel view.
+
+## Scenario: active lifecycle confirmations restart into zero scores with preserved custom rules
+
+Desktop and 320-pixel clients enter a live generated match with a nondefault two-win target.
+Restart and Exit open native confirmations with safe Cancel focus and remove the courtyard from
+keyboard input. Escape sends no leave command. Confirmed Restart waits for acknowledged leave,
+creates a new invitation, restores the same roster, board, environment, and complete rules, and
+lands unready in Waiting with no completed round and every score at zero.
+
+## Scenario: Polish cold load succeeds and missing locale assets fall back to identified English
+
+A cold browser with stored Polish preference loads the external Polish app and game dictionaries
+before presenting Polish controls. A second cold browser aborts both locale assets; it remains
+usable in English, identifies the document and selector as English, and emits no broken mixed-
+language state.

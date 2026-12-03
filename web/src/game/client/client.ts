@@ -1,10 +1,11 @@
 import { controllersAvailable } from './roomControllers'
 import type { Direction, GameClientMessage, GameServerMessage, GameSettings, RoomView, Snapshot, V14ErrorCode } from '../v21/schema'
-import { initialGameClientState, type AdmissionIntent, type GameClientState, type GameFailure } from './clientTypes'
+import { initialGameClientState, rulesNeedReview, type AdmissionIntent, type GameClientState, type GameFailure } from './clientTypes'
 import { ClientRecovery } from './clientRecovery'
 import { preservesSnapshotHistory } from './snapshotHistory'
 import { requestCpuDebug } from './cpuDebugRequest'
 import type { CpuDebugHttpResult } from './cpuDebugTypes'
+import { RestartCoordinator } from './clientRestart'
 export { initialGameClientState, type AdmissionIntent, type GameClientState, type GameFailure } from './clientTypes'
 import { acceptableBaseline, canControl, controlIsObsolete, createConfiguration, dependenciesWithDefaults,
   gameplayUrl, isCurrentConnection, MAX_COUNTER, MAX_RECONNECT_ATTEMPTS, newerRoom, parseServerFrame,
@@ -16,6 +17,7 @@ export class GameClient {
   private generation = 0; private controller: AbortController | null = null
   private socket: WebSocket | null = null; private nextSequence = 1; private nextAction = 1
   private admission: AdmissionIntent | null = null; private capability: Capability | null = null
+  private readonly restartCoordinator = new RestartCoordinator()
   private admissionSequence: number | null = null; private leaveSequence: number | null = null
   private settingsSequence: number | null = null; private pendingSettings: PendingSettings | null = null
   private sentControls: ControlCommand[] = []; private controlFailure: ControlFailure | null = null; private stopped = false
@@ -45,7 +47,7 @@ export class GameClient {
     const phase = this.state.room?.phase
     const initial = phase?.type === 'waiting' || (phase?.type === 'countdown' && phase.kind === 'initial')
     return Boolean(initial && ownSeatConnected(this.state) && !this.state.admissionPending && !this.state.leavePending
-      && !this.state.settingsPending && room
+      && !this.state.settingsPending && !this.restartCoordinator.active && !rulesNeedReview(this.state.failure) && room
       && this.sendRoomCommand({ type: 'ready', ready, settingsRevision: room.settingsRevision }))
   }
   updateSettings(settings: GameSettings): boolean {
@@ -100,18 +102,19 @@ export class GameClient {
     this.update({ leavePending: true, failure: null })
     return true
   }
+  restart(): boolean {
+    const room = this.state.room
+    if (!room || this.state.leavePending || this.state.admissionPending
+      || !this.restartCoordinator.begin(room)) return false
+    if (this.leave()) return true
+    this.restartCoordinator.clear(); return false
+  }
   disconnect(): void { this.reset(true) } dispose(): void { this.reset(false) }
   private reset(notify: boolean): void {
-    this.stopped = true
-    this.generation += 1
-    this.controller?.abort()
-    this.controller = null
-    this.recovery.complete()
-    const socket = this.socket
-    this.socket = null
-    socket?.close()
-    this.clearMembership()
-    this.state = { ...initialGameClientState(), failure: this.state.failure }
+    this.stopped = true; this.generation += 1; this.controller?.abort(); this.controller = null
+    this.recovery.complete(); const socket = this.socket
+    this.socket = null; socket?.close()
+    this.clearMembership(); this.state = { ...initialGameClientState(), failure: this.state.failure }
     if (notify) this.onChange(this.state)
   }
   private async connect(resume: boolean): Promise<void> {
@@ -200,6 +203,7 @@ export class GameClient {
       },
       admissionPending: false, settingsPending: false, reconnectAttempt: 0, failure: null,
     })
+    this.retryRestartSettings(message.room)
   }
   private acceptRoom(room: RoomView): void {
     const current = this.state.room
@@ -215,6 +219,7 @@ export class GameClient {
     }
     this.update({ room: settlesSettings ? current : room, snapshot: epochChanged ? null : this.state.snapshot,
       ...(settingsAccepted ? { settingsPending: false } : {}), ...this.clearObsoleteControlFailure(room) })
+    if (settingsAccepted) this.retryRestartSettings(room)
   }
   private acceptSnapshot(message: Snapshot): void {
     const current = this.state.room
@@ -232,16 +237,19 @@ export class GameClient {
     }
     this.update({ room: settlesSettings ? current : message.room, snapshot: settlesSettings ? this.state.snapshot : message,
       ...(settingsAccepted ? { settingsPending: false } : {}), ...this.clearObsoleteControlFailure(message.room) })
+    if (settingsAccepted) this.retryRestartSettings(message.room)
   }
   private acceptLeft(roomId: string, sequence: number): void {
     if (sequence !== this.leaveSequence || roomId !== this.state.room?.roomId) return
-    this.capability = null
-    this.nextAction = 1
+    this.capability = null; this.nextAction = 1
     this.clearPendingCommands()
     this.update({ room: null, snapshot: null, youSeat: null, admissionBaseline: null,
       leavePending: false, settingsPending: false, failure: null })
+    const configuration = this.restartCoordinator.acceptedLeave(roomId)
+    if (configuration) this.admit({ type: 'create', configuration })
   }
   private acceptError(code: V14ErrorCode, sequence: number | null): void {
+    let failure: GameFailure = code
     const admissionError = sequence !== null && sequence === this.admissionSequence
     if (admissionError && this.capability && this.state.admissionPending) {
       this.acceptAdmissionError(code)
@@ -249,14 +257,15 @@ export class GameClient {
     }
     this.controlFailure = null
     if (admissionError) {
-      this.admission = null
-      this.admissionSequence = null
+      this.admission = null; this.admissionSequence = null; this.restartCoordinator.clear()
       this.update({ admissionPending: false })
     }
     if (sequence !== null && sequence === this.leaveSequence) {
+      this.restartCoordinator.clear()
       this.leaveSequence = null; this.update({ leavePending: false })
     }
     if (sequence !== null && sequence === this.settingsSequence) {
+      if (this.restartCoordinator.active) { this.restartCoordinator.clear(); failure = 'settingsNotPreserved' }
       this.settingsSequence = null
       this.pendingSettings = null
       this.update({ settingsPending: false })
@@ -267,7 +276,7 @@ export class GameClient {
       if ((code === 'invalidPhase' || code === 'staleRoom') && controlIsObsolete(control, this.state.room)) return
       if (code === 'invalidPhase' || code === 'staleRoom') this.controlFailure = { ...control, code }
     }
-    this.update({ failure: code })
+    this.update({ failure })
   }
   private sendAdmission(): boolean {
     if (this.state.connection !== 'authenticated') return false
@@ -353,8 +362,7 @@ export class GameClient {
     this.controller = null
     if (resume && this.capability) this.scheduleReconnect()
     else {
-      this.admission = null
-      this.admissionSequence = null
+      this.admission = null; this.admissionSequence = null; this.restartCoordinator.clear()
       this.update({ connection: 'disconnected', admissionPending: false, failure })
     }
   }
@@ -363,10 +371,8 @@ export class GameClient {
     this.generation += 1
     this.controller?.abort()
     this.controller = null
-    this.recovery.complete()
-    this.clearMembership()
-    const socket = this.socket
-    this.socket = null
+    this.recovery.complete(); this.clearMembership()
+    const socket = this.socket; this.socket = null
     if (close) socket?.close()
     this.update({
       connection: 'disconnected', room: null, snapshot: null, youSeat: null,
@@ -382,14 +388,13 @@ export class GameClient {
   }
   private clearPendingCommands(): void {
     this.admissionSequence = null; this.leaveSequence = null; this.settingsSequence = null
-    this.pendingSettings = null
-    this.sentControls = []
-    this.controlFailure = null
+    this.pendingSettings = null; this.sentControls = []; this.controlFailure = null
   }
   private clearMembership(): void {
-    this.capability = null; this.admission = null
-    this.clearPendingCommands()
-    this.nextSequence = 1; this.nextAction = 1
+    this.capability = null; this.admission = null; this.restartCoordinator.clear()
+    this.clearPendingCommands(); this.nextSequence = 1; this.nextAction = 1
   }
   private update(change: Partial<GameClientState>): void { this.state = { ...this.state, ...change }; this.onChange(this.state) }
+  private retryRestartSettings(room: RoomView): void { const settings = this.restartCoordinator.settingsToRestore(room)
+    if (settings && !this.updateSettings(settings)) { this.restartCoordinator.clear(); this.update({ failure: 'settingsNotPreserved' }) } }
 }

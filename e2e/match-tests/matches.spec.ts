@@ -1,6 +1,5 @@
-import { withMatchPanel } from '../tests/support/match-panel'
 import { createResponsiveBrowserContexts } from '../tests/support/browser-contexts'
-import { selectClassicSettings } from '../tests/support/settings'
+import { openSettings, selectClassicSettings } from '../tests/support/settings'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import type { RoomView } from '../../web/src/game/v21/schema'
@@ -75,6 +74,14 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
     await Promise.all(pages.map((page) => page.getByRole('button', { name: 'Ready', exact: true }).click()))
     await running(games, 1)
     await Promise.all(pages.map(expectPaintedCanvas))
+    for (const label of ['Restart match', 'Exit match'] as const) {
+      await one.getByRole('button', { name: label, exact: true }).click()
+      await expect(one.getByRole('dialog', { name: label, exact: true })).toBeVisible()
+      await expect(one.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+      await one.keyboard.press('Escape')
+      await expect(one.getByRole('dialog', { name: label, exact: true })).toBeHidden()
+    }
+    expect(games[0].commands.some((command) => command.type === 'leaveRoom')).toBe(false)
     await one.getByRole('region', { name: 'Grenadiers courtyard', exact: true }).click()
 
     // The generator7 fixture has an ordinary open corridor to the clear cell
@@ -113,11 +120,14 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
 
     const final = latestRoom(games[0])!
     expect(final.phase).toMatchObject({ type: 'matchResult', result: { type: 'winner', seat: 'two', reason: 'roundWins' } })
-    await withMatchPanel(one, () => expect(one.getByRole('button', { name: 'Play again', exact: true })).not.toBeVisible())
+    await expect(one.getByRole('button', { name: 'Play again', exact: true })).toBeDisabled()
     await Promise.all(pages.map((page) =>
       expect(page.getByRole('status')).toHaveText('Player two wins the match with 3 round wins.'),
     ))
-    await Promise.all(pages.map((page) => withMatchPanel(page, () => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible())))
+    await Promise.all(pages.map(async (page) => {
+      await expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Return to main menu', exact: true })).toBeVisible()
+    }))
     await Promise.all(pages.map(async (page, index) => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
       expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([])
@@ -135,12 +145,12 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
     await two.screenshot({ path: testInfo.outputPath('match-result-polish-mobile.png'), fullPage: true })
     await two.getByText('English', { exact: true }).click()
 
-    await withMatchPanel(one, () => one.getByRole('button', { name: 'Play again', exact: true }).click())
+    await one.getByRole('button', { name: 'Play again', exact: true }).click()
     await expect.poll(() => latestRoom(games[1])?.seats[0].rematchReady).toBe(true)
-    await withMatchPanel(one, () => one.getByRole('button', { name: 'Withdraw rematch vote', exact: true }).click())
+    await one.getByRole('button', { name: 'Withdraw rematch vote', exact: true }).click()
     await expect.poll(() => latestRoom(games[1])?.seats[0].rematchReady).toBe(false)
     expect(latestRoom(games[1])?.phase.type).toBe('matchResult')
-    await Promise.all(pages.map((page) => withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
+    await Promise.all(pages.map((page) => page.getByRole('button', { name: 'Play again', exact: true }).click()))
     await Promise.all(games.map((game) => expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
     for (const [index, page] of pages.entries()) {
       const reset = latestRoom(games[index])!
@@ -178,5 +188,76 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
     throw error
   } finally {
     await Promise.all(contexts.map((context) => context.close()))
+  }
+})
+
+test('active lifecycle confirmations restart into zero scores with preserved custom rules', async ({ browser }) => {
+  const contexts = await createResponsiveBrowserContexts(browser)
+  try {
+    const [one, two] = await Promise.all(contexts.map((context) => context.newPage()))
+    const games = [observeGame(one), observeGame(two)]
+    await Promise.all([one.goto('/'), two.goto('/')])
+    await one.getByRole('button', { name: 'Create room', exact: true }).click()
+    await selectClassicSettings(one, games[0])
+    await openSettings(one)
+    await one.getByLabel('Round wins needed', { exact: true }).selectOption('2')
+    await one.getByRole('button', { name: 'Apply rules', exact: true }).click()
+    await expect.poll(() => latestRoom(games[0])?.settings.winsToFinish).toBe(2)
+    const original = latestRoom(games[0])!
+    const code = await one.getByLabel('Room invitation code', { exact: true }).innerText()
+    await two.getByRole('textbox', { name: 'Room code', exact: true }).fill(code)
+    await two.getByRole('button', { name: 'Join room', exact: true }).click()
+    await Promise.all([one, two].map((page) => page.getByRole('button', { name: 'Ready', exact: true }).click()))
+    await running(games, 1)
+
+    for (const [page, label] of [[one, 'Restart match'], [two, 'Exit match']] as const) {
+      await page.getByRole('button', { name: label, exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: label, exact: true })
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+      await expect(page.getByRole('region', { name: 'Grenadiers courtyard', exact: true }))
+        .toHaveAttribute('tabindex', '-1')
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+    }
+    expect(games.every((game) => !game.commands.some(({ type }) => type === 'leaveRoom'))).toBe(true)
+
+    await one.getByRole('button', { name: 'Restart match', exact: true }).click()
+    await one.getByRole('dialog', { name: 'Restart match', exact: true })
+      .getByRole('button', { name: 'Restart match', exact: true }).click()
+    await expect.poll(() => latestRoom(games[0])?.roomId).not.toBe(original.roomId)
+    await expect.poll(() => latestRoom(games[0])?.phase.type).toBe('waiting')
+    await expect.poll(() => latestRoom(games[0])?.settings).toEqual(original.settings)
+    const restarted = latestRoom(games[0])!
+    expect(restarted.configuration).toEqual(original.configuration)
+    expect(restarted.settings).toEqual(original.settings)
+    expect(restarted.scores.every(({ wins }) => wins === 0)).toBe(true)
+    expect(restarted.lastRound).toBeNull()
+    await expect(one.getByRole('button', { name: 'Ready', exact: true })).toBeEnabled()
+    await expect(one.getByLabel('Room invitation code', { exact: true })).not.toHaveText(code)
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()))
+  }
+})
+
+test('Polish cold load succeeds and missing locale assets fall back to identified English', async ({ browser }) => {
+  const polish = await browser.newContext()
+  const fallback = await browser.newContext()
+  try {
+    await polish.addInitScript(() => localStorage.setItem('grenadiers.lang', 'pl'))
+    const polishPage = await polish.newPage()
+    await polishPage.goto('/')
+    await expect(polishPage.locator('html')).toHaveAttribute('lang', 'pl')
+    await expect(polishPage.getByRole('button', { name: 'Utwórz pokój', exact: true })).toBeVisible()
+
+    await fallback.addInitScript(() => localStorage.setItem('grenadiers.lang', 'pl'))
+    await fallback.route(/\/assets\/(app|game)-.*\.json$/, (route) => route.abort())
+    const fallbackPage = await fallback.newPage()
+    await fallbackPage.goto('/')
+    await expect(fallbackPage.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(fallbackPage.getByRole('button', { name: 'Create room', exact: true })).toBeVisible()
+    await expect(fallbackPage.getByRole('radio', { name: 'English', exact: true })).toBeChecked()
+  } finally {
+    await Promise.all([polish.close(), fallback.close()])
   }
 })

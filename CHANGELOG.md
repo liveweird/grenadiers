@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.36 — 2026-12-03
+
+- Update the ESLint, TypeScript ESLint and SonarJS tooling chain to remove all reported npm advisories in the web and browser-test projects.
+
 ## 1.3.35 — 2026-12-02
 
 - Keep long Polish inventory labels readable on compact screens and refresh complete-match acceptance for generator7 and non-overlapping players.

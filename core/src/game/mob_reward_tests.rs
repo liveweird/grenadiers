@@ -1,19 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::mob_rewards::mob_reward_kind;
 use super::{ActorInit, State, StateError};
 use crate::game::{
-    CellId, Direction, EnabledItems, EntityId, MobRewardPolicy, Pickup, PickupKind, Position,
-    RoundAssignment, RulesConfig, SeatId, SimulationSeed, SpeedLevel, StepError, StormCloudConfig,
-    Tick, World, fixed_arena,
+    BombTrigger, CellId, Direction, EnabledItems, EntityId, MobRewardPolicy, Pickup, PickupKind,
+    Position, RoundAssignment, RulesConfig, SeatId, SimulationSeed, SpeedLevel, StepError,
+    StormCloudConfig, Tick, World, fixed_arena,
 };
 use crate::room::{
     RespawnLairConfig, RespawnLairSettings, RoomSettings, SpikePitConfig, SpikePitSettings,
 };
-use super::mob_rewards::mob_reward_kind;
 
 const ORIGIN: CellId = CellId::new(3, 3);
 
-fn actors() -> [ActorInit; 2] {
+pub(super) fn actors() -> [ActorInit; 2] {
     let arena = fixed_arena();
     SeatId::DUEL.map(|seat| ActorInit {
         id: EntityId(10 + seat.index() as u32),
@@ -28,7 +28,7 @@ fn rules(policy: MobRewardPolicy) -> RulesConfig {
     rules_with(policy, RoomSettings::DEFAULT, SpikePitConfig::Disabled)
 }
 
-fn rules_with(
+pub(super) fn rules_with(
     policy: MobRewardPolicy,
     settings: RoomSettings,
     spike_pits: SpikePitConfig,
@@ -54,6 +54,10 @@ fn state(policy: MobRewardPolicy) -> State {
         SimulationSeed::new([7; 32]),
     )
     .unwrap()
+}
+
+pub(super) fn assert_immediate_capture_valid(game: &State) {
+    crate::protocol::v21::capture_expanded(game, &[]).unwrap();
 }
 
 #[test]
@@ -85,24 +89,29 @@ fn reward_policy_is_inert_before_rules_ten() {
 }
 
 #[test]
-fn actual_fire_death_guarantees_one_basic_upgrade_without_same_tick_collection() {
+fn fire_death_reward_stays_pending_at_death_cell_until_overlapping_flames_clear() {
     let mut game = state(MobRewardPolicy::BasicUpgradeV1);
     game.insert_test_mob(EntityId(50), Position::center(ORIGIN), Direction::East);
-    game.insert_test_flame(ORIGIN, Tick(2));
+    game.insert_test_flame(ORIGIN, Tick(4));
 
     game.step(&[]).unwrap();
 
     assert!(game.mobs().iter().all(|mob| mob.id != EntityId(50)));
     assert_eq!(game.world.pickups.pending.len(), 1);
     assert!(game.world.exposed_pickups().is_empty());
-    assert!(game.world.pickups.pending.keys().all(|cell| *cell != ORIGIN));
+    assert!(game.world.pickups.pending.contains_key(&ORIGIN));
     assert!(game.world.pickups.pending.values().all(|pickup| matches!(
         pickup.kind(),
         PickupKind::BombCapacity | PickupKind::BlastRange | PickupKind::MovementSpeed
     )));
+    assert_immediate_capture_valid(&game);
 
-    let reward_cell = *game.world.pickups.pending.keys().next().unwrap();
-    game.set_test_actor_pose(SeatId::One, Position::center(reward_cell), Direction::East);
+    game.step(&[]).unwrap();
+    game.step(&[]).unwrap();
+    assert!(game.world.pickups.pending.contains_key(&ORIGIN));
+    assert!(game.world.exposed_pickups().is_empty());
+
+    game.set_test_actor_pose(SeatId::One, Position::center(ORIGIN), Direction::East);
     let report = game.step(&[]).unwrap();
     assert!(game.world.pickups.pending.is_empty());
     assert!(game.world.exposed_pickups().is_empty());
@@ -176,25 +185,26 @@ fn simultaneous_same_cell_deaths_preserve_existing_pickups_and_place_two_rewards
         game.world.exposed_pickups().get(&ORIGIN).unwrap().kind(),
         PickupKind::MovementSpeed
     );
-    assert_eq!(game.world.pickups.pending.len(), 2);
+    assert_eq!(game.world.exposed_pickups().len(), 3);
     assert!(!game.world.pickups.pending.contains_key(&ORIGIN));
     assert!(
         game.world
             .pickups
-            .pending
+            .exposed
             .contains_key(&CellId::new(3, 2)),
         "equal-distance placement must break ties by row, then column"
     );
     assert_eq!(
         game.world
             .pickups
-            .pending
+            .exposed
             .keys()
             .copied()
             .collect::<BTreeSet<_>>()
             .len(),
-        2
+        3
     );
+    assert_immediate_capture_valid(&game);
 }
 
 #[test]
@@ -240,7 +250,8 @@ fn placement_excludes_oil_and_every_spike_pit_cell() {
     oil.kill_mobs_for_rewards(&BTreeSet::from([EntityId(50)]), Tick(1))
         .unwrap();
     oil.flush_pending_mob_rewards(Tick(1));
-    assert!(!oil.world.pickups.pending.contains_key(&ORIGIN));
+    assert!(!oil.world.exposed_pickups().contains_key(&ORIGIN));
+    assert_immediate_capture_valid(&oil);
 
     let mut pit_arena = fixed_arena();
     pit_arena.remove_blocks(&BTreeSet::from([ORIGIN]));
@@ -262,7 +273,31 @@ fn placement_excludes_oil_and_every_spike_pit_cell() {
     pit.kill_mobs_for_rewards(&BTreeSet::from([EntityId(50)]), Tick(1))
         .unwrap();
     pit.flush_pending_mob_rewards(Tick(1));
-    assert!(!pit.world.pickups.pending.contains_key(&ORIGIN));
+    assert!(!pit.world.exposed_pickups().contains_key(&ORIGIN));
+    assert_immediate_capture_valid(&pit);
+}
+
+#[test]
+fn post_explosion_fire_death_is_immediately_capturable_as_pending_at_death_cell() {
+    let mut game = state(MobRewardPolicy::BasicUpgradeV1);
+    game.insert_test_mob(EntityId(50), Position::center(ORIGIN), Direction::East);
+    game.insert_test_bomb(
+        EntityId(90),
+        ORIGIN,
+        EntityId(10),
+        0,
+        Tick(0),
+        BombTrigger::Timed {
+            detonates_at: Tick(1),
+        },
+    )
+    .unwrap();
+
+    game.step(&[]).unwrap();
+
+    assert!(game.mobs().iter().all(|mob| mob.id != EntityId(50)));
+    assert!(game.world.pickups.pending.contains_key(&ORIGIN));
+    assert_immediate_capture_valid(&game);
 }
 
 #[test]

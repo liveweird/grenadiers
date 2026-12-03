@@ -147,3 +147,103 @@ fn weighted_binding_accepts_typed_settings_and_old_v20_rejects_them() {
         .is_err()
     );
 }
+
+#[test]
+fn weighted_binding_accepts_immediate_calm_mob_reward_after_raised_pit_death() {
+    use crate::game::{
+        ActorInit, ArenaGenerationConfig, Direction, EnabledItems, EntityId, MobRewardPolicy,
+        PlayerCount, Position, PunchActivationPolicy, RoundAssignment, RulesConfig, SeatId,
+        SimulationSeed, SpeedLevel, SpikePitPhase, StormCloudConfig, Tick, World,
+        generate_weighted_multiplayer_arena,
+    };
+    use crate::room::{
+        BoardSize as DomainBoard, BombCapacityDropMultiplier, CpuDifficulty, LairRoomConfiguration,
+        LairSettings, LairTuning, RespawnLairConfig, RespawnLairSettings,
+        RoomConfiguration as DomainConfiguration, RoomSettings as DomainSettings, SeatControl,
+        SpikePitConfig, SpikePitSettings, SpikePitTuning, SpikeRoomConfiguration,
+    };
+
+    let multiplier = BombCapacityDropMultiplier::DEFAULT;
+    let generated = generate_weighted_multiplayer_arena(
+        [31; 32],
+        EnabledItems::EMPTY,
+        ArenaGenerationConfig {
+            player_count: PlayerCount::Two,
+            board: DomainBoard::FifteenByThirteen,
+            assignment: RoundAssignment::first(),
+        },
+        multiplier,
+    )
+    .unwrap();
+    let generation = generated.record();
+    let (world, _) = World::from_generated(generated).unwrap();
+    let spawns = world.arena().spawns().to_vec();
+    let actors = SeatId::DUEL.map(|seat| ActorInit {
+        id: EntityId(31 + seat.index() as u32),
+        seat,
+        position: Position::center(spawns[seat.index()]),
+        heading: Direction::East,
+        speed: SpeedLevel::Base,
+    });
+    let pit_settings = SpikePitSettings::new(6, 60).unwrap();
+    let domain_settings = DomainSettings::DEFAULT.with_bomb_capacity_drop_multiplier(multiplier);
+    let rules = RulesConfig::environment_v10(
+        domain_settings,
+        StormCloudConfig::Disabled,
+        RespawnLairConfig::Enabled(RespawnLairSettings::new(5).unwrap()),
+        SpikePitConfig::Enabled(pit_settings),
+    )
+    .with_mob_reward_policy(MobRewardPolicy::BasicUpgradeV1)
+    .with_punch_activation_policy(PunchActivationPolicy::ContactV2);
+    let mut state = crate::game::State::new_at_tick_with_assignment_and_seed(
+        rules,
+        world,
+        actors,
+        Tick(0),
+        RoundAssignment::first(),
+        SimulationSeed::new([32; 32]),
+    )
+    .unwrap();
+    let pit = state.spike_pits().unwrap()[0].cell;
+    state.set_test_actor_pose(SeatId::One, Position::center(pit), Direction::East);
+    state.step(&[]).unwrap();
+    state.set_test_actor_pose(SeatId::One, Position::center(spawns[0]), Direction::East);
+    while state.spike_pits().unwrap()[0].phase != SpikePitPhase::Raised {
+        state.step(&[]).unwrap();
+    }
+    state.insert_test_mob(EntityId(90), Position::center(pit), Direction::East);
+    state.step(&[]).unwrap();
+
+    let capture = capture_expanded(&state, &[]).unwrap();
+    let mut legacy = crate::protocol::v19::server_conformance_tests::room(
+        state.tick().0,
+        RoomPhase::Running,
+        true,
+    );
+    legacy.settings.environment.lairs.enabled = true;
+    legacy.settings.environment.lairs.spawn_seconds = 5;
+    let base = DomainConfiguration::new(
+        &[SeatControl::Human, SeatControl::Cpu],
+        Some(CpuDifficulty::Hard),
+        DomainBoard::FifteenByThirteen,
+    )
+    .unwrap();
+    legacy.configuration =
+        crate::protocol::v19::RoomConfiguration::from_domain(SpikeRoomConfiguration::new(
+            LairRoomConfiguration::new(
+                base,
+                StormCloudConfig::Disabled,
+                LairTuning::new(true, LairSettings::new(5, 1).unwrap()),
+            ),
+            SpikePitTuning::new(true, pit_settings),
+        ))
+        .unwrap();
+    let settings = super::RoomSettings::new(
+        legacy.settings.base,
+        legacy.settings.environment,
+        multiplier,
+    );
+    let room = RoomView::from_v20(legacy, settings);
+
+    bind_expanded(&room, Counter::new(1).unwrap(), &capture, generation).unwrap();
+}

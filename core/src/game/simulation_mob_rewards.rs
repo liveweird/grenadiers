@@ -66,14 +66,20 @@ impl State {
 
     pub(super) fn flush_pending_mob_rewards(&mut self, tick: Tick) {
         while let Some(reward) = self.pending_mob_rewards.front().copied() {
-            let Some(cell) = self.reward_placement_cell(reward.origin, tick) else {
+            let Some(cell) = self.reward_placement_cell(reward.origin) else {
                 break;
             };
-            let previous = self
-                .world
-                .pickups
-                .pending
-                .insert(cell, Pickup::new(reward.kind));
+            let previous = if self.world.has_fire(cell, tick) {
+                self.world
+                    .pickups
+                    .pending
+                    .insert(cell, Pickup::new(reward.kind))
+            } else {
+                self.world
+                    .pickups
+                    .exposed
+                    .insert(cell, Pickup::new(reward.kind))
+            };
             debug_assert!(
                 previous.is_none(),
                 "reward placement checked every pickup layer"
@@ -82,7 +88,7 @@ impl State {
         }
     }
 
-    fn reward_placement_cell(&self, origin: CellId, tick: Tick) -> Option<CellId> {
+    fn reward_placement_cell(&self, origin: CellId) -> Option<CellId> {
         let mut candidates = (0..self.world.arena.height())
             .flat_map(|row| {
                 (0..self.world.arena.width()).map(move |column| CellId::new(column, row))
@@ -108,7 +114,6 @@ impl State {
                 && !self.world.oil.iter().any(|(oil, _)| oil == cell)
                 && !spike_pits.contains(&cell)
                 && !self.world.pickups.iter().any(|(pickup, _)| pickup == cell)
-                && !self.world.has_fire(cell, tick)
         })
     }
 }

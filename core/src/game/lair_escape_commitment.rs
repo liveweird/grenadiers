@@ -20,12 +20,12 @@ pub(super) struct EscapeCommitment {
 }
 
 #[derive(Clone, Copy)]
-struct LegEnvironment<'a> {
-    world: &'a World,
-    danger: &'a BTreeSet<CellId>,
-    spike_pits: Option<&'a BTreeSet<CellId>>,
-    timed: Option<&'a TimedMobHazards>,
-    tick: Tick,
+pub(super) struct LegEnvironment<'a> {
+    pub(super) world: &'a World,
+    pub(super) danger: &'a BTreeSet<CellId>,
+    pub(super) spike_pits: Option<&'a BTreeSet<CellId>>,
+    pub(super) timed: Option<&'a TimedMobHazards>,
+    pub(super) tick: Tick,
 }
 
 pub(super) fn build_hazards(
@@ -35,11 +35,17 @@ pub(super) fn build_hazards(
     tick: Tick,
     budget: &mut WorkBudget,
 ) -> Option<TimedMobHazards> {
-    let reserved = (policy == MobNavigationPolicy::SightEscapeV6 && !frozen).then(|| {
-        budget.reserve(
-            super::MAX_LAIRS * crate::game::mob_escape::max_search_work(world.arena.cell_count()),
-        )
-    });
+    let movement_work = match policy {
+        MobNavigationPolicy::SightEscapeV6 => {
+            crate::game::mob_escape::max_search_work(world.arena.cell_count())
+        }
+        MobNavigationPolicy::SightEscapeV7 => {
+            crate::game::mob_escape::max_off_center_search_work(world.arena.cell_count())
+        }
+        _ => 0,
+    };
+    let reserved =
+        (!frozen && movement_work > 0).then(|| budget.reserve(super::MAX_LAIRS * movement_work));
     let timed = (policy.has_timed_escape_navigation() && !frozen)
         .then(|| TimedMobHazards::build(world, tick, budget))
         .flatten();
@@ -139,22 +145,32 @@ pub(super) fn blocked_leg_retreat_direction(
         MobNavigationPolicy::SightPatrolV5 => {
             !super::spike_navigation::traversable(destination, world, danger, spike_pits, tick)
         }
-        MobNavigationPolicy::SightEscapeV6 => mob.hazard_escape.map_or_else(
-            || !super::spike_navigation::traversable(destination, world, danger, spike_pits, tick),
-            |commitment| {
-                !current_leg_is_valid(
-                    commitment,
-                    destination,
-                    LegEnvironment {
+        MobNavigationPolicy::SightEscapeV6 | MobNavigationPolicy::SightEscapeV7 => {
+            mob.hazard_escape.map_or_else(
+                || {
+                    !super::spike_navigation::traversable(
+                        destination,
                         world,
                         danger,
                         spike_pits,
-                        timed,
                         tick,
-                    },
-                )
-            },
-        ),
+                    )
+                },
+                |commitment| {
+                    !current_leg_is_valid(
+                        commitment,
+                        destination,
+                        LegEnvironment {
+                            world,
+                            danger,
+                            spike_pits,
+                            timed,
+                            tick,
+                        },
+                    )
+                },
+            )
+        }
         _ => false,
     };
     if !blocked {
@@ -164,6 +180,48 @@ pub(super) fn blocked_leg_retreat_direction(
     mob.retreat_anchor = Some(mob.leg_origin);
     mob.hazard_escape = None;
     Some(direction_index(mob.heading))
+}
+
+pub(super) fn v7_retreat_direction(
+    mob: &mut Mob,
+    environment: LegEnvironment<'_>,
+    budget: &mut WorkBudget,
+) -> Option<u8> {
+    let anchor = mob.retreat_anchor?.cell()?;
+    let origin = mob.leg_origin.cell()?;
+    let anchor_direction = direction_toward(mob.position, Position::center(anchor))?;
+    let other = if anchor == origin {
+        super::adjacent(origin, direction_index(opposite(anchor_direction)))
+    } else {
+        origin
+    };
+    let other_direction = direction_toward(mob.position, Position::center(other))?;
+    let candidate = crate::game::mob_escape::off_center_escape_direction(
+        crate::game::mob_escape::OffCenterEscapeEnvironment {
+            world: environment.world,
+            spike_pits: environment.spike_pits,
+            timed: environment.timed,
+            danger: environment.danger,
+            tick: environment.tick,
+        },
+        budget,
+        mob.position,
+        mob.residual,
+        [
+            crate::game::mob_escape::EscapeCenterCandidate {
+                direction: anchor_direction,
+                cell: anchor,
+            },
+            crate::game::mob_escape::EscapeCenterCandidate {
+                direction: other_direction,
+                cell: other,
+            },
+        ],
+    )?;
+    mob.heading = candidate.direction;
+    mob.retreat_anchor = Some(Position::center(candidate.cell));
+    mob.hazard_escape = None;
+    Some(direction_index(candidate.direction))
 }
 
 fn local_forecast_worsened(
@@ -209,6 +267,20 @@ const fn opposite(direction: Direction) -> Direction {
         Direction::East => Direction::West,
         Direction::South => Direction::North,
         Direction::West => Direction::East,
+    }
+}
+
+fn direction_toward(position: Position, target: Position) -> Option<Direction> {
+    if position.x < target.x && position.y == target.y {
+        Some(Direction::East)
+    } else if position.x > target.x && position.y == target.y {
+        Some(Direction::West)
+    } else if position.y < target.y && position.x == target.x {
+        Some(Direction::South)
+    } else if position.y > target.y && position.x == target.x {
+        Some(Direction::North)
+    } else {
+        None
     }
 }
 

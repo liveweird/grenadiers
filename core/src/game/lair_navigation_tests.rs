@@ -61,7 +61,7 @@ fn escape_navigation_completes_the_exit_from_a_dangerous_origin_on_every_axis() 
     let world = clear_world();
     let origin = Position::center(CellId::new(3, 3));
     let danger = BTreeSet::from([origin.cell().unwrap()]);
-    for heading in directions() {
+    for heading in DIRECTIONS {
         let position = departed(origin, heading);
         let mut mob = mob(position, heading, origin);
         for tick in 2..=80 {
@@ -207,23 +207,53 @@ fn sight_escape_commitment_still_retreats_from_a_new_hard_obstacle() {
         x: origin.x + 100,
         y: origin.y,
     };
-    let mut mob = mob(position, Direction::East, origin);
-    mob.hazard_escape = Some(super::super::escape_commitment::EscapeCommitment::for_test(
-        destination,
-    ));
+    for policy in [
+        MobNavigationPolicy::SightEscapeV6,
+        MobNavigationPolicy::SightEscapeV7,
+    ] {
+        let mut mob = mob(position, Direction::East, origin);
+        mob.hazard_escape = Some(super::super::escape_commitment::EscapeCommitment::for_test(
+            destination,
+        ));
+
+        advance(
+            &mut mob,
+            &world,
+            &BTreeSet::from([CellId::new(3, 3), destination]),
+            1,
+            policy,
+        );
+
+        assert!(mob.position.x < position.x);
+        assert_eq!(mob.heading, Direction::West);
+        assert_eq!(mob.retreat_anchor, Some(origin));
+        assert!(mob.hazard_escape.is_none());
+    }
+}
+
+#[test]
+fn sight_escape_v7_does_not_continue_a_retreat_into_active_fire() {
+    let origin = Position::center(CellId::new(3, 3));
+    let position = Position {
+        x: origin.x + 200,
+        y: origin.y,
+    };
+    let mut mob = mob(position, Direction::West, origin);
+    mob.retreat_anchor = Some(origin);
+    let mut world = clear_world();
+    world.hazards.insert(CellId::new(3, 3), Tick(100));
 
     advance(
         &mut mob,
         &world,
-        &BTreeSet::from([CellId::new(3, 3), destination]),
+        &BTreeSet::from([CellId::new(3, 3), CellId::new(4, 3)]),
         1,
-        MobNavigationPolicy::SightEscapeV6,
+        MobNavigationPolicy::SightEscapeV7,
     );
 
-    assert!(mob.position.x < position.x);
-    assert_eq!(mob.heading, Direction::West);
-    assert_eq!(mob.retreat_anchor, Some(origin));
-    assert!(mob.hazard_escape.is_none());
+    assert!(mob.position.x > position.x);
+    assert_eq!(mob.heading, Direction::East);
+    assert_ne!(mob.retreat_anchor, Some(origin));
 }
 
 #[test]

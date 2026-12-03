@@ -129,7 +129,7 @@ pub(super) fn advance_mob(
         mob.residual = 0;
         return trace;
     };
-    let direction = directions()[usize::from(direction)];
+    let direction = DIRECTIONS[usize::from(direction)];
     let numerator = mob.residual + super::MOB_UNITS_PER_SECOND;
     let mut distance = i32::from(numerator / TICKS_PER_SECOND);
     mob.residual = numerator % TICKS_PER_SECOND;
@@ -189,7 +189,7 @@ fn choose_direction(
     {
         return direction;
     }
-    if policy == MobNavigationPolicy::SightEscapeV6
+    if policy.has_committed_escape_navigation()
         && let Some(direction) = super::escape_commitment::plan_direction(
             mob,
             world,
@@ -203,7 +203,7 @@ fn choose_direction(
         return Some(direction);
     }
     if policy.has_timed_escape_navigation()
-        && policy != MobNavigationPolicy::SightEscapeV6
+        && !policy.has_committed_escape_navigation()
         && let Some(timed) = hazards.timed
         && let Some(direction) = crate::game::mob_escape::escape_direction(
             crate::game::mob_escape::EscapeEnvironment {
@@ -220,6 +220,21 @@ fn choose_direction(
         return Some(direction);
     }
     if let Some(anchor) = mob.retreat_anchor {
+        if policy == MobNavigationPolicy::SightEscapeV7
+            && let Some(direction) = super::escape_commitment::v7_retreat_direction(
+                mob,
+                super::escape_commitment::LegEnvironment {
+                    world,
+                    danger: hazards.danger,
+                    spike_pits: hazards.spike_pits,
+                    timed: hazards.timed,
+                    tick,
+                },
+                budget,
+            )
+        {
+            return Some(direction);
+        }
         if !policy.has_escape_navigation()
             || anchor.cell().is_some_and(|cell| {
                 !hazards.danger.contains(&cell)
@@ -326,14 +341,12 @@ fn choose_direction(
         })
 }
 
-const fn directions() -> [Direction; 4] {
-    [
-        Direction::North,
-        Direction::East,
-        Direction::South,
-        Direction::West,
-    ]
-}
+const DIRECTIONS: [Direction; 4] = [
+    Direction::North,
+    Direction::East,
+    Direction::South,
+    Direction::West,
+];
 
 const fn direction_index(direction: Direction) -> u8 {
     match direction {
@@ -376,13 +389,11 @@ fn direction_toward(position: Position, target: Position) -> Direction {
 }
 
 #[cfg(test)]
-#[path = "lair_navigation_tests.rs"]
-mod tests;
-
-#[cfg(test)]
 #[path = "lair_navigation_policy_tests.rs"]
 mod policy_tests;
-
 #[cfg(test)]
 #[path = "lair_reached_target_tests.rs"]
 mod reached_target_tests;
+#[cfg(test)]
+#[path = "lair_navigation_tests.rs"]
+mod tests;

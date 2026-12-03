@@ -1,10 +1,16 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::arena::Terrain;
+use super::input::Direction;
 use super::lairs::MOB_UNITS_PER_SECOND;
 use super::mob_hazards::{TimedMobHazards, WorkBudget};
 use super::types::{CellId, HALF_FOOTPRINT, Position, TICKS_PER_SECOND, Tick, UNITS_PER_CELL};
 use super::world::World;
+
+pub(crate) use super::mob_escape_off_center::{
+    EscapeCenterCandidate, OffCenterEscapeEnvironment, max_off_center_search_work,
+    off_center_escape_direction,
+};
 
 #[derive(Clone, Copy)]
 struct SearchNode {
@@ -30,14 +36,14 @@ pub(crate) struct PotentialEscapeEnvironment<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct SearchEnvironment<'a> {
-    world: &'a World,
-    spike_pits: Option<&'a BTreeSet<CellId>>,
-    tick: Tick,
+pub(super) struct SearchEnvironment<'a> {
+    pub(super) world: &'a World,
+    pub(super) spike_pits: Option<&'a BTreeSet<CellId>>,
+    pub(super) tick: Tick,
 }
 
 #[derive(Clone, Copy)]
-enum EscapeForecast<'a> {
+pub(super) enum EscapeForecast<'a> {
     Timed(&'a TimedMobHazards),
     Potential(&'a BTreeSet<CellId>),
 }
@@ -83,7 +89,7 @@ pub(crate) fn potential_escape_direction(
     )
 }
 
-fn search_direction(
+pub(super) fn search_direction(
     environment: SearchEnvironment<'_>,
     forecast: EscapeForecast<'_>,
     budget: &mut WorkBudget,
@@ -172,7 +178,7 @@ fn enqueue(
 }
 
 impl EscapeForecast<'_> {
-    fn contains(self, cell: CellId) -> bool {
+    pub(super) fn contains(self, cell: CellId) -> bool {
         match self {
             Self::Timed(hazards) => hazards.contains(cell),
             Self::Potential(danger) => danger.contains(&cell),
@@ -200,6 +206,35 @@ fn clears_before_deadline(
     let distance = i64::from(steps)
         .checked_mul(i64::from(UNITS_PER_CELL))?
         .checked_add(i64::from(UNITS_PER_CELL / 2 + HALF_FOOTPRINT))?;
+    clears_distance_before_deadline(distance, residual, tick, deadline)
+}
+
+pub(crate) fn clears_cell_before_deadline(
+    position: Position,
+    direction: Direction,
+    cell: CellId,
+    residual: u16,
+    tick: Tick,
+    deadline: Tick,
+) -> Option<bool> {
+    let center = Position::center(cell);
+    let clearance = i64::from(UNITS_PER_CELL / 2 + HALF_FOOTPRINT);
+    let distance = match direction {
+        Direction::North => i64::from(position.y) - (i64::from(center.y) - clearance),
+        Direction::East => i64::from(center.x) + clearance - i64::from(position.x),
+        Direction::South => i64::from(center.y) + clearance - i64::from(position.y),
+        Direction::West => i64::from(position.x) - (i64::from(center.x) - clearance),
+    }
+    .max(0);
+    clears_distance_before_deadline(distance, residual, tick, deadline)
+}
+
+fn clears_distance_before_deadline(
+    distance: i64,
+    residual: u16,
+    tick: Tick,
+    deadline: Tick,
+) -> Option<bool> {
     let numerator = distance
         .checked_mul(i64::from(TICKS_PER_SECOND))?
         .checked_sub(i64::from(residual))?

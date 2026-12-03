@@ -245,6 +245,12 @@ fn sight_navigation_policies_keep_their_escape_capabilities() {
     assert!(policy.has_escape_navigation());
     assert!(policy.has_timed_escape_navigation());
     assert!(policy.has_sight_navigation());
+
+    let policy = crate::game::MobNavigationPolicy::SightEscapeV7;
+    assert_eq!(policy.version(), 7);
+    assert!(policy.has_escape_navigation());
+    assert!(policy.has_timed_escape_navigation());
+    assert!(policy.has_sight_navigation());
 }
 
 fn sight_game(

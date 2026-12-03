@@ -49,10 +49,28 @@ pub fn bind_expanded_with_construction(
     generation: GenerationRecord,
     construction: crate::game::ArenaConstructionProfile,
 ) -> Result<BoundPublication, ProjectionError> {
+    bind_expanded_with_mob_rewards(
+        room,
+        state_epoch,
+        capture,
+        generation,
+        construction,
+        crate::game::MobRewardPolicy::Disabled,
+    )
+}
+
+pub fn bind_expanded_with_mob_rewards(
+    room: &RoomView,
+    state_epoch: Counter,
+    capture: &ExpandedCapture,
+    generation: GenerationRecord,
+    construction: crate::game::ArenaConstructionProfile,
+    expected_reward: crate::game::MobRewardPolicy,
+) -> Result<BoundPublication, ProjectionError> {
     validate_construction(construction)?;
     super::validate_room_view(room)?;
     let legacy = room.legacy_view();
-    let base = crate::protocol::v19::bind_expanded_with_expected_settings(
+    let base = crate::protocol::v19::bind_expanded_with_expected_policies(
         &legacy,
         state_epoch,
         capture,
@@ -61,7 +79,10 @@ pub fn bind_expanded_with_construction(
         room.settings
             .domain()
             .map_err(|()| ProjectionError::InvalidExpandedBinding)?,
-        crate::game::PunchActivationPolicy::ContactV2,
+        crate::protocol::v19::ExpectedRulesPolicies {
+            punch_activation: crate::game::PunchActivationPolicy::ContactV2,
+            mob_reward: expected_reward,
+        },
     )?;
     Ok(BoundPublication {
         room: room.clone(),

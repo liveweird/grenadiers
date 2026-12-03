@@ -19,11 +19,13 @@ pub use crate::protocol::v19::{
 };
 pub use admission::{
     AdmissionProjection, PersonalAdmission, prepare_admission, prepare_admission_with_construction,
+    prepare_admission_with_mob_rewards,
 };
 pub use client::{GameClientMessage, ManualActionKind};
 pub use projection::{
     BoundPublication, ExpandedCapture, RecipientProjection, bind_expanded,
-    bind_expanded_with_construction, capture_expanded, prepare_snapshots, project_recipient,
+    bind_expanded_with_construction, bind_expanded_with_mob_rewards, capture_expanded,
+    prepare_snapshots, project_recipient,
 };
 pub use settings::RoomSettings;
 

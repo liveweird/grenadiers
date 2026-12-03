@@ -4,7 +4,7 @@ use crate::room::SeatControl;
 
 use super::{
     ConnectionStatus, ExpandedCapture, GameServerMessage, ProjectionError, ResumeToken, RoomPhase,
-    RoomView, Seat, bind_expanded_with_construction, project_recipient,
+    RoomView, Seat, bind_expanded_with_mob_rewards, project_recipient,
 };
 
 pub struct AdmissionProjection<'a> {
@@ -37,6 +37,20 @@ pub fn prepare_admission_with_construction(
     personal: PersonalAdmission,
     construction: crate::game::ArenaConstructionProfile,
 ) -> Result<String, ProjectionError> {
+    prepare_admission_with_mob_rewards(
+        projection,
+        personal,
+        construction,
+        crate::game::MobRewardPolicy::Disabled,
+    )
+}
+
+pub fn prepare_admission_with_mob_rewards(
+    projection: AdmissionProjection<'_>,
+    personal: PersonalAdmission,
+    construction: crate::game::ArenaConstructionProfile,
+    expected_reward: crate::game::MobRewardPolicy,
+) -> Result<String, ProjectionError> {
     super::projection::validate_construction(construction)?;
     super::validate_room_view(projection.room)?;
     let index = personal.recipient.index();
@@ -63,12 +77,13 @@ pub fn prepare_admission_with_construction(
         projection.generation,
     ) {
         (Some(epoch), Some(capture), Some(generation)) => {
-            let publication = bind_expanded_with_construction(
+            let publication = bind_expanded_with_mob_rewards(
                 projection.room,
                 epoch,
                 capture,
                 generation,
                 construction,
+                expected_reward,
             )?;
             Some(project_recipient(&publication, personal.recipient)?.state)
         }

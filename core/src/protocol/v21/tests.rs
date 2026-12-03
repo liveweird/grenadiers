@@ -245,5 +245,13 @@ fn weighted_binding_accepts_immediate_calm_mob_reward_after_raised_pit_death() {
     );
     let room = RoomView::from_v20(legacy, settings);
 
-    bind_expanded(&room, Counter::new(1).unwrap(), &capture, generation).unwrap();
+    bind_expanded_with_mob_rewards(
+        &room,
+        Counter::new(1).unwrap(),
+        &capture,
+        generation,
+        crate::game::ArenaConstructionProfile::WeightedV6,
+        MobRewardPolicy::BasicUpgradeV1,
+    )
+    .unwrap();
 }

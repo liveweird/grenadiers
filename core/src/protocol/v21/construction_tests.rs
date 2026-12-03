@@ -16,6 +16,18 @@ fn scene(
     construction: ArenaConstructionProfile,
     multiplier: u64,
 ) -> (RoomView, ExpandedCapture, crate::game::GenerationRecord) {
+    scene_with_rewards(
+        construction,
+        multiplier,
+        crate::game::MobRewardPolicy::Disabled,
+    )
+}
+
+fn scene_with_rewards(
+    construction: ArenaConstructionProfile,
+    multiplier: u64,
+    mob_rewards: crate::game::MobRewardPolicy,
+) -> (RoomView, ExpandedCapture, crate::game::GenerationRecord) {
     let multiplier = BombCapacityDropMultiplier::new(multiplier).unwrap();
     let generated = construction
         .generate(
@@ -46,6 +58,7 @@ fn scene(
         RespawnLairConfig::Disabled,
         SpikePitConfig::Disabled,
     )
+    .with_mob_reward_policy(mob_rewards)
     .with_punch_activation_policy(PunchActivationPolicy::ContactV2)
     .with_spike_pit_layout_policy(construction.spike_pit_layout_policy());
     let state = State::new(rules, world, actors).unwrap();
@@ -145,4 +158,62 @@ fn clearance_admission_uses_the_expected_profile_and_preserves_recipient_privacy
                 .is_err()
         );
     }
+}
+
+#[test]
+fn mob_reward_bindings_require_the_trusted_runtime_policy() {
+    use crate::game::MobRewardPolicy::{BasicUpgradeV1, Disabled};
+    let construction = ArenaConstructionProfile::WeightedLairClearanceV7;
+    for captured in [Disabled, BasicUpgradeV1] {
+        let (room, capture, generation) = scene_with_rewards(construction, 5, captured);
+        let epoch = Counter::new(1).unwrap();
+        for expected in [Disabled, BasicUpgradeV1] {
+            let result = bind_expanded_with_mob_rewards(
+                &room,
+                epoch,
+                &capture,
+                generation,
+                construction,
+                expected,
+            );
+            assert_eq!(result.is_ok(), expected == captured);
+        }
+        assert_eq!(
+            bind_expanded_with_construction(&room, epoch, &capture, generation, construction)
+                .is_ok(),
+            captured == Disabled,
+        );
+    }
+}
+
+#[test]
+fn running_mob_reward_admission_rebinds_with_the_trusted_policy() {
+    use crate::game::MobRewardPolicy::{BasicUpgradeV1, Disabled};
+    let construction = ArenaConstructionProfile::WeightedLairClearanceV7;
+    let (room, capture, generation) = scene_with_rewards(construction, 5, BasicUpgradeV1);
+    let projection = || AdmissionProjection {
+        room: &room,
+        state_epoch: Some(Counter::new(1).unwrap()),
+        capture: Some(&capture),
+        generation: Some(generation),
+    };
+    let personal = || PersonalAdmission {
+        recipient: Seat::One,
+        last_action_id: None,
+        sequence: Counter::new(7).unwrap(),
+        resume_token: ResumeToken::new("8".repeat(64)).unwrap(),
+    };
+    assert!(prepare_admission_with_construction(projection(), personal(), construction).is_err());
+    assert!(
+        prepare_admission_with_mob_rewards(projection(), personal(), construction, Disabled,)
+            .is_err()
+    );
+    let encoded =
+        prepare_admission_with_mob_rewards(projection(), personal(), construction, BasicUpgradeV1)
+            .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(value["type"], "admitted");
+    assert!(value["state"].is_object());
+    assert!(!encoded.contains("BasicUpgradeV1"));
+    assert!(!encoded.contains("pending_mob_rewards"));
 }

@@ -96,6 +96,34 @@ pub(crate) fn bind_expanded_with_expected_settings(
     expected_settings: crate::room::RoomSettings,
     punch_activation: crate::game::PunchActivationPolicy,
 ) -> Result<BoundPublication, ProjectionError> {
+    bind_expanded_with_expected_policies(
+        room,
+        state_epoch,
+        capture,
+        generation,
+        construction,
+        expected_settings,
+        ExpectedRulesPolicies {
+            punch_activation,
+            mob_reward: crate::game::MobRewardPolicy::Disabled,
+        },
+    )
+}
+
+pub(crate) struct ExpectedRulesPolicies {
+    pub(crate) punch_activation: crate::game::PunchActivationPolicy,
+    pub(crate) mob_reward: crate::game::MobRewardPolicy,
+}
+
+pub(crate) fn bind_expanded_with_expected_policies(
+    room: &RoomView,
+    state_epoch: Counter,
+    capture: &ExpandedCapture,
+    generation: GenerationRecord,
+    construction: crate::game::ArenaConstructionProfile,
+    expected_settings: crate::room::RoomSettings,
+    policies: ExpectedRulesPolicies,
+) -> Result<BoundPublication, ProjectionError> {
     super::room_validation::validate_room_view(room)?;
     let facts = &capture.base;
     let base = room.configuration.domain().base().base();
@@ -131,8 +159,8 @@ pub(crate) fn bind_expanded_with_expected_settings(
             room,
             expected_settings,
             facts.rules.mob_navigation_policy(),
-            facts.rules.mob_reward_policy(),
-            punch_activation,
+            policies.mob_reward,
+            policies.punch_activation,
             construction.spike_pit_layout_policy(),
         )?
         || facts.world.rules_version != 10

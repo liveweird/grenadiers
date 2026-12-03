@@ -1,7 +1,13 @@
 use std::collections::BTreeSet;
 
 use super::{LairLifecycle, LairState};
-use crate::game::{EntityId, Tick, World, movement};
+use crate::game::{EntityId, Position, Tick, World, movement};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MobDeath {
+    pub(crate) id: EntityId,
+    pub(crate) position: Position,
+}
 
 impl LairState {
     pub(crate) fn kill_on_fire(

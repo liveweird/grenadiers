@@ -16,11 +16,11 @@ pub const LAIR_LAYOUT_VERSION: u16 = 1;
 pub const MAX_LAIRS: usize = 2;
 pub const MAX_MOBS: usize = 16;
 pub const MOB_UNITS_PER_SECOND: u16 = 1_536;
-
 #[path = "lair_contact_geometry.rs"]
 mod contact_geometry;
 #[path = "lair_damage.rs"]
 mod damage;
+pub(crate) use damage::MobDeath;
 #[path = "lair_escape_commitment.rs"]
 mod escape_commitment;
 #[path = "lair_navigation.rs"]
@@ -67,12 +67,6 @@ pub(crate) struct Mob {
     pub(super) leg_origin: Position,
     pub(super) retreat_anchor: Option<Position>,
     hazard_escape: Option<escape_commitment::EscapeCommitment>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MobDeath {
-    pub(crate) id: EntityId,
-    pub(crate) position: Position,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

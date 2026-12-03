@@ -20,7 +20,7 @@ use super::{
     super::{
         RandomFill,
         cpu::{CpuController, CpuPlanner, PumpReport},
-        replay_v39, replay_v40, replay_v42,
+        replay_v39, replay_v40, replay_v43,
         roster_runtime::{RosterAction, RosterRuntime},
     },
     RosterOwnerNotice,
@@ -38,19 +38,19 @@ use identity::assert_identity;
 pub(super) const FULL_ROUND_CAP: usize = 10_800;
 
 pub(super) fn run(case: EvaluationCase, tick_cap: usize) -> Result<EpisodeEvidence, String> {
-    let shadow = replay_v42::RecordingRosterRuntime::new_for_evaluation(
+    let shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
         configuration(case.difficulty),
         settings(),
         generation_seeds(case.arena_seed),
         [case.simulation_root_seed; 32],
         cpu_provenance(case),
     )
-    .map_err(|error| format!("construct Replay42 evaluation fixture: {error:?}"))?;
+    .map_err(|error| format!("construct Replay43 evaluation fixture: {error:?}"))?;
     run_with_recording(
         case,
         tick_cap,
         shadow,
-        MobNavigationPolicy::SightEscapeV6,
+        MobNavigationPolicy::SightEscapeV7,
         MobRewardPolicy::BasicUpgradeV1,
     )
 }

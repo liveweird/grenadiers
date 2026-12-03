@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.38 — 2026-12-03
+
+- Fix mobs freezing between tile centers when a newly planted bomb interrupts sight pursuit.
+
 ## 1.3.37 — 2026-12-03
 
 - Fix mobs reversing or stalling while escaping bomb corridors, including uncertain remote/mine hazards and newly changed blast deadlines.

@@ -189,7 +189,7 @@ impl GameRooms {
                 cloud,
                 lairs: tuning,
                 spike_pits,
-                navigation: grenadiers_core::game::MobNavigationPolicy::SightEscapeV6,
+                navigation: grenadiers_core::game::MobNavigationPolicy::SightEscapeV7,
             },
             self.round_seed_source.clone(),
             simulation_seed as Arc<dyn Fn(u64) -> Result<SimulationSeed, ()> + Send + Sync>,

@@ -278,8 +278,8 @@ fn live_difficulty_round_evaluation_measurement() {
         json!({
             "metadata": metadata,
             "identity": {
-                "replayFormat": 42,
-                "mobNavigationVersion": 6,
+                "replayFormat": 43,
+                "mobNavigationVersion": 7,
                 "mobRewardVersion": 1,
                 "generatorVersion": 7,
                 "spikePitLayoutVersion": 2,

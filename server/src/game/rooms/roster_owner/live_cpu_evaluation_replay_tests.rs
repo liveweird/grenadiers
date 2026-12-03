@@ -5,7 +5,7 @@ use grenadiers_core::{
 
 use super::{
     super::{
-        replay_v42::{self, RecordingRosterRuntime},
+        replay_v43::{self, RecordingRosterRuntime},
         roster_runtime::RosterAction,
     },
     live_cpu_evaluation::{configuration, drain_trace, start_round},
@@ -51,7 +51,7 @@ fn live_evaluation_partial_flush_stop_bomb_and_fence_replay_exactly() {
     let expected = actual.replay_inspection();
     assert_eq!(shadow.runtime().replay_inspection(), expected);
     let (_, journal) = shadow.into_parts();
-    replay_v42::verify_exact(&journal, &expected).unwrap();
+    replay_v43::verify_exact(&journal, &expected).unwrap();
 }
 
 #[test]

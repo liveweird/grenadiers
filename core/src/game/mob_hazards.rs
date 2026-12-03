@@ -23,6 +23,45 @@ impl WorkBudget {
         self.remaining = self.remaining.checked_sub(1)?;
         Some(())
     }
+
+    pub(crate) fn reserve(&mut self, requested: usize) -> Self {
+        let reserved = requested.min(self.remaining);
+        self.remaining -= reserved;
+        Self {
+            remaining: reserved,
+        }
+    }
+
+    pub(crate) fn reclaim(&mut self, reserved: Self) {
+        self.remaining += reserved.remaining;
+        debug_assert!(self.remaining <= MOB_NAVIGATION_WORK);
+    }
+
+    #[cfg(test)]
+    const fn remaining(&self) -> usize {
+        self.remaining
+    }
+}
+
+#[cfg(test)]
+mod work_budget_tests {
+    use super::*;
+
+    #[test]
+    fn reservation_and_reclaim_never_expand_the_total_work_allowance() {
+        let mut projection = WorkBudget::new();
+        let mut movement = projection.reserve(1_958);
+        assert_eq!(
+            projection.remaining() + movement.remaining(),
+            MOB_NAVIGATION_WORK
+        );
+
+        projection.charge().unwrap();
+        movement.charge().unwrap();
+        projection.reclaim(movement);
+
+        assert_eq!(projection.remaining(), MOB_NAVIGATION_WORK - 2);
+    }
 }
 
 #[derive(Debug)]

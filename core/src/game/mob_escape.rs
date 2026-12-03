@@ -42,6 +42,10 @@ enum EscapeForecast<'a> {
     Potential(&'a BTreeSet<CellId>),
 }
 
+pub(crate) const fn max_search_work(cell_count: usize) -> usize {
+    cell_count.saturating_mul(5).saturating_add(4)
+}
+
 pub(crate) fn escape_direction(
     environment: EscapeEnvironment<'_>,
     budget: &mut WorkBudget,

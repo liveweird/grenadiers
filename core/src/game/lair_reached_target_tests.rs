@@ -23,7 +23,7 @@ fn mob() -> Mob {
         residual: 36,
         leg_origin: Position::center(ORIGIN),
         retreat_anchor: None,
-        hazard_escape_leg: false,
+        hazard_escape: None,
     }
 }
 

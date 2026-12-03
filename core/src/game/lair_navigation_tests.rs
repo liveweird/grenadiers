@@ -18,7 +18,7 @@ fn mob(position: Position, heading: Direction, leg_origin: Position) -> Mob {
         residual: 36,
         leg_origin,
         retreat_anchor: None,
-        hazard_escape_leg: false,
+        hazard_escape: None,
     }
 }
 
@@ -208,7 +208,9 @@ fn sight_escape_commitment_still_retreats_from_a_new_hard_obstacle() {
         y: origin.y,
     };
     let mut mob = mob(position, Direction::East, origin);
-    mob.hazard_escape_leg = true;
+    mob.hazard_escape = Some(super::super::escape_commitment::EscapeCommitment::for_test(
+        destination,
+    ));
 
     advance(
         &mut mob,
@@ -221,7 +223,7 @@ fn sight_escape_commitment_still_retreats_from_a_new_hard_obstacle() {
     assert!(mob.position.x < position.x);
     assert_eq!(mob.heading, Direction::West);
     assert_eq!(mob.retreat_anchor, Some(origin));
-    assert!(!mob.hazard_escape_leg);
+    assert!(mob.hazard_escape.is_none());
 }
 
 #[test]

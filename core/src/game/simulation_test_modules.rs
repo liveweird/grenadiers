@@ -48,6 +48,8 @@ mod lair_review_tests;
 mod lair_respawn_tests;
 #[path = "mob_navigation_policy_tests.rs"]
 mod mob_navigation_policy_tests;
+#[path = "mob_reward_tests.rs"]
+mod mob_reward_tests;
 #[path = "simulation/landmine_acceptance_tests.rs"]
 mod landmine_acceptance_tests;
 #[path = "simulation/landmine_capacity_v9_tests.rs"]

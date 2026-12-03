@@ -69,6 +69,12 @@ pub(crate) struct Mob {
     hazard_escape: Option<escape_commitment::EscapeCommitment>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MobDeath {
+    pub(crate) id: EntityId,
+    pub(crate) position: Position,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Lair {
     cell: CellId,

@@ -131,6 +131,7 @@ pub(crate) fn bind_expanded_with_expected_settings(
             room,
             expected_settings,
             facts.rules.mob_navigation_policy(),
+            facts.rules.mob_reward_policy(),
             punch_activation,
             construction.spike_pit_layout_policy(),
         )?
@@ -268,6 +269,7 @@ fn expected_rules(
     room: &RoomView,
     settings: crate::room::RoomSettings,
     navigation: crate::game::MobNavigationPolicy,
+    mob_rewards: crate::game::MobRewardPolicy,
     punch_activation: crate::game::PunchActivationPolicy,
     spike_pit_layout: crate::game::SpikePitLayoutPolicy,
 ) -> Result<RulesConfig, ProjectionError> {
@@ -285,6 +287,7 @@ fn expected_rules(
         spike_pits.config(),
         navigation,
     )
+    .with_mob_reward_policy(mob_rewards)
     .with_punch_activation_policy(punch_activation)
     .with_spike_pit_layout_policy(spike_pit_layout))
 }

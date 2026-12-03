@@ -185,6 +185,7 @@ impl State {
             return Err(error);
         }
         self.kill_on_final_flames(next_tick, &mut events, &mut shield_prevented);
+        self.flush_pending_mob_rewards(next_tick);
         let teleport_requests = match self.collect_pickups(next_tick, &mut events) {
             Ok(requests) => requests,
             Err(error) => {

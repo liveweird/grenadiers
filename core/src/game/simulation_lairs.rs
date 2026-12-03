@@ -93,9 +93,9 @@ impl State {
                 .flat_map(|pits| pits.cells())
                 .collect::<BTreeSet<_>>()
         });
-        let (mob_ids, traces, mine_targets) = {
+        let (deaths, mob_ids, traces, mine_targets) = {
             let lairs = self.lairs.as_mut().expect("checked above");
-            lairs
+            let deaths = lairs
                 .kill_on_fire(&self.world, tick)
                 .map_err(|()| StepError::LairTimerOverflow)?;
             let mob_ids = track_spike_traces
@@ -109,8 +109,9 @@ impl State {
                 tick,
             );
             let mine_targets = lairs.mine_contacts(&self.world, &traces);
-            (mob_ids, traces, mine_targets)
+            (deaths, mob_ids, traces, mine_targets)
         };
+        self.enqueue_mob_rewards(deaths);
         let mut surviving_spike_traces = mob_ids.map(|ids| {
             ids.into_iter()
                 .zip(traces.iter().cloned())
@@ -229,11 +230,14 @@ impl State {
     }
 
     pub(super) fn kill_lairs_on_fire(&mut self, tick: Tick) -> Result<(), StepError> {
-        if let Some(lairs) = &mut self.lairs {
+        let deaths = if let Some(lairs) = &mut self.lairs {
             lairs
                 .kill_on_fire(&self.world, tick)
-                .map_err(|()| StepError::LairTimerOverflow)?;
-        }
+                .map_err(|()| StepError::LairTimerOverflow)?
+        } else {
+            Vec::new()
+        };
+        self.enqueue_mob_rewards(deaths);
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-use crate::cpu::{BombKnowledge, Observation, ObservedFlame};
+use crate::cpu::{BombKnowledge, Observation, ObservedFlame, ObservedPickup};
 use crate::game::arena::ARENA_WIDTH;
 use crate::game::{BlastKind, CellId, EntityId, OilBarrelState, RulesConfig, Tick};
 use crate::room::RoomSettings;
@@ -82,6 +82,23 @@ fn evolution_accepts_countdown_but_rejects_displacement_and_new_flame() {
             .evolution()
             .matches_scene(&basis, &Observation::new(new_flame).unwrap())
     );
+}
+
+#[test]
+fn newly_exposed_mob_reward_invalidates_forecast_reuse() {
+    let basis = observation(0, BombKnowledge::Visible(Vec::new()));
+    let forecast = run(&basis, ForecastLimits::default()).unwrap();
+    let mut current = basis.clone().into_parts();
+    current.tick = Tick(1);
+    current.rules.running_updates = 1;
+    current.rules.remaining_ticks = 999;
+    current.pickups.push(ObservedPickup {
+        cell: CellId::new(3, 3),
+        kind: crate::game::PickupKind::BombCapacity,
+    });
+    let current = Observation::new(current).unwrap();
+
+    assert!(!forecast.evolution().matches_scene(&basis, &current));
 }
 
 #[test]

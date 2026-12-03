@@ -21,6 +21,22 @@ pub enum MobNavigationPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MobRewardPolicy {
+    Disabled,
+    BasicUpgradeV1,
+}
+
+impl MobRewardPolicy {
+    #[must_use]
+    pub const fn version(self) -> u16 {
+        match self {
+            Self::Disabled => 0,
+            Self::BasicUpgradeV1 => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PunchActivationPolicy {
     ManualV1,
     ContactV2,
@@ -76,6 +92,7 @@ pub struct RulesConfig {
     lair_config: LairConfig,
     spike_pit_config: SpikePitConfig,
     mob_navigation_policy: MobNavigationPolicy,
+    mob_reward_policy: MobRewardPolicy,
     punch_activation_policy: PunchActivationPolicy,
     spike_pit_layout_policy: SpikePitLayoutPolicy,
 }
@@ -102,6 +119,7 @@ impl RulesConfig {
             lair_config: LairConfig::Disabled,
             spike_pit_config: SpikePitConfig::Disabled,
             mob_navigation_policy: MobNavigationPolicy::LegacyV1,
+            mob_reward_policy: MobRewardPolicy::Disabled,
             punch_activation_policy: PunchActivationPolicy::ManualV1,
             spike_pit_layout_policy: SpikePitLayoutPolicy::LegacyV1,
         }
@@ -252,6 +270,19 @@ impl RulesConfig {
     #[must_use]
     pub const fn mob_navigation_policy(self) -> MobNavigationPolicy {
         self.mob_navigation_policy
+    }
+
+    #[must_use]
+    pub const fn with_mob_reward_policy(self, mob_reward_policy: MobRewardPolicy) -> Self {
+        Self {
+            mob_reward_policy,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn mob_reward_policy(self) -> MobRewardPolicy {
+        self.mob_reward_policy
     }
 
     #[must_use]

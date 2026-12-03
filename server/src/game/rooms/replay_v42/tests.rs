@@ -261,10 +261,7 @@ fn rewarded_running_resume_encodes_the_prepared_personal_admission() {
             )
             .unwrap();
     }
-    settle(
-        &mut recording,
-        u64::from(grenadiers_core::room::COUNTDOWN_TICKS) + 2,
-    );
+    settle(&mut recording, grenadiers_core::room::COUNTDOWN_TICKS + 2);
     assert_sight_policy(&recording);
     let (mut runtime, _) = recording.into_parts();
     let prepared = runtime.prepare_resume(SeatId::One).unwrap();

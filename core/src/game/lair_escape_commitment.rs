@@ -102,7 +102,6 @@ pub(super) fn plan_direction(
 
 fn current_leg_is_valid(
     commitment: EscapeCommitment,
-    origin: CellId,
     destination: CellId,
     environment: LegEnvironment<'_>,
 ) -> bool {
@@ -115,7 +114,6 @@ fn current_leg_is_valid(
         )
         && !local_forecast_worsened(
             commitment.forecast,
-            origin,
             destination,
             environment.danger,
             environment.timed,
@@ -146,7 +144,6 @@ pub(super) fn blocked_leg_retreat_direction(
             |commitment| {
                 !current_leg_is_valid(
                     commitment,
-                    origin,
                     destination,
                     LegEnvironment {
                         world,
@@ -171,17 +168,14 @@ pub(super) fn blocked_leg_retreat_direction(
 
 fn local_forecast_worsened(
     planned: LocalForecast,
-    origin: CellId,
     destination: CellId,
     danger: &BTreeSet<CellId>,
     timed: Option<&TimedMobHazards>,
 ) -> bool {
-    let current_origin = timed.and_then(|hazards| hazards.deadline(origin));
     let current_destination = timed.and_then(|hazards| hazards.deadline(destination));
     match planned {
         LocalForecast::Timed(planned_destination) if timed.is_some() => {
             deadline_advanced(planned_destination, current_destination)
-                && !origin_is_strictly_more_urgent(current_origin, current_destination)
         }
         LocalForecast::Timed(planned_destination) => {
             planned_destination.is_none() && danger.contains(&destination)
@@ -196,13 +190,6 @@ const fn deadline_advanced(planned: Option<Tick>, current: Option<Tick>) -> bool
     match (planned, current) {
         (None, Some(_)) => true,
         (Some(planned), Some(current)) => current.0 < planned.0,
-        _ => false,
-    }
-}
-
-const fn origin_is_strictly_more_urgent(origin: Option<Tick>, destination: Option<Tick>) -> bool {
-    match (origin, destination) {
-        (Some(origin), Some(destination)) => origin.0 < destination.0,
         _ => false,
     }
 }

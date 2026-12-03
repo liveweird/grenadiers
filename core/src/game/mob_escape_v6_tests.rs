@@ -81,6 +81,17 @@ fn retreats_when_a_new_short_deadline_makes_the_committed_destination_unsafe() {
         },
     )
     .unwrap();
+    game.insert_test_bomb(
+        EntityId(93),
+        CellId::new(3, 1),
+        EntityId(10),
+        2,
+        Tick(1),
+        BombTrigger::Timed {
+            detonates_at: Tick(49),
+        },
+    )
+    .unwrap();
 
     game.step(&[]).unwrap();
     assert_eq!(game.mobs()[0].position, origin);

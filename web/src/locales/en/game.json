@@ -153,6 +153,14 @@
     "locked": "Rematch opens after the result hold.",
     "needsPlayers": "Both players must be present for a rematch."
   },
+  "lifecycle": {
+    "restart": "Restart match",
+    "leave": "Exit match",
+    "mainMenu": "Return to main menu",
+    "cancel": "Cancel",
+    "leaveEffect": "Other human players remain in this room. Your progress and seat are lost.",
+    "restartEffect": "Creates a fresh room with the same roster, board, environment, and rules. Scores reset; other humans must join the new code."
+  },
   "settings": {
     "title": "Match rules",
     "explanation": "These rules apply to all players and every round in this match.",
@@ -332,6 +340,7 @@
     "invalidServerMessage": "The server sent game data this version cannot use.",
     "sessionFailed": "A game session could not be created. Try again.",
     "sequenceExhausted": "This connection reached its command limit. Start a new session.",
+    "settingsNotPreserved": "The fresh room was created, but its saved match rules could not be restored. Review the rules before readying up.",
     "incompatibleProtocol": "This game version is not supported by the server.",
     "invalidMessage": "The server could not understand that command.",
     "authenticationFailed": "This game session is no longer valid.",

@@ -180,7 +180,7 @@ impl GameRooms {
             registry_serial: parts.serial,
             configuration: base,
         };
-        let runtime = RosterRuntime::new_spike_v21_opportunity_with_navigation(
+        let runtime = RosterRuntime::new_spike_v21_rewards_with_navigation(
             identity,
             RoomSettings::DEFAULT
                 .with_enabled_items(EnabledItems::ALL)
@@ -189,7 +189,7 @@ impl GameRooms {
                 cloud,
                 lairs: tuning,
                 spike_pits,
-                navigation: grenadiers_core::game::MobNavigationPolicy::SightPatrolV5,
+                navigation: grenadiers_core::game::MobNavigationPolicy::SightEscapeV6,
             },
             self.round_seed_source.clone(),
             simulation_seed as Arc<dyn Fn(u64) -> Result<SimulationSeed, ()> + Send + Sync>,

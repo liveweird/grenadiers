@@ -53,6 +53,7 @@ pub(super) enum PreparedProjection {
         capture: Option<v21::ExpandedCapture>,
         generation: Option<GenerationRecord>,
         construction: grenadiers_core::game::ArenaConstructionProfile,
+        mob_reward_policy: grenadiers_core::game::MobRewardPolicy,
     },
 }
 
@@ -206,7 +207,8 @@ impl PreparedProjection {
                 capture,
                 generation,
                 construction,
-            } => v21::prepare_admission_with_construction(
+                mob_reward_policy,
+            } => v21::prepare_admission_with_mob_rewards(
                 v21::AdmissionProjection {
                     room,
                     state_epoch: *state_epoch,
@@ -220,6 +222,7 @@ impl PreparedProjection {
                     resume_token,
                 },
                 *construction,
+                *mob_reward_policy,
             ),
         }
     }

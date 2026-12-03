@@ -1,6 +1,7 @@
 use grenadiers_core::{
     game::{
-        ArenaConstructionProfile, MobNavigationPolicy, PunchActivationPolicy, SpikePitLayoutPolicy,
+        ArenaConstructionProfile, MobNavigationPolicy, MobRewardPolicy, PunchActivationPolicy,
+        SpikePitLayoutPolicy,
     },
     room::BombCapacityDropMultiplier,
 };
@@ -12,6 +13,7 @@ pub(super) fn assert_identity(
     inspection: &RosterRuntimeInspection,
     case: EvaluationCase,
     navigation: MobNavigationPolicy,
+    mob_rewards: MobRewardPolicy,
 ) -> Result<(), String> {
     let simulation = inspection.simulation.as_ref().unwrap();
     let valid = inspection.construction_profile
@@ -20,6 +22,8 @@ pub(super) fn assert_identity(
         && simulation.state.rules().spike_pit_layout_policy()
             == SpikePitLayoutPolicy::LairClearanceV2
         && simulation.state.rules().punch_activation_policy() == PunchActivationPolicy::ContactV2
+        && inspection.mob_reward_policy == mob_rewards
+        && simulation.state.rules().mob_reward_policy() == mob_rewards
         && inspection.mob_navigation == navigation
         && simulation.state.rules().mob_navigation_policy() == navigation
         && inspection

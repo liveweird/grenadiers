@@ -4,7 +4,9 @@ use std::sync::Arc;
 mod identity;
 
 use grenadiers_core::{
-    game::{Direction, EnabledItems, MobNavigationPolicy, SeatId, StormCloudConfig},
+    game::{
+        Direction, EnabledItems, MobNavigationPolicy, MobRewardPolicy, SeatId, StormCloudConfig,
+    },
     room::{
         BoardSize, BombCapacityDropMultiplier, CpuDifficulty, LairRoomConfiguration,
         RespawnLairTuning, RoomConfiguration, RoomSettings, SeatControl, SpikePitSettings,
@@ -18,7 +20,7 @@ use super::{
     super::{
         RandomFill,
         cpu::{CpuController, CpuPlanner, PumpReport},
-        replay_v39, replay_v40, replay_v41,
+        replay_v39, replay_v40, replay_v42,
         roster_runtime::{RosterAction, RosterRuntime},
     },
     RosterOwnerNotice,
@@ -36,15 +38,21 @@ use identity::assert_identity;
 pub(super) const FULL_ROUND_CAP: usize = 10_800;
 
 pub(super) fn run(case: EvaluationCase, tick_cap: usize) -> Result<EpisodeEvidence, String> {
-    let shadow = replay_v41::RecordingRosterRuntime::new_for_evaluation(
+    let shadow = replay_v42::RecordingRosterRuntime::new_for_evaluation(
         configuration(case.difficulty),
         settings(),
         generation_seeds(case.arena_seed),
         [case.simulation_root_seed; 32],
         cpu_provenance(case),
     )
-    .map_err(|error| format!("construct Replay41 evaluation fixture: {error:?}"))?;
-    run_with_recording(case, tick_cap, shadow, MobNavigationPolicy::SightPatrolV5)
+    .map_err(|error| format!("construct Replay42 evaluation fixture: {error:?}"))?;
+    run_with_recording(
+        case,
+        tick_cap,
+        shadow,
+        MobNavigationPolicy::SightEscapeV6,
+        MobRewardPolicy::BasicUpgradeV1,
+    )
 }
 
 pub(super) fn run_archived_v40(
@@ -59,7 +67,13 @@ pub(super) fn run_archived_v40(
         cpu_provenance(case),
     )
     .map_err(|error| format!("construct Replay40 evaluation fixture: {error:?}"))?;
-    run_with_recording(case, tick_cap, shadow, MobNavigationPolicy::ReachedTargetV4)
+    run_with_recording(
+        case,
+        tick_cap,
+        shadow,
+        MobNavigationPolicy::ReachedTargetV4,
+        MobRewardPolicy::Disabled,
+    )
 }
 
 pub(super) fn run_archived_v39(
@@ -74,7 +88,13 @@ pub(super) fn run_archived_v39(
         cpu_provenance(case),
     )
     .map_err(|error| format!("construct Replay39 evaluation fixture: {error:?}"))?;
-    run_with_recording(case, tick_cap, shadow, MobNavigationPolicy::TimedEscapeV3)
+    run_with_recording(
+        case,
+        tick_cap,
+        shadow,
+        MobNavigationPolicy::TimedEscapeV3,
+        MobRewardPolicy::Disabled,
+    )
 }
 
 fn settings() -> RoomSettings {
@@ -104,6 +124,7 @@ fn run_with_recording(
     tick_cap: usize,
     mut shadow: impl EvaluationRecording,
     navigation: MobNavigationPolicy,
+    mob_rewards: MobRewardPolicy,
 ) -> Result<EpisodeEvidence, String> {
     let cpu_seeds = case.cpu_seeds();
     let arena_seed = case.arena_seed;
@@ -154,7 +175,7 @@ fn run_with_recording(
         .ok_or_else(|| "evaluation round did not start".to_owned())?
         .state
         .clone();
-    assert_identity(&initial, case, navigation)?;
+    assert_identity(&initial, case, navigation, mob_rewards)?;
     let mut collector = MetricsCollector::new(&initial_state);
     let mut planning = PumpReport::default();
     let mut script = ScriptState::default();

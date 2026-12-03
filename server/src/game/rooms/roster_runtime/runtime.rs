@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use grenadiers_core::{
     game::{
-        ArenaConstructionProfile, GenerationRecord, MobNavigationPolicy, PunchActivationPolicy,
-        SeatId, SimulationSeed, State, StepReport, StormCloudConfig, Tick,
+        ArenaConstructionProfile, GenerationRecord, MobNavigationPolicy, MobRewardPolicy,
+        PunchActivationPolicy, SeatId, SimulationSeed, State, StepReport, StormCloudConfig, Tick,
     },
     protocol::{v14, v15, v16, v17, v18, v19, v20, v21},
     room::{DepartureReason, MatchChange, MatchPhase, RoomSettings, RosterMatchLifecycle},
@@ -49,6 +49,7 @@ pub(in crate::game::rooms) struct RosterRuntime {
     pub(super) spike_v21_cpu_publication: Option<Arc<v21::BoundPublication>>,
     pub(super) environment_profile: Option<EnvironmentProfile>,
     pub(super) mob_navigation: MobNavigationPolicy,
+    pub(super) mob_reward_policy: MobRewardPolicy,
     pub(super) punch_activation: PunchActivationPolicy,
     pub(super) spike_publication: SpikePublicationVersion,
     pub(super) construction_profile: ArenaConstructionProfile,
@@ -133,6 +134,7 @@ impl RosterRuntime {
             spike_v21_cpu_publication: None,
             environment_profile: None,
             mob_navigation: MobNavigationPolicy::LegacyV1,
+            mob_reward_policy: MobRewardPolicy::Disabled,
             punch_activation: PunchActivationPolicy::ManualV1,
             spike_publication: SpikePublicationVersion::V18,
             construction_profile: ArenaConstructionProfile::ReflectedV3V4,

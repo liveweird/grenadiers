@@ -52,15 +52,17 @@ pub(super) fn snapshot(
     reports: &[StepReport],
     generation: GenerationRecord,
     construction: grenadiers_core::game::ArenaConstructionProfile,
+    mob_rewards: grenadiers_core::game::MobRewardPolicy,
 ) -> Result<RosterNotice, RosterRuntimeError> {
     let capture =
         v21::capture_expanded(state, reports).map_err(|_| RosterRuntimeError::Publication)?;
-    let publication = v21::bind_expanded_with_construction(
+    let publication = v21::bind_expanded_with_mob_rewards(
         &room,
         publication::counter64(epoch)?,
         &capture,
         generation,
         construction,
+        mob_rewards,
     )
     .map_err(|_| RosterRuntimeError::Publication)?;
     let encoded =

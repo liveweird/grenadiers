@@ -25,11 +25,15 @@ import { SettingsPane } from './SettingsPane'
 import { LobbyControls } from './LobbyControls'
 import { KeyboardHints } from './KeyboardHints'
 import { MatchPanel, MatchPanelToggle } from './MatchPanel'
+import { MatchLifecycleControls } from './MatchLifecycleControls'
+import { TerminalResultCard } from './TerminalResultCard'
+import { rulesNeedReview } from './clientTypes'
 
 export interface GameActions {
   admit(intent: AdmissionIntent): boolean; ready(ready: boolean): boolean
   updateSettings(settings: GameSettings): boolean; rematch(ready: boolean): boolean
   movement(direction: Direction | null): boolean; placeBomb(): boolean; leave(): boolean
+  restart(): boolean
 }
 type SettingsPaneState = { id: string; opened: boolean; onClose: () => void }
 
@@ -88,6 +92,24 @@ function AuthoritativeOutcome({ state, copy }: { state: GameClientState; copy: G
   return null
 }
 
+function WaitingLeave({ state, actions, copy }: {
+  state: GameClientState; actions: GameActions; copy: GameCopy
+}) {
+  if (state.room?.phase.type !== 'waiting') return null
+  return <Button variant="subtle" color="dark"
+    disabled={state.connection !== 'authenticated' || state.admissionPending}
+    loading={state.leavePending} onClick={() => actions.leave()}>{copy.room.leave}</Button>
+}
+
+function ArenaOutcome({ state, actions, copy }: {
+  state: GameClientState; actions: GameActions; copy: GameCopy
+}) {
+  return state.room?.phase.type === 'matchResult'
+    ? <TerminalResultCard state={state} actions={actions} copy={copy}
+      outcome={<AuthoritativeOutcome state={state} copy={copy} />} />
+    : <AuthoritativeOutcome state={state} copy={copy} />
+}
+
 function seatDescription(state: GameClientState, seat: Seat): keyof GameCopy['seat'] {
   const room = state.room!
   const status = room.seats.find((candidate) => candidate.seat === seat)
@@ -124,27 +146,13 @@ function SeatLine({ state, seat, copy }: { state: GameClientState; seat: Seat; c
           {grace && <small role="timer">{format(copy.reconnect.grace, { time: grace })}</small>}
         </span>
         {actor && status?.occupied && state.youSeat !== seat && (
-          <dl className="actor-stats" aria-label={format(copy.stats.label, { player: copy.player[seat] })}>
-            <ActorDetails actor={actor} copy={copy} />
-          </dl>
+          <div className="actor-stats-scroll" role="region" tabIndex={0}
+            aria-label={format(copy.stats.label, { player: copy.player[seat] })}>
+            <dl className="actor-stats"><ActorDetails actor={actor} copy={copy} /></dl>
+          </div>
         )}
       </div>
     </li>
-  )
-}
-
-function RematchControl({ state, actions, copy }: { state: GameClientState; actions: GameActions; copy: GameCopy }) {
-  const room = state.room!
-  if (room.phase.type !== 'matchResult') return null
-  const own = room.seats.find((seat) => seat.seat === state.youSeat)
-  if (!controllersAvailable(room)) return <Text>{copy.rematch.needsPlayers}</Text>
-  if (room.tick < room.phase.rematchAt) return <Text>{copy.rematch.locked}</Text>
-  if (!own) return null
-  return (
-    <Button disabled={state.connection !== 'authenticated' || state.leavePending || state.admissionPending}
-      onClick={() => actions.rematch(!own.rematchReady)}>
-      {own.rematchReady ? copy.rematch.withdraw : copy.rematch.ready}
-    </Button>
   )
 }
 
@@ -189,12 +197,9 @@ function RoomControls({ state, actions, copy, pane }: {
       </SettingsPane>
       <Stack gap="sm" className="primary-room-actions">
         {canReady && own && <Button disabled={!connected || state.leavePending || state.admissionPending
-          || state.settingsPending}
+          || state.settingsPending || rulesNeedReview(state.failure)}
           onClick={() => actions.ready(!own.ready)}>{own.ready ? copy.room.cancelReady : copy.room.ready}</Button>}
-        <RematchControl state={state} actions={actions} copy={copy} />
-        <Button variant="subtle" color="dark"
-          disabled={state.connection !== 'authenticated' || state.admissionPending}
-          loading={state.leavePending} onClick={() => actions.leave()}>{copy.room.leave}</Button>
+        <WaitingLeave state={state} actions={actions} copy={copy} />
       </Stack>
     </div>
   )
@@ -257,7 +262,8 @@ type GamePanelViewProps = {
 function transientPanelScope(state: GameClientState, playMode: boolean): string {
   const recovering = state.connection !== 'authenticated' || state.admissionPending
     || Boolean(state.failure)
-  return `${playMode}:${state.room?.roomId}:${state.room?.roundId}:${recovering}`
+  const terminal = state.room?.phase.type === 'matchResult'
+  return `${playMode}:${state.room?.roomId}:${state.room?.roundId}:${recovering}:${terminal}`
 }
 
 function GamePanelContent({ state, actions, developerPanel, presentationDeaths, presentationOpening,
@@ -268,6 +274,7 @@ function GamePanelContent({ state, actions, developerPanel, presentationDeaths, 
   const [controlsOpen, setControlsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [matchPanelOpen, setMatchPanelOpen] = useState(false)
+  const [lifecycleConfirming, setLifecycleConfirming] = useState(false)
   const scope = transientPanelScope(state, playMode)
   const [panelScope, setPanelScope] = useState(scope)
   // Reset only transient panels before committing the new room/round state. Keeping
@@ -277,10 +284,11 @@ function GamePanelContent({ state, actions, developerPanel, presentationDeaths, 
     setMatchPanelOpen(false)
     setSettingsOpen(false)
     setControlsOpen(false)
+    setLifecycleConfirming(false)
   }
   const failureText = state.failure ? copy.error[state.failure as keyof typeof copy.error] : ''
   const enabled = arenaInputEnabled(state,
-    controlsOpen || settingsOpen || (playMode && matchPanelOpen))
+    controlsOpen || settingsOpen || lifecycleConfirming || (playMode && matchPanelOpen))
   const waitingText = state.room ? phaseText(copy, state.room.phase) : copy.connection[state.connection]
   const round = state.room?.roundNumber
   const reconnecting = state.room && (state.admissionPending
@@ -335,17 +343,21 @@ function GamePanelContent({ state, actions, developerPanel, presentationDeaths, 
             bindings={bindings}
             onDirection={(direction) => actions.movement(direction)} onBomb={() => actions.placeBomb()} />
         </div>
-        <div className="match-outcome"><AuthoritativeOutcome state={state} copy={copy} /></div>
+        <div className="match-outcome"><ArenaOutcome state={state} actions={actions} copy={copy} /></div>
         {ownActor && <OwnStatusBar actor={ownActor} copy={copy} />}
         <OwnPickupNotice state={state} copy={copy} />
         <div className="arena-toolbar">
           <p id="game-instructions" className="game-instructions">{bindingsSummary(bindings, copy)}</p>
           <KeyboardHints bindings={bindings} copy={copy} />
           <div className="local-controls">
+            <MatchLifecycleControls key={scope} state={state} actions={actions} copy={copy}
+              onConfirmingChange={setLifecycleConfirming} />
             <MatchPanelToggle active={playMode} opened={matchPanelOpen} panelId={matchPanelId} copy={copy}
               onToggle={() => setMatchPanelOpen((opened) => !opened)} />
-            <Button className="controls-button" variant="subtle" color="dark" size="compact-sm"
-              onClick={() => setControlsOpen(true)}>{copy.controls.open}</Button>
+            <Button className="controls-button compact-toolbar-action" variant="subtle" color="dark"
+              size="compact-sm" aria-label={copy.controls.open} onClick={() => setControlsOpen(true)}>
+              <span className="compact-action-icon" aria-hidden="true">⌨</span>
+              <span className="compact-action-label">{copy.controls.open}</span></Button>
             <SoundControl state={state} copy={copy}
               {...(presentationDeaths ? { presentationDeaths } : {})} />
           </div>

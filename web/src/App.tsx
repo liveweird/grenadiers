@@ -5,6 +5,7 @@ import { GamePanel } from './game/client/GamePanel'
 import grenadiersLogo from './assets/branding/grenadiers-logo-1536x384.png'
 import grenadiersWordmark from './assets/branding/grenadiers-wordmark-1024x256.png'
 import './App.css'
+import { changeAppLanguage } from './i18n'
 
 export function App() {
   const { t, i18n } = useTranslation()
@@ -26,7 +27,7 @@ export function App() {
             <SegmentedControl
               aria-label={t('app.language')}
               value={i18n.resolvedLanguage?.startsWith('pl') ? 'pl' : 'en'}
-              onChange={(language) => void i18n.changeLanguage(language)}
+              onChange={(language) => void changeAppLanguage(language)}
               data={[{ value: 'en', label: t('app.english') }, { value: 'pl', label: t('app.polish') }]}
             />
           </Group>

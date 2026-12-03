@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 1.3.39 — 2026-12-04
+
+- Add visible Play again/Main menu actions after matches and confirmed Restart/Exit controls during play, preserving custom rules on restart.
+- Load validated Polish dictionaries as bounded static assets while keeping immediate English fallback and the existing JavaScript budget.
+
 ## 1.3.38 — 2026-12-03
 
 - Fix mobs freezing between tile centers when a newly planted bomb interrupts sight pursuit.

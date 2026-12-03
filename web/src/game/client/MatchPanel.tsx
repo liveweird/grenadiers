@@ -10,10 +10,11 @@ export function MatchPanelToggle({ active, opened, panelId, copy, onToggle }: {
   onToggle: () => void
 }) {
   if (!active) return null
-  return <Button className="match-panel-toggle" variant="subtle" color="dark" size="compact-sm"
+  return <Button className="match-panel-toggle compact-toolbar-action" variant="subtle" color="dark" size="compact-sm"
     aria-controls={panelId} aria-expanded={opened}
     aria-label={opened ? copy.panel.closeMatch : copy.panel.openMatch}
-    onClick={onToggle}>{copy.panel.match}</Button>
+    onClick={onToggle}><span className="compact-action-icon" aria-hidden="true">☰</span>
+    <span className="compact-action-label">{copy.panel.match}</span></Button>
 }
 
 export function MatchPanel({ active, opened, panelId, copy, onClose, children }: {

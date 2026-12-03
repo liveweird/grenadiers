@@ -22,7 +22,7 @@ function actions(): GameActions {
     admit: vi.fn(() => true), ready: vi.fn(() => true), updateSettings: vi.fn(() => true),
     rematch: vi.fn(() => true),
     movement: vi.fn(() => true), placeBomb: vi.fn(() => true),
-    leave: vi.fn(() => true),
+    leave: vi.fn(() => true), restart: vi.fn(() => true),
   }
 }
 function state(connection: GameClientState['connection'] = 'authenticated'): GameClientState {
@@ -70,6 +70,15 @@ describe('v12 reconnect presentation', () => {
     renderPanel(state('authenticated'))
     expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'true')
   })
+
+  it('suppresses gameplay input while a lifecycle confirmation is open', () => {
+    renderPanel(state('authenticated'))
+    const arena = screen.getByRole('region', { name: 'Grenadiers courtyard' })
+    fireEvent.click(screen.getByRole('button', { name: 'Exit match' }))
+    expect(screen.getByRole('dialog', { name: 'Exit match' })).toBeVisible()
+    expect(arena).toHaveAttribute('data-enabled', 'false')
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' })
+  })
 })
 
 describe('v12 private-state presentation', () => {
@@ -79,7 +88,11 @@ describe('v12 private-state presentation', () => {
       <GamePanelView state={current} actions={actions()} />
     </MantineProvider>)
     openMatchPanel()
-    expect(screen.getByLabelText('Player two upgrades')).toBeVisible()
+    const rivalStats = screen.getByRole('region', { name: 'Player two upgrades' })
+    expect(rivalStats).toBeVisible()
+    expect(rivalStats).toHaveAttribute('tabindex', '0')
+    expect(screen.getAllByLabelText('Player two upgrades')).toHaveLength(1)
+    expect(rivalStats.querySelector('dl.actor-stats')).not.toHaveAttribute('aria-label')
 
     current.snapshot!.state.actors[1] = { type: 'hidden', id: 2, seat: 'two', alive: true }
     view.rerender(<MantineProvider env="test">
@@ -312,9 +325,9 @@ describe('v12 room controls', () => {
     current.room.seats[1].connection = { type: 'disconnected', expiresAt: 260 }
     current.snapshot!.room = current.room
     renderPanel(current)
-    openMatchPanel()
     expect(screen.getByText('Do rewanżu potrzebni są obaj gracze.')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Zagraj ponownie' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zagraj ponownie' })).toBeDisabled()
+    openMatchPanel()
     expect(screen.getByText(/Połącz się ponownie/)).toBeVisible()
     cleanup()
   })
@@ -328,7 +341,6 @@ describe('v12 room controls', () => {
     }, 3)
     current.snapshot!.room = current.room
     renderPanel(current)
-    openMatchPanel()
     expect(screen.getByRole('button', { name: 'Play again' })).toBeDisabled()
   })
 

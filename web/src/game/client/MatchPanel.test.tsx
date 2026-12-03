@@ -1,5 +1,5 @@
 import { MantineProvider } from '@mantine/core'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import i18n from '../../i18n'
 import { initialGameClientState } from './client'
@@ -11,7 +11,7 @@ vi.mock('../arena/GameArena', () => ({ GameArena: () => <div /> }))
 const actions: GameActions = {
   admit: vi.fn(() => true), ready: vi.fn(() => true), updateSettings: vi.fn(() => true),
   rematch: vi.fn(() => true), movement: vi.fn(() => true), placeBomb: vi.fn(() => true),
-  leave: vi.fn(() => true),
+  leave: vi.fn(() => true), restart: vi.fn(() => true),
 }
 
 beforeEach(async () => i18n.changeLanguage('en'))
@@ -37,8 +37,5 @@ it.each([
     ...initialGameClientState(), connection: 'authenticated', room: current.room,
     snapshot: current, youSeat: 'one',
   }} actions={actions} /></MantineProvider>)
-  fireEvent.click(screen.getByRole('button', {
-    name: language === 'pl' ? 'Otwórz panel meczu' : 'Open match panel',
-  }))
   expect(screen.getByRole('status')).toHaveTextContent(text)
 })

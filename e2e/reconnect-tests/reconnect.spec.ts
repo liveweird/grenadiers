@@ -374,9 +374,9 @@ test('a terminal transport loss retires the seat without changing the result or 
       await withMatchPanel(three, () => expect(three.getByRole('list', { name: 'Players', exact: true }))
         .toContainText('Reconnect window ended'))
       await Promise.all([one, three].map((page) =>
-        withMatchPanel(page, () => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible())))
+        expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible()))
       await Promise.all([one, three].map((page) =>
-        withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
+        page.getByRole('button', { name: 'Play again', exact: true }).click()))
       await Promise.all([games[0], games[2]].map((game) =>
         expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
       expect(latestRoom(games[2])?.seats.find(({ seat }) => seat === 'two')?.connection.type)

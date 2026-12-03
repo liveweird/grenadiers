@@ -165,6 +165,14 @@ async function prepareAppTest(): Promise<void> {
   await i18n.changeLanguage('en')
 }
 
+async function confirmActiveExit(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('button', { name: 'Exit match' }))
+  const dialog = screen.getByRole('dialog', { name: 'Exit match' })
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'false')
+  await user.click(within(dialog).getByRole('button', { name: 'Exit match' }))
+}
+
 describe('App game flow', () => {
   beforeEach(prepareAppTest)
 
@@ -199,11 +207,13 @@ describe('App game flow', () => {
     await user.click(screen.getByRole('button', { name: 'Open match panel' }))
     expect(within(screen.getByRole('list', { name: 'Players' })).getAllByText('Ready')).toHaveLength(2)
 
-    await user.click(screen.getByRole('button', { name: 'Leave room' }))
+    await user.keyboard('{Escape}')
+    await confirmActiveExit(user)
     const leave = JSON.parse(socket.sent[3]) as { sequence: number }
-    expect(screen.getByRole('button', { name: 'Leave room' })).toBeDisabled()
+    expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'false')
     act(() => socket.message({ type: 'leftRoom', roomId, sequence: leave.sequence + 1 }))
-    expect(screen.getByLabelText('Room invitation code')).toBeVisible()
+    expect(screen.getByLabelText('Room invitation code')).toHaveTextContent('ABCDEFGH')
+    expect(screen.queryByRole('button', { name: 'Create room' })).not.toBeInTheDocument()
     act(() => socket.message({ type: 'leftRoom', roomId, sequence: leave.sequence }))
     expect(await screen.findByRole('button', { name: 'Create room' })).toBeVisible()
   })
@@ -250,9 +260,7 @@ describe('App game flow', () => {
       type: 'manualAction', action: 'bomb', actionId: 1,
     })
 
-    await user.click(screen.getByRole('button', { name: 'Open match panel' }))
-    await user.click(screen.getByRole('button', { name: 'Leave room' }))
-    await user.keyboard('{Escape}')
+    await confirmActiveExit(user)
     expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'false')
     expect(screen.queryByRole('button', { name: 'Test move' })).not.toBeInTheDocument()
 

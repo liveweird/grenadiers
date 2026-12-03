@@ -13,7 +13,7 @@ vi.mock('../arena/GameArena', () => ({ GameArena: () => <div /> }))
 const actions = (): GameActions => ({
   admit: vi.fn(() => true), ready: vi.fn(() => true), updateSettings: vi.fn(() => true),
   rematch: vi.fn(() => true), movement: vi.fn(() => true), placeBomb: vi.fn(() => true),
-  leave: vi.fn(() => true),
+  leave: vi.fn(() => true), restart: vi.fn(() => true),
 })
 
 function soloState(difficulty: Difficulty = 'standard'): GameClientState {
@@ -89,9 +89,6 @@ it.each([
   const controls = actions()
   render(<MantineProvider env="test"><GamePanelView state={soloState()} actions={controls} /></MantineProvider>)
   expect(screen.getByRole('region', { name: label })).toBeVisible()
-  fireEvent.click(screen.getByRole('button', {
-    name: language === 'en' ? 'Open match panel' : 'Otwórz panel meczu',
-  }))
   expect(screen.getByText(outcome)).toBeVisible()
   expect(screen.queryByText('ABCDEFGH')).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: rematch }))

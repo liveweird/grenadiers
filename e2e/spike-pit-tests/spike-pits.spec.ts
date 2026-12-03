@@ -1,4 +1,3 @@
-import { withMatchPanel } from '../tests/support/match-panel'
 import { expect, test } from '@playwright/test'
 import { createResponsiveBrowserContexts } from '../tests/support/browser-contexts'
 import { latestSnapshot, observeGame, visibleActor } from '../tests/support/duel'
@@ -72,7 +71,7 @@ test('spike pits warn, permit escape, kill occupants and reset across reconnect 
       expect(visibleActor(latestSnapshot(games[0]), 'one')?.alive).toBe(false)
       expect(pit()?.phase).toBe('raised')
       await Promise.all([one, two].map((page) =>
-        withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
+        page.getByRole('button', { name: 'Play again', exact: true }).click()))
       await expect.poll(() => room()?.phase.type).toBe('waiting')
       expect(room()!.settings.environment.spikePits).toEqual({
         enabled: true, warningTicks: 120, raisedTicks: 60,

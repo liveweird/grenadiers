@@ -56,7 +56,7 @@ obsolete movement-error protections remain.
 
 ## Presentation
 
-The active panel reuses the existing Pixi courtyard and match layout. It renders disconnected and
+The active panel retains the 3D courtyard and match layout. It renders disconnected and
 expired seat facts, an accessible grace timer, a reconnect status, and a completed result that is
 held beyond its normal deadline while a reserved player is away. Scores and the last world remain
 authoritative; connected-only controls stay disabled during recovery. English and Polish copy use
@@ -64,3 +64,7 @@ the same keys and describe the action available to the player.
 
 The server parser and application client use the live contract together. Earlier versions remain archived and are
 not accepted by the active authenticated gameplay socket.
+
+The visible [match controls](match-controls.md) keep confirmed exit/restart separate from
+transport recovery. Saved restart settings remain pending through a fresh-room reconnect;
+Ready stays blocked until those authoritative rules are restored or reviewed.

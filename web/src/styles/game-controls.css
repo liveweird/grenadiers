@@ -38,6 +38,36 @@
 .primary-room-actions { margin-block-start: .25rem; }
 .primary-room-actions .mantine-Button-root { min-block-size: 2.5rem; }
 .primary-room-actions .mantine-Button-root[data-variant='subtle'] { color: var(--color-text-muted); }
+.terminal-result-card { display: grid; gap: .625rem; inline-size: min(100%, 36rem); margin: .375rem auto; border: 1px solid var(--color-border-strong); border-radius: .5rem; background: var(--color-panel-background); padding: .75rem; color: var(--color-text-primary); text-align: center; box-shadow: 0 .25rem 1rem var(--color-panel-shadow); }
+.terminal-result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.terminal-result-actions .mantine-Button-root { min-inline-size: 0; block-size: auto; min-block-size: 2.25rem; padding-block: .375rem; }
+.terminal-result-actions .mantine-Button-label { white-space: normal; line-height: 1.25; }
+.game-shell[data-play-mode='true'] .terminal-result-card { gap: .375rem; margin-block: .25rem 0; padding: .5rem; }
+.lifecycle-action, .lifecycle-dialog-actions button { min-block-size: 2.25rem; border: 1px solid var(--color-border-strong); border-radius: .25rem; background: var(--color-panel-raised); padding: .375rem .75rem; color: var(--color-text-primary); cursor: pointer; font: inherit; font-weight: 600; }
+.lifecycle-dialog-actions .lifecycle-confirm { border-color: var(--color-accent-primary); background: var(--color-accent-primary); color: var(--color-panel-background); }
+.lifecycle-dialog { inline-size: min(28rem, calc(100% - 2rem)); max-block-size: calc(100dvh - 2rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--color-border-strong); border-radius: .75rem; background: var(--color-panel-background); padding: 1.25rem; color: var(--color-text-primary); box-shadow: 0 .5rem 2rem var(--color-panel-shadow); }
+.lifecycle-dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: rgb(0 0 0 / .55); }
+.lifecycle-dialog h1 { margin: 0 0 .5rem; font-size: 1.25rem; }
+.lifecycle-dialog p { margin-block-end: 1rem; color: var(--color-text-secondary); line-height: 1.5; }
+.lifecycle-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.lifecycle-quick-actions { display: flex; flex-wrap: nowrap; gap: .25rem; padding-inline-end: .25rem; border-inline-end: 1px solid var(--color-border-subtle); }
+.lifecycle-action { min-block-size: 1.875rem; border-color: transparent; background: transparent; padding: .125rem .5rem; color: var(--color-text-muted); font-size: .75rem; }
+.lifecycle-restart { color: var(--color-attention-text); }
+.compact-action-icon { display: none; }
+@media (max-width: 760px) {
+  .game-shell[data-play-mode='true'] .lifecycle-quick-actions {
+    max-inline-size: 100%; flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-start;
+  }
+  .game-shell[data-play-mode='true'] .compact-toolbar-action {
+    inline-size: 1.75rem; min-inline-size: 1.75rem; padding-inline: .125rem;
+  }
+  .game-shell[data-play-mode='true'] .compact-action-icon {
+    display: inline; font-size: .75rem; line-height: 1;
+  }
+  .game-shell[data-play-mode='true'] .compact-action-label {
+    position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden;
+  }
+}
 .game-settings { display: grid; gap: 1rem; border-block: 1px solid var(--color-border-subtle); padding-block: 1rem; }
 .settings-heading { display: grid; gap: .25rem; }
 .settings-heading h3 { color: var(--color-text-primary); font-size: 1.125rem; }
@@ -95,6 +125,18 @@
   .join-room { align-items: stretch; }
   .join-room > button { inline-size: 100%; }
 }
+@container lobby (inline-size < 22rem) {
+  .match-panel-column .seat-list { grid-template-columns: minmax(0, 1fr); }
+}
+.actor-stats-scroll { min-inline-size: 0; max-inline-size: 100%; }
+@container lobby (inline-size < 14rem) {
+  .match-panel-column .actor-stats-scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
+  .match-panel-column .actor-stats {
+    inline-size: max-content; grid-template-columns: repeat(8, minmax(7ch, 1fr));
+  }
+}
 @media (pointer: coarse) {
-  .mantine-Button-root, .mantine-Input-input, .language-control .mantine-SegmentedControl-label { min-block-size: 2.75rem; }
+  .mantine-Button-root, .mantine-Input-input, .language-control .mantine-SegmentedControl-label,
+  .lifecycle-action, .lifecycle-dialog-actions button { min-block-size: 2.75rem; }
+  .compact-toolbar-action, .lifecycle-dialog-actions button { min-inline-size: 2.75rem; }
 }

@@ -27,7 +27,7 @@ it('keeps recovery visible and controls disabled while a same-socket resume is p
   }
   const actions: GameActions = {
     admit: vi.fn(), ready: vi.fn(), updateSettings: vi.fn(), rematch: vi.fn(), movement: vi.fn(),
-    placeBomb: vi.fn(), leave: vi.fn(),
+    placeBomb: vi.fn(), leave: vi.fn(), restart: vi.fn(),
   }
   render(<MantineProvider env="test"><GamePanelView state={state} actions={actions} /></MantineProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Open settings' }))
@@ -52,7 +52,7 @@ it('allows a throttled lobby admission to be retried while the socket stays auth
   }
   const actions: GameActions = {
     admit, ready: vi.fn(), updateSettings: vi.fn(), rematch: vi.fn(), movement: vi.fn(),
-    placeBomb: vi.fn(), leave: vi.fn(),
+    placeBomb: vi.fn(), leave: vi.fn(), restart: vi.fn(),
   }
   render(<MantineProvider env="test"><GamePanelView state={state} actions={actions} /></MantineProvider>)
 
@@ -62,4 +62,49 @@ it('allows a throttled lobby admission to be retried while the socket stays auth
   await user.type(screen.getByRole('textbox', { name: 'Room code' }), 'ABCDEFGH')
   await user.click(screen.getByRole('button', { name: 'Join room' }))
   expect(admit).toHaveBeenCalledWith({ type: 'join', roomCode: 'ABCDEFGH' })
+})
+
+it('closes a lifecycle confirmation when a new round scope arrives', () => {
+  const first = snapshot(4, 1)
+  const actions: GameActions = {
+    admit: vi.fn(), ready: vi.fn(), updateSettings: vi.fn(), rematch: vi.fn(), movement: vi.fn(),
+    placeBomb: vi.fn(), leave: vi.fn(), restart: vi.fn(),
+  }
+  const state: GameClientState = {
+    connection: 'authenticated', room: first.room, snapshot: first, youSeat: 'one', failure: null,
+    admissionPending: false, leavePending: false, settingsPending: false, reconnectAttempt: 0,
+    admissionBaseline: null,
+  }
+  const view = render(<MantineProvider env="test"><GamePanelView state={state} actions={actions} /></MantineProvider>)
+  fireEvent.click(screen.getByRole('button', { name: 'Exit match' }))
+  expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'false')
+
+  const next = snapshot(5, 2)
+  view.rerender(<MantineProvider env="test">
+    <GamePanelView state={{ ...state, room: next.room, snapshot: next }} actions={actions} />
+  </MantineProvider>)
+  expect(screen.queryByRole('dialog', { name: 'Exit match' })).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'true')
+})
+
+it('closes a lifecycle confirmation when recovery changes its scope', () => {
+  const current = snapshot(4)
+  const actions: GameActions = {
+    admit: vi.fn(), ready: vi.fn(), updateSettings: vi.fn(), rematch: vi.fn(), movement: vi.fn(),
+    placeBomb: vi.fn(), leave: vi.fn(), restart: vi.fn(),
+  }
+  const state: GameClientState = {
+    connection: 'authenticated', room: current.room, snapshot: current, youSeat: 'one', failure: null,
+    admissionPending: false, leavePending: false, settingsPending: false, reconnectAttempt: 0,
+    admissionBaseline: null,
+  }
+  const view = render(<MantineProvider env="test"><GamePanelView state={state} actions={actions} /></MantineProvider>)
+  fireEvent.click(screen.getByRole('button', { name: 'Restart match' }))
+  expect(screen.getByRole('dialog', { name: 'Restart match' })).toBeVisible()
+
+  view.rerender(<MantineProvider env="test"><GamePanelView state={{ ...state,
+    connection: 'reconnecting', admissionPending: true, reconnectAttempt: 1 }} actions={actions} />
+  </MantineProvider>)
+  expect(screen.queryByRole('dialog', { name: 'Restart match' })).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toHaveAttribute('data-enabled', 'false')
 })

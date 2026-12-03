@@ -153,6 +153,14 @@
     "locked": "Rewanż będzie dostępny po prezentacji wyniku.",
     "needsPlayers": "Do rewanżu potrzebni są obaj gracze."
   },
+  "lifecycle": {
+    "restart": "Rozpocznij mecz od nowa",
+    "leave": "Wyjdź z meczu",
+    "mainMenu": "Wróć do menu głównego",
+    "cancel": "Anuluj",
+    "leaveEffect": "Pozostali gracze pozostaną w pokoju. Utracisz postęp i miejsce.",
+    "restartEffect": "Tworzy nowy pokój z tym samym składem, planszą, otoczeniem i zasadami. Wyniki zostaną wyzerowane; inni gracze muszą użyć nowego kodu."
+  },
   "settings": {
     "title": "Zasady meczu",
     "explanation": "Te zasady obowiązują wszystkich graczy we wszystkich rundach meczu.",
@@ -332,6 +340,7 @@
     "invalidServerMessage": "Serwer wysłał dane nieobsługiwane przez tę wersję.",
     "sessionFailed": "Nie udało się utworzyć sesji gry.",
     "sequenceExhausted": "Osiągnięto limit poleceń.",
+    "settingsNotPreserved": "Nowy pokój został utworzony, ale nie udało się przywrócić zapisanych zasad meczu. Sprawdź zasady przed zgłoszeniem gotowości.",
     "incompatibleProtocol": "Serwer nie obsługuje tej wersji gry.",
     "invalidMessage": "Serwer nie zrozumiał polecenia.",
     "authenticationFailed": "Sesja gry straciła ważność.",

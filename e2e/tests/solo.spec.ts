@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import { latestSnapshot, observeGame, visibleActor, type ObservedGame } from './support/duel'
 import { admissionBaseline, disconnectTransport, installTransportProbe } from './support/reconnect'
 import { gameFrames, openGame, sendGame } from './support/game'
-import { openMatchPanel, withMatchPanel } from './support/match-panel'
+import { withMatchPanel } from './support/match-panel'
 import { openSettings } from './support/settings'
 
 const latestRoom = (game: ObservedGame) => game.frames.filter((frame) =>
@@ -105,7 +105,6 @@ test('an Easy solo player completes, rematches, reconnects and leaves a real CPU
     const winnerLabel = winner === 'one' ? 'Player one' : 'CPU opponent'
     await expect(player.getByRole('status')).toHaveText(`${winnerLabel} wins the match with one round win.`)
 
-    await openMatchPanel(player)
     const rematch = player.getByRole('button', { name: 'Play again', exact: true })
     await expect(rematch).toBeEnabled({ timeout: 10_000 })
     await rematch.click()

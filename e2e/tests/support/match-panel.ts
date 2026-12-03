@@ -4,6 +4,8 @@ const panelName = /^(Match and players|Mecz i gracze)$/
 const openName = /^(Open match panel|Otwórz panel meczu)$/
 
 export async function openMatchPanel(page: Page): Promise<boolean> {
+  const standingControls = page.locator('.game-shell[data-play-mode="false"] > .control-column')
+  if (await standingControls.isVisible()) return false
   const panel = page.getByRole('dialog', { name: panelName })
   if (await panel.isVisible()) return false
   const toggle = page.getByRole('button', { name: openName })

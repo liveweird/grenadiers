@@ -15,10 +15,10 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.38 release](releases.md#v1338--2026-12-03).
-The [dated off-center escape record](history/mob-off-center-escape-2026-12-03.md) covers the
-physical regression, archived profile boundary, workspace checks and exact-image local runtime
-acceptance. Unchanged frontend, dependency and archived heavy-case evidence is reused explicitly.
+The canonical release record is [v1.3.39 release](releases.md#v1339--2026-12-04).
+The [dated match-controls record](history/match-controls-2026-12-04.md) covers independent review,
+frontend coverage, responsive EN/PL browser acceptance and the exact local Compose/Kubernetes
+image. Unchanged Rust, dependency and archived heavy-case evidence is reused explicitly.
 
 ## Historical fragment compatibility
 

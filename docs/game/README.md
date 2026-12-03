@@ -50,6 +50,8 @@ for current defaults and behavior, rather than treating design proposals as deli
 
 [Browser hardening](browser-hardening.md) records real visibility recovery and its tested scope.
 
+[Match controls](match-controls.md) covers confirmed exit/restart and visible post-match choices.
+
 [Keyboard controls](controls.md) describes defaults, safe remapping and non-secret preference storage.
 
 [Room settings](settings.md) covers shared starting speed, turn tolerance, match target and fuse.
@@ -59,7 +61,7 @@ for current defaults and behavior, rather than treating design proposals as deli
 [Weather](storm-cloud.md), [headless lairs](lairs.md) and [spike pits](spike-pits.md) describe environment physics and checked
 simulation boundaries.
 
-[Gameplay v20](protocol-v20.md) defines the live two-to-four-seat wire contract. The retained
+[Gameplay v21](protocol-v21.md) defines the live two-to-four-seat wire contract. The retained
 [Gameplay v17 respawn contract](protocol-v17.md) and
 [Gameplay v13 compatibility guide](protocol-v13.md) document their closed historical contracts,
 including the authoritative teleport position epoch. [Gameplay v10](../history/protocols/protocol-v10.md) and

@@ -30,7 +30,9 @@ to traverse a multi-cell danger corridor.
 
 ## Verification
 
-Implementation candidate: `78563e2941d53d3bd3d3e7f345d8ec631703d8af`; subsequent changes are docs.
+Implementation candidate: `78563e2941d53d3bd3d3e7f345d8ec631703d8af`. Candidate
+`b0047825118bf18f950e38e9e2be0875ec8ec56a` additionally corrects measurement identity metadata;
+its new clean-source measurement and container acceptance are recorded below.
 Independent core and runtime reviewers approved the scoped fixes after their findings were resolved.
 
 - Physical RED/GREEN cases cover timed corridors, Remote/Contact/mixed threats, exhausted hazard
@@ -55,3 +57,36 @@ Independent core and runtime reviewers approved the scoped fixes after their fin
 This change does not promise survival against arbitrary remote triggering or guarantee that a
 capped upgrade increases a player's inventory. Rewards are guaranteed to be created, not to remain
 indestructible after exposure. Human playtesting remains authoritative for difficulty and fun.
+
+## Runtime candidate
+
+The clean-source 48-case live reference matrix passes with Replay42/navigation6/rewards1,
+exact shadow and accepted-input replay, no outstanding/failed planner work, and maximum work
+65,536 within the unchanged allowance. The 19,664 planner samples have p50 0.120ms,
+p95 1.209ms and p99 1.814ms on the native macOS host. These scripted reference arenas are
+regression measurements, not a claim about human-level strength; physical mob escape and
+reward cases supply the feature-specific evidence above. An initial run emitted stale identity
+labels; the corrected run completes through the standard resource-measurement wrapper.
+
+Candidate `b0047825118bf18f950e38e9e2be0875ec8ec56a` produces image
+`sha256:0276d761ae0d0e14ac7bcecb73a68eaba87d0e1e85d7d7231bf06e04851f418b`, with
+server binary SHA-256 `23213bb13b6c9fb01347052b8a382a1cd897f1cff004174c36c6239b15102d49`.
+The runtime layer was refreshed; pinned Trivy 0.74.0 reports zero fixable HIGH/CRITICAL findings.
+Cargo deny and both npm audits pass with zero npm vulnerabilities. Repository checks pass.
+
+All nine container web files are byte-identical to accepted v1.3.35. The unchanged 7,448-case
+frontend acceptance and compressed budgets (399,832/400,000 JS; 17,524/20,000 CSS bytes) are
+reused. The new image passes two native multiplayer/room scenarios in 9.813s and both seeded
+lair browser scenarios in 33.369s, without retries/skips. Actual desktop and Polish 320px
+captures were inspected; movement, one mob per lair, reconnect, rematch and disabled arrays pass.
+
+Kubernetes on OrbStack passes probes, exact image/binary identity and both native multiplayer
+scenarios (2/2, 10.3s). An initial isolated-preview attempt used the production origin allowlist
+with port18286 and was correctly denied before session issuance. Setting only that namespace's
+allowlist to its test origin resolves the configuration error; both reports are retained locally.
+
+Compose localhost:8085 now runs the same accepted v1.3.37 image without seed mounts, with CPU
+diagnostics enabled. Health/readiness, binary identity and both served bundles pass. v1.3.35's
+immutable image and Compose override are retained for rollback. Temporary test containers,
+Kubernetes namespace and reward worktree are removed after acceptance. No hosted rollout or
+image registry publication is claimed.

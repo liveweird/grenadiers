@@ -15,10 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.36 release](releases.md#v1336--2026-12-03).
-The [dated dependency record](history/dependency-maintenance-2026-12-03.md) covers fresh tooling,
-security, frontend and artifact-identity checks. This source/tooling-only release retains the
-[v1.3.35 runtime](history/mob-sight-2026-12-02.md) and its Compose/Kubernetes acceptance.
+The canonical release record is [v1.3.37 release](releases.md#v1337--2026-12-03).
+The [dated mob escape/rewards record](history/mob-escape-rewards-2026-12-03.md) covers physical
+regressions, replay/admission compatibility, ordinary debug/release/coverage suites, the live
+reference matrix, audits and exact-image Compose/Kubernetes acceptance. Unchanged frontend and
+archived heavy-case evidence is reused as described there.
 
 ## Historical fragment compatibility
 

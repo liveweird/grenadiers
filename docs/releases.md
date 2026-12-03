@@ -97,6 +97,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.39 — 2026-12-04
+
+Expose Play again/Main menu in the arena outcome row and confirmed Restart/Exit during play.
+Restart preserves custom rules through acknowledged ordinary commands and waits unready in a
+fresh room with zero scores. Polish dictionaries use bounded validated asset loading with
+immediate English fallback. Compact accessible mobile controls preserve usable arena space.
+See the [dated match-controls record](history/match-controls-2026-12-04.md).
+
+- Application candidate: `074b348b854a46ee76c11ef160ad7e5442e75e65`; final edits update tests/evidence.
+- Accepted image: `sha256:b02d2731df66f8d149fe8e5ab119a1049fc6e4ade5feafeb8390abc01fef0aba`.
+  Server SHA-256: `55c7bfefc443c8b352104353c075a927776bb9727f186b098c1f149514b26df9`.
+- Independent review, full frontend coverage and static/contract/bundle gates, complete-match
+  browsers 3/3, viewport browsers 2/2 and both enabled/disabled lair cases pass. Native multiplayer
+  2/2 and exact-image Kubernetes probes/binary/assets pass; fixable image HIGH/CRITICAL is zero.
+- Rust behavior and dependency inputs equal v1.3.38 apart from local product versions. Reuse its
+  workspace/coverage/48-case replay and unique Linux acceptance; the new server is freshly built.
+  Public gameplay21 and private Replay43/nav7/reward1 remain unchanged. No hosted deployment is claimed.
+
 ## v1.3.38 — 2026-12-03
 
 Fix a mob freezing when a newly planted bomb interrupts sight pursuit between tile centers.

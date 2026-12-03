@@ -186,8 +186,8 @@ test('two browsers share configured rules that drive speed, fuse and match targe
       .toHaveText('Player two wins the match with one round win.')))
 
     await Promise.all([one, two].map((page) =>
-      withMatchPanel(page, () => expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeEnabled({ timeout: 10_000 }))))
-    await Promise.all([one, two].map((page) => withMatchPanel(page, () => page.getByRole('button', { name: 'Play again', exact: true }).click())))
+      expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeEnabled({ timeout: 10_000 })))
+    await Promise.all([one, two].map((page) => page.getByRole('button', { name: 'Play again', exact: true }).click()))
     await Promise.all(games.map((game) => expect.poll(() => latestRoom(game)?.phase.type).toBe('waiting')))
     expect(latestRoom(games[0])?.settings).toEqual(restored)
     await openSettings(one)

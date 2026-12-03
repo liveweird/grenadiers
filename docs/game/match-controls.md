@@ -6,7 +6,7 @@
 a fresh room with the same controller roster, board, environment and gameplay settings. Scores
 and round history reset; other human players must join the new invitation code. Both actions
 require confirmation during countdown, play and round-result holds. Cancel or Escape keeps the
-match; opening a confirmation releases held movement and disables courtyard input. Other players
+match; opening a confirmation releases held movement and disables gameplay input. Other players
 continue playing while it is open.
 
 Restart waits for the server's leave acknowledgement before creating the room. Saved rules are
@@ -36,3 +36,5 @@ language choice wins when a request finishes late.
 
 These controls use the existing gameplay21 commands; there is no reset wire command or new key
 binding. See [reconnect](reconnect-browser.md) and [match lifecycle](match-lifecycle.md).
+
+Implementation and browser acceptance: [dated release record](../history/match-controls-2026-12-04.md).

@@ -122,5 +122,5 @@ It replaces the ordinary pillar visual at that cell without changing the indestr
 Run `cargo test -p grenadiers-core --locked lair --lib` and repeat with `--release` for focused
 lifecycle, movement, death, obstruction, allocation and rollback regressions.
 
-See the [dated escape/reward validation](../history/mob-escape-rewards-2026-12-03.md) for compatibility,
-physical movement, projection and runtime acceptance evidence.
+See the [latest release evidence](../releases.md#v1338--2026-12-03) and
+[reward validation](../history/mob-escape-rewards-2026-12-03.md) for dated acceptance records.

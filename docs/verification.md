@@ -15,11 +15,10 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.37 release](releases.md#v1337--2026-12-03).
-The [dated mob escape/rewards record](history/mob-escape-rewards-2026-12-03.md) covers physical
-regressions, replay/admission compatibility, ordinary debug/release/coverage suites, the live
-reference matrix, audits and exact-image Compose/Kubernetes acceptance. Unchanged frontend and
-archived heavy-case evidence is reused as described there.
+The canonical release record is [v1.3.38 release](releases.md#v1338--2026-12-03).
+The [dated off-center escape record](history/mob-off-center-escape-2026-12-03.md) covers the
+physical regression, archived profile boundary, workspace checks and exact-image local runtime
+acceptance. Unchanged frontend, dependency and archived heavy-case evidence is reused explicitly.
 
 ## Historical fragment compatibility
 

@@ -49,16 +49,24 @@
 .lifecycle-dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: rgb(0 0 0 / .55); }
 .lifecycle-dialog h1 { margin: 0 0 .5rem; font-size: 1.25rem; }
 .lifecycle-dialog p { margin-block-end: 1rem; color: var(--color-text-secondary); line-height: 1.5; }
-.lifecycle-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.lifecycle-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 .lifecycle-quick-actions { display: flex; flex-wrap: nowrap; gap: .25rem; padding-inline-end: .25rem; border-inline-end: 1px solid var(--color-border-subtle); }
 .lifecycle-action { min-block-size: 1.875rem; border-color: transparent; background: transparent; padding: .125rem .5rem; color: var(--color-text-muted); font-size: .75rem; }
 .lifecycle-restart { color: var(--color-attention-text); }
+.compact-action-icon { display: none; }
 @media (max-width: 760px) {
-  .game-shell[data-play-mode='true'] .local-controls { flex-wrap: wrap; justify-content: center; }
   .game-shell[data-play-mode='true'] .lifecycle-quick-actions {
-    max-inline-size: 100%; flex: 1 1 auto; flex-wrap: wrap; justify-content: center;
+    max-inline-size: 100%; flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-start;
   }
-  .game-shell[data-play-mode='true'] .lifecycle-action { min-inline-size: 0; flex: 1 1 7rem; }
+  .game-shell[data-play-mode='true'] .compact-toolbar-action {
+    inline-size: 1.75rem; min-inline-size: 1.75rem; padding-inline: .125rem;
+  }
+  .game-shell[data-play-mode='true'] .compact-action-icon {
+    display: inline; font-size: .75rem; line-height: 1;
+  }
+  .game-shell[data-play-mode='true'] .compact-action-label {
+    position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden;
+  }
 }
 .game-settings { display: grid; gap: 1rem; border-block: 1px solid var(--color-border-subtle); padding-block: 1rem; }
 .settings-heading { display: grid; gap: .25rem; }
@@ -117,6 +125,18 @@
   .join-room { align-items: stretch; }
   .join-room > button { inline-size: 100%; }
 }
+@container lobby (inline-size < 22rem) {
+  .match-panel-column .seat-list { grid-template-columns: minmax(0, 1fr); }
+}
+.actor-stats-scroll { min-inline-size: 0; max-inline-size: 100%; }
+@container lobby (inline-size < 14rem) {
+  .match-panel-column .actor-stats-scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
+  .match-panel-column .actor-stats {
+    inline-size: max-content; grid-template-columns: repeat(8, minmax(7ch, 1fr));
+  }
+}
 @media (pointer: coarse) {
-  .mantine-Button-root, .mantine-Input-input, .language-control .mantine-SegmentedControl-label { min-block-size: 2.75rem; }
+  .mantine-Button-root, .mantine-Input-input, .language-control .mantine-SegmentedControl-label,
+  .lifecycle-action, .lifecycle-dialog-actions button { min-block-size: 2.75rem; }
+  .compact-toolbar-action, .lifecycle-dialog-actions button { min-inline-size: 2.75rem; }
 }

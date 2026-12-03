@@ -31,12 +31,16 @@ export function MatchLifecycleControls({ state, actions, copy, onConfirmingChang
     title: copy.lifecycle[confirmation], description: copy.lifecycle[`${confirmation}Effect`],
   }
   return <div className="lifecycle-quick-actions">
-    <button type="button" className="lifecycle-action lifecycle-restart"
+    <button type="button" className="lifecycle-action lifecycle-restart compact-toolbar-action"
+      aria-label={copy.lifecycle.restart}
       disabled={busy}
-      onClick={() => open('restart')}>{copy.lifecycle.restart}</button>
-    <button type="button" className="lifecycle-action lifecycle-leave"
+      onClick={() => open('restart')}><span className="compact-action-icon" aria-hidden="true">↻</span>
+      <span className="compact-action-label">{copy.lifecycle.restart}</span></button>
+    <button type="button" className="lifecycle-action lifecycle-leave compact-toolbar-action"
+      aria-label={copy.lifecycle.leave}
       disabled={busy}
-      onClick={() => open('leave')}>{copy.lifecycle.leave}</button>
+      onClick={() => open('leave')}><span className="compact-action-icon" aria-hidden="true">×</span>
+      <span className="compact-action-label">{copy.lifecycle.leave}</span></button>
     <dialog ref={dialog} className="lifecycle-dialog"
       aria-labelledby={confirmation ? `${confirmation}-match-title` : undefined}
       onClose={() => { setConfirmation(null); onConfirmingChange?.(false) }}>

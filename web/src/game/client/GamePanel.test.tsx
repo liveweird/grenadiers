@@ -88,7 +88,11 @@ describe('v12 private-state presentation', () => {
       <GamePanelView state={current} actions={actions()} />
     </MantineProvider>)
     openMatchPanel()
-    expect(screen.getByLabelText('Player two upgrades')).toBeVisible()
+    const rivalStats = screen.getByRole('region', { name: 'Player two upgrades' })
+    expect(rivalStats).toBeVisible()
+    expect(rivalStats).toHaveAttribute('tabindex', '0')
+    expect(screen.getAllByLabelText('Player two upgrades')).toHaveLength(1)
+    expect(rivalStats.querySelector('dl.actor-stats')).not.toHaveAttribute('aria-label')
 
     current.snapshot!.state.actors[1] = { type: 'hidden', id: 2, seat: 'two', alive: true }
     view.rerender(<MantineProvider env="test">

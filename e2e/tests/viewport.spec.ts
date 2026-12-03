@@ -9,6 +9,7 @@ const SIZES = [
 ] as const
 
 async function expectReachable(locator: Locator, page: Page): Promise<void> {
+  await expect(locator).toBeVisible()
   await locator.scrollIntoViewIfNeeded()
   await expect(locator).toBeVisible()
   const box = await locator.boundingBox()
@@ -137,12 +138,27 @@ test('a running four-player HUD remains contained at every supported viewport', 
     await pages[0].keyboard.press('Escape')
     await expect(matchToggle).toBeFocused()
     const narrow = pages.at(-1)!
+    const narrowMatchToggle = narrow.getByRole('button', { name: 'Open match panel', exact: true })
+    await narrowMatchToggle.click()
+    await expect(narrow.getByRole('dialog', { name: 'Match and players', exact: true })).toBeVisible()
+    const normalStats = await narrow.locator('.actor-stats').evaluateAll((grids) => grids.map((grid) => {
+      const cells = [...grid.children].map((cell) => cell.getBoundingClientRect())
+      return {
+        columns: new Set(cells.map(({ left }) => Math.round(left * 2) / 2)).size,
+        outside: cells.some(({ left, right }) => left < 0 || right > innerWidth),
+      }
+    }))
+    expect(normalStats).toHaveLength(3)
+    expect(normalStats.every(({ columns, outside }) => columns === 2 && !outside)).toBe(true)
+    await narrow.keyboard.press('Escape')
+    await expect(narrowMatchToggle).toBeFocused()
     await narrow.locator('html').evaluate((root) => { root.style.fontSize = '200%' })
     await expect.poll(() => narrow.locator('html').evaluate((root) => getComputedStyle(root).fontSize))
       .toBe('32px')
     for (const selector of ['.game-arena', '.own-status-bar', '.match-panel-toggle']) {
       await expectInitiallyVisible(narrow.locator(selector), narrow)
     }
+    expect((await narrow.locator('.arena-stage').boundingBox())!.height).toBeGreaterThanOrEqual(100)
     expect((await narrow.locator('.game-arena canvas').boundingBox())!.height).toBeGreaterThanOrEqual(100)
     expect((await narrow.locator('.own-status-bar').boundingBox())!.height).toBeGreaterThanOrEqual(40)
     const zoomArena = (await narrow.locator('.game-arena').boundingBox())!
@@ -164,8 +180,10 @@ test('a running four-player HUD remains contained at every supported viewport', 
       rootY: document.documentElement.scrollHeight - document.documentElement.clientHeight,
       scrollX: window.scrollX, scrollY: window.scrollY,
     }))).toEqual({ rootX: 0, rootY: 0, scrollX: 0, scrollY: 0 })
-    const narrowMatchToggle = narrow.getByRole('button', { name: 'Open match panel', exact: true })
     await narrow.locator('.arena-toolbar').evaluate((toolbar) => { toolbar.scrollLeft = 0 })
+    for (const name of ['Restart match', 'Exit match']) {
+      await expectInitiallyVisible(narrow.getByRole('button', { name, exact: true }), narrow)
+    }
     await expect(narrowMatchToggle).toBeVisible()
     await narrowMatchToggle.focus()
     await narrow.keyboard.press('Tab')
@@ -182,9 +200,14 @@ test('a running four-player HUD remains contained at every supported viewport', 
     await narrowMatchToggle.click()
     const narrowMatchPanel = narrow.getByRole('dialog', { name: 'Match and players', exact: true })
     await expect(narrowMatchPanel).toBeVisible()
+    const rivalStatsRegions = narrow.locator('.actor-stats-scroll')
+    await expect(rivalStatsRegions).toHaveCount(3)
+    expect(await rivalStatsRegions.evaluateAll((regions) => regions.every((region) =>
+      region.getAttribute('role') === 'region' && region.getAttribute('tabindex') === '0'
+      && region.scrollWidth > region.clientWidth))).toBe(true)
     // At 200% root text, the .5rem modal shell consumes 32 CSS pixels of the 568px viewport.
     expect((await narrowMatchPanel.boundingBox())!.height).toBeGreaterThanOrEqual(530)
-    await expectReachable(narrow.getByRole('button', { name: 'Leave room', exact: true }), narrow)
+    await expectReachable(narrow.getByRole('list', { name: 'Players', exact: true }).locator('li').last(), narrow)
     await narrow.keyboard.press('Escape')
     await expect(narrowMatchToggle).toBeFocused()
     const statusList = narrow.locator('.own-status-list')

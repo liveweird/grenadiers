@@ -101,8 +101,10 @@ export function SoundControl({ state, copy, presentationDeaths }: {
   const label = playing ? copy.audio.mute : preference.enabled ? copy.audio.resume : copy.audio.enable
   return (
     <div className="sound-control">
-      <Button variant="subtle" color="dark" size="compact-sm" aria-label={label}
-        onClick={() => { void toggle() }}>{label}</Button>
+      <Button className="compact-toolbar-action" variant="subtle" color="dark" size="compact-sm"
+        aria-label={label} onClick={() => { void toggle() }}>
+        <span className="compact-action-icon" aria-hidden="true">♪</span>
+        <span className="compact-action-label">{label}</span></Button>
       <Text component="span" size="xs" aria-live="polite">{status}</Text>
       <label htmlFor={volumeId}>{copy.audio.volume}</label>
       <input id={volumeId} type="range" min="0" max="100" step="5" value={preference.volume}

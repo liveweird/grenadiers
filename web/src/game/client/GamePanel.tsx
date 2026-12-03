@@ -146,9 +146,10 @@ function SeatLine({ state, seat, copy }: { state: GameClientState; seat: Seat; c
           {grace && <small role="timer">{format(copy.reconnect.grace, { time: grace })}</small>}
         </span>
         {actor && status?.occupied && state.youSeat !== seat && (
-          <dl className="actor-stats" aria-label={format(copy.stats.label, { player: copy.player[seat] })}>
-            <ActorDetails actor={actor} copy={copy} />
-          </dl>
+          <div className="actor-stats-scroll" role="region" tabIndex={0}
+            aria-label={format(copy.stats.label, { player: copy.player[seat] })}>
+            <dl className="actor-stats"><ActorDetails actor={actor} copy={copy} /></dl>
+          </div>
         )}
       </div>
     </li>
@@ -353,8 +354,10 @@ function GamePanelContent({ state, actions, developerPanel, presentationDeaths, 
               onConfirmingChange={setLifecycleConfirming} />
             <MatchPanelToggle active={playMode} opened={matchPanelOpen} panelId={matchPanelId} copy={copy}
               onToggle={() => setMatchPanelOpen((opened) => !opened)} />
-            <Button className="controls-button" variant="subtle" color="dark" size="compact-sm"
-              onClick={() => setControlsOpen(true)}>{copy.controls.open}</Button>
+            <Button className="controls-button compact-toolbar-action" variant="subtle" color="dark"
+              size="compact-sm" aria-label={copy.controls.open} onClick={() => setControlsOpen(true)}>
+              <span className="compact-action-icon" aria-hidden="true">⌨</span>
+              <span className="compact-action-label">{copy.controls.open}</span></Button>
             <SoundControl state={state} copy={copy}
               {...(presentationDeaths ? { presentationDeaths } : {})} />
           </div>

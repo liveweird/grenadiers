@@ -35,7 +35,7 @@ Released credentials remain retired and cannot resume or be minted for replaceme
 rooms accept at most 256 lifetime human admissions, bounding the retired-credential set. A
 replacement cannot inherit the departed creator's settings authority.
 
-Round construction uses rules10, navigation5, ContactV2 Punch activation and the actual
+Round construction uses rules10, `SightEscapeV6` (navigation6), `BasicUpgradeV1` (rewards1), ContactV2 Punch activation and the actual
 physical-round assignment. A typed construction profile pairs weighted generator7 with pit-layout2
 on all supported boards and persists through settings changes, rounds and rematches.
 The configured roster remains intact, with departed participants initially inactive. Live rooms

@@ -257,7 +257,7 @@ capability, never to invitation code. See [bounded owner](match-owner.md).
 
 An immutable server room profile owns state construction and its rules/map labels. Publication
 rejects state whose checked rules version disagrees with that profile. Every live two-to-four-seat
-room uses rules10 and navigation5 with the [selected CPU profiles](multiplayer-cpu.md#policies-and-controller-ownership),
+room uses rules10, `SightEscapeV6` (navigation6) and `BasicUpgradeV1` (rewards1) with the [selected CPU profiles](multiplayer-cpu.md#policies-and-controller-ownership),
 weighted generator7 and pit-layout2 on every board; see
 [board geometry](board-sizes.md). Snapshot pickup arrays begin empty because contents remain
 concealed until exposed. Fixed-classic and earlier expanded profiles remain retained fixtures.

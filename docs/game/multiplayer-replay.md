@@ -169,3 +169,8 @@ Private format41 retains gameplay21, generator7, pit-layout2, ContactV2 and CPU6
 sight-limited pursuit and deterministic patrol through mob navigation5. It rejects navigation4
 and format40 envelopes; Replay40 remains an immutable navigation4 reader. Settings updates,
 automatic rounds and rematches retain the selected navigation identity. No wire fields change.
+
+Private format42 retains gameplay21, generator7, pit-layout2, ContactV2 and CPU68/62/70, selecting
+`SightEscapeV6` (navigation6) and `BasicUpgradeV1` (rewards1). It rejects format41 envelopes; Replay41
+remains the immutable navigation5/no-rewards archive. Settings updates, automatic rounds and
+rematches retain both private identities. No wire fields change.

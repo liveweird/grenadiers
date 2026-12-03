@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 1.3.37 — 2026-12-03
+
+- Fix mobs reversing or stalling while escaping bomb corridors, including uncertain remote/mine hazards and newly changed blast deadlines.
+- Guarantee a basic upgrade drop for every mob death, respecting the extra-bomb drop multiplier and protecting loot until the killing flames clear.
+
 ## 1.3.36 — 2026-12-03
 
 - Update the ESLint, TypeScript ESLint and SonarJS tooling chain to remove all reported npm advisories in the web and browser-test projects.

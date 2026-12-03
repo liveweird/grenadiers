@@ -234,19 +234,31 @@ fn same_cell_target_stays_still() {
 }
 
 #[test]
-fn navigation_v5_keeps_both_escape_capabilities() {
+fn sight_navigation_policies_keep_their_escape_capabilities() {
     let policy = crate::game::MobNavigationPolicy::SightPatrolV5;
     assert_eq!(policy.version(), 5);
     assert!(policy.has_escape_navigation());
     assert!(policy.has_timed_escape_navigation());
+
+    let policy = crate::game::MobNavigationPolicy::SightEscapeV6;
+    assert_eq!(policy.version(), 6);
+    assert!(policy.has_escape_navigation());
+    assert!(policy.has_timed_escape_navigation());
+    assert!(policy.has_sight_navigation());
 }
 
-fn sight_game(one: CellId, two: CellId, mob: CellId, heading: Direction) -> State {
+fn sight_game(
+    policy: crate::game::MobNavigationPolicy,
+    one: CellId,
+    two: CellId,
+    mob: CellId,
+    heading: Direction,
+) -> State {
     let rules = RulesConfig::environment_v9_with_mob_navigation(
         RoomSettings::DEFAULT,
         StormCloudConfig::Disabled,
         RespawnLairConfig::Enabled(RespawnLairSettings::new(60).unwrap()),
-        crate::game::MobNavigationPolicy::SightPatrolV5,
+        policy,
     );
     let actors = [(SeatId::One, one), (SeatId::Two, two)].map(|(seat, cell)| ActorInit {
         id: EntityId(10 + seat.index() as u32),
@@ -264,6 +276,7 @@ fn sight_game(one: CellId, two: CellId, mob: CellId, heading: Direction) -> Stat
 fn live_v5_chases_visible_targets_but_cloaked_relocation_cannot_change_patrol() {
     let origin = CellId::new(5, 5);
     let mut visible = sight_game(
+        crate::game::MobNavigationPolicy::SightPatrolV5,
         CellId::new(8, 5),
         CellId::new(11, 9),
         origin,
@@ -273,6 +286,7 @@ fn live_v5_chases_visible_targets_but_cloaked_relocation_cannot_change_patrol() 
     assert_eq!(visible.mobs()[0].heading, Direction::East);
 
     let mut hidden = sight_game(
+        crate::game::MobNavigationPolicy::SightPatrolV5,
         CellId::new(8, 5),
         CellId::new(11, 9),
         origin,
@@ -293,9 +307,40 @@ fn live_v5_chases_visible_targets_but_cloaked_relocation_cannot_change_patrol() 
 }
 
 #[test]
+fn live_v6_retains_v5_sight_and_patrol_outside_hazards() {
+    let origin = CellId::new(5, 5);
+    let mut v5 = sight_game(
+        crate::game::MobNavigationPolicy::SightPatrolV5,
+        CellId::new(8, 5),
+        CellId::new(11, 9),
+        origin,
+        Direction::South,
+    );
+    let mut v6 = sight_game(
+        crate::game::MobNavigationPolicy::SightEscapeV6,
+        CellId::new(8, 5),
+        CellId::new(11, 9),
+        origin,
+        Direction::South,
+    );
+
+    for _ in 0..80 {
+        v5.step(&[]).unwrap();
+        v6.step(&[]).unwrap();
+        assert_eq!(v6.mobs(), v5.mobs());
+    }
+}
+
+#[test]
 fn live_v5_same_cell_contact_stays_centered_and_remains_damaging() {
     let origin = CellId::new(5, 5);
-    let mut game = sight_game(origin, CellId::new(11, 9), origin, Direction::North);
+    let mut game = sight_game(
+        crate::game::MobNavigationPolicy::SightPatrolV5,
+        origin,
+        CellId::new(11, 9),
+        origin,
+        Direction::North,
+    );
     game.replace_test_actor_equipment(SeatId::One, Equipment::Heart);
 
     game.step(&[]).unwrap();

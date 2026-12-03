@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::mob_escape::{EscapeEnvironment, escape_direction};
 use super::mob_hazards::{TimedMobHazards, WorkBudget};
 use super::{
-    ActorInit, Arena, BlastKind, Bomb, BombTrigger, CellId, Direction, EffectKind, EntityId,
-    MobNavigationPolicy, OilState, Position, RulesConfig, SeatId, SpeedLevel, State,
-    StormCloudConfig, Tick, World,
+    ActorInit, Arena, BlastKind, Bomb, BombTrigger, CellId, Direction, EffectKind, EnabledItems,
+    EntityId, MobNavigationPolicy, OilState, Position, RoundAssignment, RulesConfig, SeatId,
+    SimulationSeed, SpeedLevel, State, StormCloudConfig, Tick, World,
 };
-use crate::room::{RespawnLairConfig, RespawnLairSettings, RoomSettings};
+use crate::room::{RespawnLairConfig, RespawnLairSettings, RoomSettings, SpikePitConfig};
 
 const MOB_ID: EntityId = EntityId(90);
 const BOMB_ID: EntityId = EntityId(91);
@@ -85,13 +85,18 @@ fn nav2_waits_in_a_multi_cell_blast_corridor_while_nav3_reaches_refuge() {
 
 #[test]
 fn insufficient_fuse_does_not_authorize_the_threatened_transit_cell() {
-    let mut game = state(MobNavigationPolicy::TimedEscapeV3, 50);
+    for policy in [
+        MobNavigationPolicy::TimedEscapeV3,
+        MobNavigationPolicy::SightEscapeV6,
+    ] {
+        let mut game = state(policy, 50);
 
-    for _ in 0..20 {
-        game.step(&[]).unwrap();
+        for _ in 0..20 {
+            game.step(&[]).unwrap();
+        }
+
+        assert_eq!(game.mobs()[0].position, Position::center(START));
     }
-
-    assert_eq!(game.mobs()[0].position, Position::center(START));
 }
 
 #[test]
@@ -104,6 +109,106 @@ fn whole_footprint_clearance_on_the_explosion_tick_is_accepted() {
 
     assert_eq!(game.mobs().len(), 1);
     assert_eq!(game.mobs()[0].position.cell(), Some(CellId::new(3, 1)));
+}
+
+#[test]
+fn sight_escape_v6_keeps_its_timed_commitment_across_hazardous_transit_cells() {
+    let mut game = state(MobNavigationPolicy::SightEscapeV6, 73);
+
+    for _ in 0..73 {
+        game.step(&[]).unwrap();
+    }
+
+    assert_eq!(game.mobs().len(), 1);
+    assert_eq!(game.mobs()[0].position.cell(), Some(CellId::new(3, 1)));
+}
+
+fn uncertain_state(trigger: BombTrigger) -> State {
+    let arena = corridor_arena(BTreeSet::from([CellId::new(2, 3), CellId::new(4, 3)]));
+    let actors = SeatId::DUEL.map(|seat| ActorInit {
+        id: EntityId(10 + seat.index() as u32),
+        seat,
+        position: Position::center(arena.spawns()[seat.index()]),
+        heading: Direction::East,
+        speed: SpeedLevel::Base,
+    });
+    let settings = RoomSettings::DEFAULT.with_enabled_items(EnabledItems::ALL);
+    let rules = RulesConfig::environment_v10_with_mob_navigation(
+        settings,
+        StormCloudConfig::Disabled,
+        RespawnLairConfig::Enabled(RespawnLairSettings::new(60).unwrap()),
+        SpikePitConfig::Disabled,
+        MobNavigationPolicy::SightEscapeV6,
+    );
+    let mut state = State::new_at_tick_with_assignment_and_seed(
+        rules,
+        World::new(arena),
+        actors,
+        Tick(0),
+        RoundAssignment::first(),
+        SimulationSeed::new([6; 32]),
+    )
+    .unwrap();
+    state.insert_test_mob(MOB_ID, Position::center(START), Direction::South);
+    state
+        .insert_test_bomb(
+            BOMB_ID,
+            CellId::new(3, 5),
+            EntityId(10),
+            3,
+            Tick(0),
+            trigger,
+        )
+        .unwrap();
+    state
+}
+
+#[test]
+fn sight_escape_v6_moves_toward_refuge_when_a_remote_bomb_prevents_timing() {
+    let mut game = uncertain_state(BombTrigger::Remote);
+    let origin = Position::center(START);
+
+    game.step(&[]).unwrap();
+    let first = game.mobs()[0].position;
+    game.step(&[]).unwrap();
+
+    assert!(first.y < origin.y);
+    assert!(game.mobs()[0].position.y < first.y);
+}
+
+#[test]
+fn sight_escape_v6_moves_toward_refuge_when_a_contact_bomb_prevents_timing() {
+    let mut game = uncertain_state(BombTrigger::Contact);
+    let origin = Position::center(START);
+
+    game.step(&[]).unwrap();
+    let first = game.mobs()[0].position;
+    game.step(&[]).unwrap();
+
+    assert!(first.y < origin.y);
+    assert!(game.mobs()[0].position.y < first.y);
+}
+
+#[test]
+fn sight_escape_v6_uses_best_effort_when_an_unrelated_remote_hides_a_timed_fuse() {
+    let mut game = uncertain_state(BombTrigger::Timed {
+        detonates_at: Tick(100),
+    });
+    game.insert_test_bomb(
+        EntityId(92),
+        CellId::new(7, 5),
+        EntityId(11),
+        0,
+        Tick(0),
+        BombTrigger::Remote,
+    )
+    .unwrap();
+
+    for _ in 0..100 {
+        game.step(&[]).unwrap();
+    }
+
+    assert_eq!(game.mobs().len(), 1);
 }
 
 fn world_with_bombs(bombs: impl IntoIterator<Item = Bomb>) -> World {

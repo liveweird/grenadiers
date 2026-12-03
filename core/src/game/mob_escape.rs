@@ -21,16 +21,75 @@ pub(crate) struct EscapeEnvironment<'a> {
     pub(crate) tick: Tick,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PotentialEscapeEnvironment<'a> {
+    pub(crate) world: &'a World,
+    pub(crate) spike_pits: Option<&'a BTreeSet<CellId>>,
+    pub(crate) danger: &'a BTreeSet<CellId>,
+    pub(crate) tick: Tick,
+}
+
+#[derive(Clone, Copy)]
+struct SearchEnvironment<'a> {
+    world: &'a World,
+    spike_pits: Option<&'a BTreeSet<CellId>>,
+    tick: Tick,
+}
+
+#[derive(Clone, Copy)]
+enum EscapeForecast<'a> {
+    Timed(&'a TimedMobHazards),
+    Potential(&'a BTreeSet<CellId>),
+}
+
 pub(crate) fn escape_direction(
     environment: EscapeEnvironment<'_>,
     budget: &mut WorkBudget,
     position: Position,
     residual: u16,
 ) -> Option<u8> {
+    search_direction(
+        SearchEnvironment {
+            world: environment.world,
+            spike_pits: environment.spike_pits,
+            tick: environment.tick,
+        },
+        EscapeForecast::Timed(environment.hazards),
+        budget,
+        position,
+        residual,
+    )
+}
+
+pub(crate) fn potential_escape_direction(
+    environment: PotentialEscapeEnvironment<'_>,
+    budget: &mut WorkBudget,
+    position: Position,
+) -> Option<u8> {
+    search_direction(
+        SearchEnvironment {
+            world: environment.world,
+            spike_pits: environment.spike_pits,
+            tick: environment.tick,
+        },
+        EscapeForecast::Potential(environment.danger),
+        budget,
+        position,
+        0,
+    )
+}
+
+fn search_direction(
+    environment: SearchEnvironment<'_>,
+    forecast: EscapeForecast<'_>,
+    budget: &mut WorkBudget,
+    position: Position,
+    residual: u16,
+) -> Option<u8> {
     let start = position.cell()?;
     if position != Position::center(start)
-        || environment.hazards.deadline(start).is_none()
-        || !clears_before_deadline(environment.hazards, start, 0, residual, environment.tick)?
+        || !forecast.contains(start)
+        || !forecast.permits(start, 0, residual, environment.tick)?
     {
         return None;
     }
@@ -41,6 +100,7 @@ pub(crate) fn escape_direction(
     for direction in 0..4 {
         enqueue(
             environment,
+            forecast,
             budget,
             residual,
             SearchNode {
@@ -55,12 +115,13 @@ pub(crate) fn escape_direction(
 
     while let Some(node) = pending.pop_front() {
         budget.charge()?;
-        if !environment.hazards.contains(node.cell) {
+        if !forecast.contains(node.cell) {
             return Some(node.first_direction);
         }
         for direction in 0..4 {
             enqueue(
                 environment,
+                forecast,
                 budget,
                 residual,
                 SearchNode {
@@ -77,7 +138,8 @@ pub(crate) fn escape_direction(
 }
 
 fn enqueue(
-    environment: EscapeEnvironment<'_>,
+    environment: SearchEnvironment<'_>,
+    forecast: EscapeForecast<'_>,
     budget: &mut WorkBudget,
     residual: u16,
     node: SearchNode,
@@ -97,20 +159,30 @@ fn enqueue(
     if visited[cell_index] {
         return Some(());
     }
-    if environment.hazards.deadline(node.cell).is_some()
-        && !clears_before_deadline(
-            environment.hazards,
-            node.cell,
-            node.steps,
-            residual,
-            environment.tick,
-        )?
-    {
+    if !forecast.permits(node.cell, node.steps, residual, environment.tick)? {
         return Some(());
     }
     visited[cell_index] = true;
     pending.push_back(node);
     Some(())
+}
+
+impl EscapeForecast<'_> {
+    fn contains(self, cell: CellId) -> bool {
+        match self {
+            Self::Timed(hazards) => hazards.contains(cell),
+            Self::Potential(danger) => danger.contains(&cell),
+        }
+    }
+
+    fn permits(self, cell: CellId, steps: u16, residual: u16, tick: Tick) -> Option<bool> {
+        match self {
+            Self::Timed(hazards) => hazards.deadline(cell).map_or(Some(true), |_| {
+                clears_before_deadline(hazards, cell, steps, residual, tick)
+            }),
+            Self::Potential(_) => Some(true),
+        }
+    }
 }
 
 fn clears_before_deadline(
@@ -135,7 +207,7 @@ fn clears_before_deadline(
     Some(arrival <= deadline.0)
 }
 
-fn traversable(
+pub(crate) fn traversable(
     cell: CellId,
     world: &World,
     spike_pits: Option<&BTreeSet<CellId>>,

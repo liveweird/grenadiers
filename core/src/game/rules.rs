@@ -17,6 +17,7 @@ pub enum MobNavigationPolicy {
     TimedEscapeV3,
     ReachedTargetV4,
     SightPatrolV5,
+    SightEscapeV6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,18 +35,23 @@ impl MobNavigationPolicy {
             Self::TimedEscapeV3 => 3,
             Self::ReachedTargetV4 => 4,
             Self::SightPatrolV5 => 5,
+            Self::SightEscapeV6 => 6,
         }
     }
 
     pub(crate) const fn has_timed_escape_navigation(self) -> bool {
         matches!(
             self,
-            Self::TimedEscapeV3 | Self::ReachedTargetV4 | Self::SightPatrolV5
+            Self::TimedEscapeV3 | Self::ReachedTargetV4 | Self::SightPatrolV5 | Self::SightEscapeV6
         )
     }
 
     pub(crate) const fn has_escape_navigation(self) -> bool {
         !matches!(self, Self::LegacyV1)
+    }
+
+    pub(crate) const fn has_sight_navigation(self) -> bool {
+        matches!(self, Self::SightPatrolV5 | Self::SightEscapeV6)
     }
 }
 

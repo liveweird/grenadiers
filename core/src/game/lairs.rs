@@ -62,6 +62,7 @@ pub(crate) struct Mob {
     pub(super) residual: u16,
     pub(super) leg_origin: Position,
     pub(super) retreat_anchor: Option<Position>,
+    pub(super) hazard_escape_leg: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,12 +192,12 @@ impl LairState {
                 .collect::<BTreeSet<_>>()
         });
         let navigation_danger = timed_danger.as_ref().unwrap_or(&danger);
-        let sight_targets = if self.navigation_policy == MobNavigationPolicy::SightPatrolV5 {
+        let sight_targets = if self.navigation_policy.has_sight_navigation() {
             sight_navigation::targets(actors, target_order, tick)
         } else {
             Vec::new()
         };
-        let searches = if self.navigation_policy == MobNavigationPolicy::SightPatrolV5 {
+        let searches = if self.navigation_policy.has_sight_navigation() {
             Vec::new()
         } else {
             navigation::target_searches(
@@ -291,6 +292,7 @@ impl LairState {
                 residual: 0,
                 leg_origin: Position::center(cell),
                 retreat_anchor: None,
+                hazard_escape_leg: false,
             });
             if self.lifecycle == LairLifecycle::ReplaceOnDeath {
                 self.lairs[index].next_spawn_at = None;
@@ -334,6 +336,7 @@ impl LairState {
             residual: 0,
             leg_origin: Position::center(position.cell().expect("test mob is on the board")),
             retreat_anchor: None,
+            hazard_escape_leg: false,
         });
     }
 }

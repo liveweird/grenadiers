@@ -119,8 +119,10 @@ pub(super) fn advance_mob(
     if mob.retreat_anchor == Some(mob.position) {
         mob.retreat_anchor = None;
         mob.leg_origin = mob.position;
+        mob.hazard_escape_leg = false;
     } else if mob.retreat_anchor.is_none() && mob.position == center {
         mob.leg_origin = center;
+        mob.hazard_escape_leg = false;
     }
     let direction = choose_direction(mob, world, hazards, searches, cell, parameters, budget);
     let Some(direction) = direction else {
@@ -201,6 +203,25 @@ fn choose_direction(
             mob.residual,
         )
     {
+        if policy == MobNavigationPolicy::SightEscapeV6 {
+            mob.hazard_escape_leg = true;
+        }
+        return Some(direction);
+    }
+    if policy == MobNavigationPolicy::SightEscapeV6
+        && hazards.timed.is_none()
+        && let Some(direction) = crate::game::mob_escape::potential_escape_direction(
+            crate::game::mob_escape::PotentialEscapeEnvironment {
+                world,
+                spike_pits: hazards.spike_pits,
+                danger: hazards.danger,
+                tick,
+            },
+            budget,
+            mob.position,
+        )
+    {
+        mob.hazard_escape_leg = true;
         return Some(direction);
     }
     if let Some(anchor) = mob.retreat_anchor {
@@ -241,6 +262,7 @@ fn choose_direction(
         };
         mob.heading = heading;
         mob.retreat_anchor = Some(anchor);
+        mob.hazard_escape_leg = false;
         return Some(direction_index(heading));
     }
     if mob.position != mob.leg_origin
@@ -252,6 +274,7 @@ fn choose_direction(
                 .is_some_and(|origin| !hazards.danger.contains(&origin)))
     {
         mob.retreat_anchor = Some(mob.leg_origin);
+        mob.hazard_escape_leg = false;
         return Some(direction_index(opposite(mob.heading)));
     }
     if policy == MobNavigationPolicy::SightPatrolV5
@@ -271,6 +294,29 @@ fn choose_direction(
             return Some(direction_index(mob.heading));
         }
     }
+    if policy == MobNavigationPolicy::SightEscapeV6
+        && mob.position != Position::center(cell)
+        && let Some(origin) = mob.leg_origin.cell()
+    {
+        let destination = super::adjacent(origin, direction_index(mob.heading));
+        let blocked = if mob.hazard_escape_leg {
+            !crate::game::mob_escape::traversable(destination, world, hazards.spike_pits, tick)
+        } else {
+            !super::spike_navigation::traversable(
+                destination,
+                world,
+                hazards.danger,
+                hazards.spike_pits,
+                tick,
+            )
+        };
+        if blocked {
+            mob.heading = opposite(mob.heading);
+            mob.retreat_anchor = Some(mob.leg_origin);
+            mob.hazard_escape_leg = false;
+            return Some(direction_index(mob.heading));
+        }
+    }
     if mob.position != Position::center(cell) {
         return Some(direction_index(mob.heading));
     }
@@ -285,7 +331,7 @@ fn choose_direction(
             )
         });
     }
-    if policy == MobNavigationPolicy::SightPatrolV5 {
+    if policy.has_sight_navigation() {
         return super::sight_navigation::choose_direction(
             cell,
             mob.heading,

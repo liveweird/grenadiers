@@ -125,8 +125,10 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
       expect(page.getByRole('status')).toHaveText('Player two wins the match with 3 round wins.'),
     ))
     await Promise.all(pages.map(async (page) => {
-      await expect(page.getByRole('button', { name: 'Play again', exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Return to main menu', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Play again', exact: true }))
+        .toBeInViewport({ ratio: 1 })
+      await expect(page.getByRole('button', { name: 'Return to main menu', exact: true }))
+        .toBeInViewport({ ratio: 1 })
     }))
     await Promise.all(pages.map(async (page, index) => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
@@ -139,6 +141,10 @@ test('two browsers finish a drawn round, first-to-three match, and consensual re
     await two.getByText('Polski', { exact: true }).click()
     await expect(two.getByRole('status')).toHaveText('Gracz drugi wygrywa mecz (wygrane rundy: 3).')
     await expect(two.getByLabel('Wygrane rundy: Gracz drugi')).toContainText('3')
+    await expect(two.getByRole('button', { name: 'Zagraj ponownie', exact: true }))
+      .toBeInViewport({ ratio: 1 })
+    await expect(two.getByRole('button', { name: 'Wróć do menu głównego', exact: true }))
+      .toBeInViewport({ ratio: 1 })
     await expectActorStatGeometry(two, 2)
     expect(await two.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
     expect((await new AxeBuilder({ page: two }).analyze()).violations).toEqual([])
@@ -234,7 +240,28 @@ test('active lifecycle confirmations restart into zero scores with preserved cus
     expect(restarted.scores.every(({ wins }) => wins === 0)).toBe(true)
     expect(restarted.lastRound).toBeNull()
     await expect(one.getByRole('button', { name: 'Ready', exact: true })).toBeEnabled()
-    await expect(one.getByLabel('Room invitation code', { exact: true })).not.toHaveText(code)
+    const restartedCode = one.getByLabel('Room invitation code', { exact: true })
+    await expect(restartedCode).not.toHaveText(code)
+
+    await expect.poll(() => latestRoom(games[1])?.phase.type).toBe('matchResult')
+    expect(latestRoom(games[1])?.phase).toMatchObject({
+      type: 'matchResult', result: { type: 'winner', seat: 'two', reason: 'forfeit' },
+    })
+    await two.getByRole('button', { name: 'Return to main menu', exact: true }).click()
+    await expect(two.getByRole('button', { name: 'Create room', exact: true })).toBeVisible()
+
+    await two.getByRole('textbox', { name: 'Room code', exact: true }).fill(await restartedCode.innerText())
+    await two.getByRole('button', { name: 'Join room', exact: true }).click()
+    await Promise.all(games.map((game) =>
+      expect.poll(() => latestRoom(game)?.roomId).toBe(restarted.roomId)))
+    await Promise.all([one, two].map((page) =>
+      page.getByRole('button', { name: 'Ready', exact: true }).click()))
+    await running(games, 1)
+
+    await one.getByRole('button', { name: 'Exit match', exact: true }).click()
+    await one.getByRole('dialog', { name: 'Exit match', exact: true })
+      .getByRole('button', { name: 'Exit match', exact: true }).click()
+    await expect(one.getByRole('button', { name: 'Create room', exact: true })).toBeVisible()
   } finally {
     await Promise.all(contexts.map((context) => context.close()))
   }

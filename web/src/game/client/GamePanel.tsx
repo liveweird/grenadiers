@@ -101,8 +101,13 @@ function WaitingLeave({ state, actions, copy }: {
     loading={state.leavePending} onClick={() => actions.leave()}>{copy.room.leave}</Button>
 }
 
-function ArenaOutcome({ state, copy }: { state: GameClientState; copy: GameCopy }) {
-  return state.room?.phase.type === 'matchResult' ? null : <AuthoritativeOutcome state={state} copy={copy} />
+function ArenaOutcome({ state, actions, copy }: {
+  state: GameClientState; actions: GameActions; copy: GameCopy
+}) {
+  return state.room?.phase.type === 'matchResult'
+    ? <TerminalResultCard state={state} actions={actions} copy={copy}
+      outcome={<AuthoritativeOutcome state={state} copy={copy} />} />
+    : <AuthoritativeOutcome state={state} copy={copy} />
 }
 
 function seatDescription(state: GameClientState, seat: Seat): keyof GameCopy['seat'] {
@@ -176,8 +181,6 @@ function RoomControls({ state, actions, copy, pane }: {
         <div><Text size="sm">{copy.room.invitation}</Text>
           <Text className="room-code" aria-label={copy.room.codeLabel}>{room.roomCode}</Text></div>}
       <Text className="phase-line" aria-live="polite">{phaseText(copy, room.phase)}</Text>
-      <TerminalResultCard state={state} actions={actions} copy={copy}
-        outcome={<AuthoritativeOutcome state={state} copy={copy} />} />
       {held && <Text role="status">{copy.reconnect.resultHeld}</Text>}
       <ol className="seat-list" aria-label={copy.room.players}>
         {room.seats.map(({ seat }) => <SeatLine key={seat} state={state} seat={seat} copy={copy} />)}
@@ -216,7 +219,7 @@ function arenaInputEnabled(state: GameClientState, overlayOpen: boolean): boolea
 
 function activeMatchLayout(state: GameClientState): boolean {
   const phase = state.room?.phase.type
-  return phase === 'countdown' || phase === 'running' || phase === 'result'
+  return phase === 'countdown' || phase === 'running' || phase === 'result' || phase === 'matchResult'
 }
 
 function MatchAlerts({ reconnecting, failureText, copy }: {
@@ -258,7 +261,8 @@ type GamePanelViewProps = {
 function transientPanelScope(state: GameClientState, playMode: boolean): string {
   const recovering = state.connection !== 'authenticated' || state.admissionPending
     || Boolean(state.failure)
-  return `${playMode}:${state.room?.roomId}:${state.room?.roundId}:${recovering}`
+  const terminal = state.room?.phase.type === 'matchResult'
+  return `${playMode}:${state.room?.roomId}:${state.room?.roundId}:${recovering}:${terminal}`
 }
 
 function GamePanelContent({ state, actions, developerPanel, presentationDeaths, presentationOpening,
@@ -338,7 +342,7 @@ function GamePanelContent({ state, actions, developerPanel, presentationDeaths, 
             bindings={bindings}
             onDirection={(direction) => actions.movement(direction)} onBomb={() => actions.placeBomb()} />
         </div>
-        <div className="match-outcome"><ArenaOutcome state={state} copy={copy} /></div>
+        <div className="match-outcome"><ArenaOutcome state={state} actions={actions} copy={copy} /></div>
         {ownActor && <OwnStatusBar actor={ownActor} copy={copy} />}
         <OwnPickupNotice state={state} copy={copy} />
         <div className="arena-toolbar">

@@ -323,6 +323,7 @@ describe('v12 room controls', () => {
     renderPanel(current)
     expect(screen.getByText('Do rewanżu potrzebni są obaj gracze.')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Zagraj ponownie' })).toBeDisabled()
+    openMatchPanel()
     expect(screen.getByText(/Połącz się ponownie/)).toBeVisible()
     cleanup()
   })

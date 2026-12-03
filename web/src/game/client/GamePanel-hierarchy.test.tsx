@@ -21,6 +21,11 @@ const actions = (): GameActions => ({
   leave: vi.fn(() => true), restart: vi.fn(() => true),
 })
 
+const finishMatch = (current: ReturnType<typeof snapshot>) => {
+  current.room.phase = { type: 'matchResult', endedAt: 20, rematchAt: 20,
+    result: { type: 'winner', seat: 'one', reason: 'roundWins' } }
+}
+
 beforeEach(async () => { await i18n.changeLanguage('en') })
 
 it.each([
@@ -103,6 +108,70 @@ it('uses a focus-restoring match drawer throughout active match phases', async (
   expect(screen.queryByRole('dialog', { name: 'Match and players' })).not.toBeInTheDocument()
   await waitFor(() => expect(toggle).toHaveFocus())
   expect(arena).toHaveAttribute('data-enabled', 'true')
+})
+
+it('keeps the terminal result and both next actions in the active arena layout', () => {
+  const current = snapshot(20)
+  finishMatch(current)
+  const { container } = render(<MantineProvider env="test"><GamePanelView state={{
+    ...initialGameClientState(), connection: 'authenticated', room: current.room,
+    snapshot: current, youSeat: 'one',
+  }} actions={actions()} /></MantineProvider>)
+
+  const shell = container.querySelector<HTMLElement>('.game-shell')
+  const outcome = container.querySelector<HTMLElement>('.match-outcome')
+  expect(shell).toHaveAttribute('data-play-mode', 'true')
+  expect(container.querySelector('.arena-column')).toContainElement(outcome)
+  expect(outcome).toContainElement(container.querySelector<HTMLElement>('.terminal-result-card'))
+  expect(container.querySelector('.room-controls .terminal-result-card')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Play again' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Return to main menu' })).toBeVisible()
+})
+
+it('closes match, settings, and lifecycle overlays when the match becomes final', async () => {
+  const user = userEvent.setup()
+  const current = snapshot(20)
+  current.room.phase = { type: 'running' }
+  const stable = { ...initialGameClientState(), connection: 'authenticated' as const,
+    room: current.room, snapshot: current, youSeat: 'one' as const }
+  const view = render(<MantineProvider env="test">
+    <GamePanelView state={stable} actions={actions()} />
+  </MantineProvider>)
+  const arena = screen.getByRole('region', { name: 'Grenadiers courtyard' })
+  await user.click(screen.getByRole('button', { name: 'Open match panel' }))
+  await user.click(screen.getByRole('button', { name: 'Open settings' }))
+  await waitFor(() => expect(document.querySelector('.settings-pane')).toBeVisible())
+
+  finishMatch(current)
+  view.rerender(<MantineProvider env="test">
+    <GamePanelView state={{ ...stable, room: current.room }} actions={actions()} />
+  </MantineProvider>)
+
+  await waitFor(() => expect(document.querySelector('.settings-pane')).not.toBeVisible())
+  expect(screen.queryByRole('dialog', { name: 'Match and players' })).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Grenadiers courtyard' })).toBe(arena)
+  expect(screen.getByRole('button', { name: 'Play again' })).toBeVisible()
+})
+
+it('dismisses an active native lifecycle confirmation at match finality', async () => {
+  const user = userEvent.setup()
+  const current = snapshot(20)
+  current.room.phase = { type: 'running' }
+  const stable = { ...initialGameClientState(), connection: 'authenticated' as const,
+    room: current.room, snapshot: current, youSeat: 'one' as const }
+  const view = render(<MantineProvider env="test">
+    <GamePanelView state={stable} actions={actions()} />
+  </MantineProvider>)
+  await user.click(screen.getByRole('button', { name: 'Exit match' }))
+  expect(screen.getByRole('dialog', { name: 'Exit match' })).toBeVisible()
+
+  finishMatch(current)
+  view.rerender(<MantineProvider env="test">
+    <GamePanelView state={{ ...stable, room: current.room }} actions={actions()} />
+  </MantineProvider>)
+
+  expect(screen.queryByRole('dialog', { name: 'Exit match' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Play again' })).toBeVisible()
 })
 
 it('keeps reconnect and failure notices visible while the active match panel is closed', () => {

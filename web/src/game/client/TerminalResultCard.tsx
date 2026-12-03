@@ -15,11 +15,13 @@ export function TerminalResultCard({ state, actions, copy, outcome }: {
     : room.tick < room.phase.rematchAt ? copy.rematch.locked : null
   return <section className="terminal-result-card">
     {outcome}
-    {own && <Button disabled={Boolean(unavailable) || state.connection !== 'authenticated'
-      || state.leavePending || state.admissionPending} onClick={() => actions.rematch(!own.rematchReady)}>
-      {own.rematchReady ? copy.rematch.withdraw : copy.rematch.ready}</Button>}
     {unavailable && <Text size="sm">{unavailable}</Text>}
-    <Button variant="light" disabled={state.connection !== 'authenticated' || state.admissionPending}
-      loading={state.leavePending} onClick={() => actions.leave()}>{copy.lifecycle.mainMenu}</Button>
+    <div className="terminal-result-actions">
+      {own && <Button disabled={Boolean(unavailable) || state.connection !== 'authenticated'
+        || state.leavePending || state.admissionPending} onClick={() => actions.rematch(!own.rematchReady)}>
+        {own.rematchReady ? copy.rematch.withdraw : copy.rematch.ready}</Button>}
+      <Button variant="light" disabled={state.connection !== 'authenticated' || state.admissionPending}
+        loading={state.leavePending} onClick={() => actions.leave()}>{copy.lifecycle.mainMenu}</Button>
+    </div>
   </section>
 }

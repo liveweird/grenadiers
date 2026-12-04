@@ -74,7 +74,24 @@ impl TacticalScene {
         let BombKnowledge::Visible(bombs) = &parts.bombs else {
             return Err(SceneError::Unsupported);
         };
-        charge(work, parts.actors.len().saturating_add(bombs.len()))?;
+        charge(
+            work,
+            parts
+                .actors
+                .len()
+                .saturating_add(bombs.len())
+                .saturating_add(parts.pickups.len()),
+        )?;
+        if parts.pickups.iter().any(|pickup| {
+            !matches!(
+                pickup.kind,
+                crate::game::PickupKind::BombCapacity
+                    | crate::game::PickupKind::BlastRange
+                    | crate::game::PickupKind::MovementSpeed
+            )
+        }) {
+            return Err(SceneError::Unsupported);
+        }
         if bombs.iter().any(|bomb| {
             bomb.blast != BlastKind::Standard
                 || !matches!(

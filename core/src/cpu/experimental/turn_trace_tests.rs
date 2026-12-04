@@ -50,7 +50,8 @@ fn assisted_first_actor_trace_and_endpoints_match_both_real_priorities() {
             SeatId::Two,
             SeatId::One,
             Tick(13),
-            None,
+            super::grace::BombGrace::default(),
+            super::grace::BombGrace::default(),
             order,
             &mut WorkBudget::new(1_000),
         )

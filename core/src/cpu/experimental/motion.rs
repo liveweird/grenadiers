@@ -8,6 +8,7 @@ use crate::game::{
     CellId, Direction, MovementSegment, MovementTrace, Position, SeatId, SpeedLevel, Terrain, Tick,
 };
 
+use super::grace::BombGrace;
 use super::hazard::windows_intersect_charged;
 use super::scene::TacticalScene;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +51,7 @@ impl Motion {
         seat: SeatId,
         obstacles: &[PlayerObstacle],
         tick: Tick,
-        grace: Option<CellId>,
+        grace: BombGrace,
         work: &mut WorkBudget,
     ) -> Result<MovementTrace, MotionError> {
         take(work, 1)?;
@@ -156,7 +157,7 @@ impl Motion {
         seat: SeatId,
         obstacles: &[PlayerObstacle],
         tick: Tick,
-        grace: Option<CellId>,
+        grace: BombGrace,
         work: &mut WorkBudget,
     ) -> Result<i32, MotionError> {
         let mut allowed = self.static_distance(
@@ -183,7 +184,7 @@ impl Motion {
         direction: Direction,
         requested: i32,
         tick: Tick,
-        grace: Option<CellId>,
+        grace: BombGrace,
         work: &mut WorkBudget,
     ) -> Result<i32, MotionError> {
         let arena = &observation.parts().arena;
@@ -206,7 +207,7 @@ impl Motion {
             for column in left.max(0)..=right.min(width - 1) {
                 take(work, 1)?;
                 let cell = CellId::new(column as u16, row as u16);
-                if !segment.overlaps_cell(cell) || grace == Some(cell) {
+                if !segment.overlaps_cell(cell) || grace.permits(cell) {
                     continue;
                 }
                 let terrain = arena

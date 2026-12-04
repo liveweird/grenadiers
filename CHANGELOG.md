@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.41 — 2026-12-04
+
+- Add an opt-in fair-observation learning bridge with bounded local JSON requests, exact capped game steps and accepted-input replay checks. Live CPU difficulty is unchanged.
+
 ## 1.3.40 — 2026-12-04
 
 - Add an opt-in, replay-checked CPU challenger reference benchmark with fair observations, bounded action leases and retained source/binary reports. Live difficulty is unchanged.

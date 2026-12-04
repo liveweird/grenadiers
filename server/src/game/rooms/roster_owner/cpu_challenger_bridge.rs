@@ -1,9 +1,34 @@
+use std::io::{BufRead, Read};
+
 use serde_json::{Value, json};
 
 use super::session::{EpisodeSession, SessionCase, SessionError, SessionFinish, SessionStep};
 
 pub(super) const PREFIX: &str = "CPU_LAB_V1 ";
 const MAX_REQUEST_BYTES: usize = 4_096;
+
+pub(super) fn read_request(reader: &mut impl BufRead) -> Result<Option<String>, String> {
+    let mut bytes = Vec::with_capacity(MAX_REQUEST_BYTES + 2);
+    let mut bounded = reader.take((MAX_REQUEST_BYTES + 2) as u64);
+    bounded
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| "requestRead")?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    }
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err("requestTooLarge".to_owned());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "requestUtf8".to_owned())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BridgeOutput {

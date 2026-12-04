@@ -281,6 +281,7 @@ fn continuation() -> EscapeContinuation {
         bomb_cell: CellId::new(7, 7),
         bomb_range: 2,
         placed_at: Tick(13),
+        started_at: Tick(13),
         root: Direction::West,
         turn: Direction::South,
         switch_at: Tick(34),

@@ -4,6 +4,7 @@ mod continuation;
 mod continuation_history;
 mod damage;
 mod duel;
+mod foreign_recovery;
 mod grace;
 mod hazard;
 mod history;
@@ -125,6 +126,8 @@ mod continuation_tests;
 mod damage_tests;
 #[cfg(test)]
 mod duel_tests;
+#[cfg(test)]
+mod foreign_escape_tests;
 #[cfg(test)]
 mod grace_tests;
 #[cfg(test)]

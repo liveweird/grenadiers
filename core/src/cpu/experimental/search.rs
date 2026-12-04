@@ -4,7 +4,7 @@ use crate::game::{Direction, Tick};
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
 use super::program::{OwnProgram, RivalProgram, bend_program, retreat_direction, root_direction};
-use super::recovery::{build_observed_scenario, rollout_observed, search_continuation};
+use super::recovery::search_continuation;
 use super::rollout::{BranchResult, ScenarioCache, build_scenario, rollout_branch};
 use super::scene::TacticalScene;
 use super::scoring::{Score, score};
@@ -13,10 +13,10 @@ use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
 const HOLD_UPDATES: u8 = 3;
 
 #[derive(Clone, Copy)]
-struct Completed {
-    score: Score,
-    proposal: Proposal,
-    continuation: Option<EscapeContinuation>,
+pub(super) struct Completed {
+    pub(super) score: Score,
+    pub(super) proposal: Proposal,
+    pub(super) continuation: Option<EscapeContinuation>,
 }
 
 pub(super) fn search(
@@ -68,7 +68,14 @@ fn search_inner(
     if matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
         || !observation.parts().flames.is_empty()
     {
-        return search_observed(observation, scene, execution_tick, goal, work, diagnostics);
+        return super::foreign_recovery::search_observed(
+            observation,
+            scene,
+            execution_tick,
+            goal,
+            work,
+            diagnostics,
+        );
     }
     let empty = build_scenario(observation, &[], work)?;
     let retreat = retreat_direction(observation, scene.own.position, scene.rival.position, work)?;
@@ -176,89 +183,6 @@ fn evaluate_root(
     )
 }
 
-fn search_observed(
-    observation: &Observation,
-    scene: &TacticalScene,
-    execution_tick: Tick,
-    goal: StrategicGoal,
-    work: &mut WorkBudget,
-    diagnostics: &mut Diagnostics,
-) -> Result<Completed, NoPlan> {
-    let scenario = build_observed_scenario(observation, work)?;
-    let mut terrain = TerrainCache::default();
-    diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(8);
-    let mut best = None;
-    let mut exhausted = false;
-    'directions: for direction in [
-        Direction::North,
-        Direction::East,
-        Direction::South,
-        Direction::West,
-    ] {
-        let mut branches = Vec::with_capacity(2);
-        for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
-            let result = match rollout_observed(
-                observation,
-                scene,
-                &scenario,
-                execution_tick,
-                direction,
-                order,
-                goal.target,
-                work,
-                diagnostics,
-            ) {
-                Ok(result) => result,
-                Err(NoPlan::WorkExhausted) => {
-                    exhausted = true;
-                    break 'directions;
-                }
-                Err(_) => {
-                    diagnostics.unsupported_branches =
-                        diagnostics.unsupported_branches.saturating_add(1);
-                    branches.clear();
-                    break;
-                }
-            };
-            let Some(result) = result else {
-                branches.clear();
-                break;
-            };
-            branches.push(result);
-        }
-        if branches.len() != 2 {
-            continue;
-        }
-        let scored = match score(&branches, observation, goal, &mut terrain, work) {
-            Ok(score) => score,
-            Err(NoPlan::WorkExhausted) => {
-                exhausted = true;
-                diagnostics.score_exhaustions = diagnostics.score_exhaustions.saturating_add(1);
-                break;
-            }
-            Err(error) => return Err(error),
-        };
-        diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
-        let completed = Completed {
-            score: scored,
-            proposal: Proposal {
-                intent: Intent::moving(direction),
-                hold_ticks: HOLD_UPDATES,
-                execution_tick,
-            },
-            continuation: None,
-        };
-        if best.is_none_or(|current: Completed| completed.score > current.score) {
-            best = Some(completed);
-        }
-    }
-    match best {
-        Some(completed) => Ok(completed),
-        None if exhausted => Err(NoPlan::WorkExhausted),
-        None => Err(NoPlan::NoCompletedCandidate),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn evaluate(
     observation: &Observation,
@@ -347,6 +271,7 @@ pub(super) fn continuation(
         bomb_cell: cell,
         bomb_range: range,
         placed_at: execution_tick,
+        started_at: execution_tick,
         root: bend.root,
         turn: bend.turn,
         switch_at: Tick(

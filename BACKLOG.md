@@ -52,9 +52,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     0.515625. Preserve the 75-test variant as the best measured search result and diagnose the
     extended policy's deaths before widening mechanics or training more. See the
     [retained comparison](docs/history/cpu-search-development-2026-12-04.md).
-    Reproduce the exact tick-459 map-17 candidate branches: the policy plants into a visible
-    cul-de-sac, stalls, loses continuation and refuses until its own explosion. The certifying
-    rollout seam is not proven yet; preserve the physical survival regressions and full work cap.
+    Fix the proven map-17 certification seam: all six branches stop at predicted rival death
+    at tick 619 and never check the pending own explosion at 640. Require an independent full
+    own-bomb escape/safety suffix before accepting that predicted win; preserve true same-tick
+    terminal value semantics, physical survival regressions and the full work cap.
   - Generalize origin-aware occupied contexts to existing own bombs before relying on
     extra-capacity pickup pressure; preserve real accepted-input binding and complete escapes.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics

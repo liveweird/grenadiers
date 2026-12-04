@@ -97,6 +97,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.43 — 2026-12-04
+
+Add the nondefault fair tactical-model foundation with confirmed own history, swept fixed-point
+motion, priority reservations and guarded candidates. Live Hard70 is unchanged. See the
+[dated kernel record](history/cpu-tactical-kernel-2026-12-04.md).
+
+- Candidate: `7b535925277783d0c574d13b791843c1868eeecf`; final edits update evidence only.
+- Image: `sha256:c83235f0e5a54314a26a0cfbe1f42db61c33fe7193d94459ecc45fc2d8246603`.
+  Server SHA-256: `1c4b1fc7af4e6329206b457cb01697430bd49a6ca9fca1c304943401133e1eb3`.
+- Independent review, feature debug/release 25/25, strict lint/repository, identical-module
+  runtime coverage 94.33%, Linux core25/bridge22, native multiplayer 2/2, isolated Kubernetes and
+  pinned image scan pass. Ten web assets and default behavior match v1.3.42.
+- This precursor is not full-cycle search or a winning challenger; no live promotion is claimed.
+
 ## v1.3.42 — 2026-12-04
 
 Add optional hash-locked local PPO tools, hard process/training limits and independently checked

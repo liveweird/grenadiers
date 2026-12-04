@@ -162,3 +162,34 @@ Planned commands become available only after wiring:
 `cargo test -p grenadiers-server --features cpu-experiments cpu_challenger --lib`.
 Promotion additionally requires broader mechanics, real worker load and human playtesting.
 Rollback before promotion disables the experiment; live Hard70 stays unchanged.
+
+## Equal-delivery laboratory contract
+
+Keep the original asymmetric queued-Hard70 screen. A separate league uses two human-configured
+seats because room configuration requires the creator seat to be human. Lab identities and
+reference profiles belong in the sidecar; ordinary actions create HumanAction replay records
+with empty CPU provenance. Do not label search outputs as Hard70 plans or change runtime
+controller authorization. The authentic reference retains its complete controller, worker,
+continuation, combination, route, certificate and admission behavior through a test-only,
+default-disabled Driver output sink. A reduced core planner is not the frozen reference.
+
+Publish both recipient-filtered views at the same physical tick, every three running updates.
+Controllers receive only their own immutable view and bounded history. Available ordinary inputs
+enter the mailbox before the next physical update; peer queued inputs are never observations.
+Reference route/certificate delays are intrinsic controller behavior and must be reported
+separately from shared transport timing. Search currently plans for observation tick plus one;
+additional configurable delivery delays require a new explicit execution contract.
+
+Rotate contender assignment between physical seats on the same generated board. Record map,
+actual spawns, simulation stream, per-controller independent RNG identity and reference-source
+identity. Each side owns its action IDs, accepted history, leases and diagnostics. Stop at the
+first natural result or 10,800 running updates, cancel outstanding work and check exact shadow
+and accepted-input Replay43. A cap-only ending is censored, not a draw.
+
+Initial equal-delivery development: eight frozen maps × two seat assignments × two simulation
+streams × Hard70/Standard62 opponents, for 64 episodes per contender. A separately implemented
+reactive aggressive opponent expands this to 96; the clock-driven reference is not that opponent.
+Pair contenders on complete case keys, aggregate within maps and expose duplicate physical
+trajectories instead of treating seed labels as independence. Keep cold held-out maps untouched
+until candidate freeze. This laboratory still requires authentic production-worker integration,
+broader mechanics and human acceptance before promotion.

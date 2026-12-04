@@ -199,7 +199,7 @@ fn observed_bomb_recovery_keeps_completed_escape_when_later_direction_exhausts()
 #[test]
 fn observed_bomb_recovery_keeps_best_when_later_scoring_exhausts() {
     let (observed, history) = own_bomb_recovery_fixture();
-    let decision = decide(&observed, &history, Tick(15), &mut WorkBudget::new(17_711));
+    let decision = decide(&observed, &history, Tick(15), &mut WorkBudget::new(17_720));
     assert!(decision.diagnostics.completed_candidates > 0);
     assert_eq!(decision.diagnostics.score_exhaustions, 1);
     assert!(decision.proposal.is_ok());
@@ -267,7 +267,7 @@ fn reachable_enemy_behind_pillar_prefers_a_real_detour_over_blocked_manhattan_ro
 
 #[test]
 fn seed17_public_stall_snapshot_moves_east_toward_a_productive_frontier() {
-    let mut parts = observation(192).into_parts();
+    let mut parts = observation(198).into_parts();
     for row in (2..parts.arena.height - 1).step_by(2) {
         for column in (2..parts.arena.width - 1).step_by(2) {
             let index = usize::from(row) * usize::from(parts.arena.width) + usize::from(column);
@@ -279,19 +279,19 @@ fn seed17_public_stall_snapshot_moves_east_toward_a_productive_frontier() {
         unreachable!()
     };
     rival.position = Position {
-        x: 13_364,
+        x: 13_210,
         y: 11_776,
     };
     let crate::cpu::ObservedActor::Visible(own) = &mut parts.actors[1] else {
         unreachable!()
     };
-    own.position = Position { x: 1_536, y: 1_344 };
-    own.heading = Direction::North;
+    own.position = Position { x: 2_150, y: 1_536 };
+    own.heading = Direction::East;
     let observed = super::tests::rebuild(parts);
     let decision = decide(
         &observed,
         &confirmed_history(&observed),
-        Tick(193),
+        Tick(199),
         &mut WorkBudget::new(65_536),
     );
     let proposal = decision.proposal.expect("public frontier has a safe move");
@@ -310,7 +310,7 @@ fn seed17_public_stall_snapshot_moves_east_toward_a_productive_frontier() {
     assert!(decision.diagnostics.work_spent <= 65_536);
 }
 
-fn seed17_blocks() -> Vec<CellId> {
+pub(super) fn seed17_blocks() -> Vec<CellId> {
     [
         (3, 1),
         (4, 1),

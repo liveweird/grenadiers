@@ -85,6 +85,7 @@ fn approach_score_targets_each_simulated_rival_endpoint_not_the_observed_start()
         win: false,
         own_demolition: 0,
         own_upgrade: 0,
+        own_committed_endpoint: crate::game::Position::center(crate::game::CellId::new(8, 7)),
         own_endpoint: crate::game::Position::center(crate::game::CellId::new(8, 7)),
         rival_endpoint: west,
     };
@@ -120,6 +121,7 @@ fn own_demolition_precedes_equal_terminal_and_approach_scores() {
         win: false,
         own_demolition: 0,
         own_upgrade: 0,
+        own_committed_endpoint: endpoint,
         own_endpoint: endpoint,
         rival_endpoint: endpoint,
     };
@@ -145,6 +147,53 @@ fn own_demolition_precedes_equal_terminal_and_approach_scores() {
     )
     .unwrap();
     assert!(plant_score > move_score);
+}
+
+#[test]
+fn committed_progress_precedes_a_better_late_approach_endpoint() {
+    let mut parts = observation(12).into_parts();
+    let crate::cpu::ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.position = crate::game::Position { x: 2_150, y: 1_536 };
+    let start = own.position;
+    let observed = rebuild(parts);
+    let target = crate::game::Position { x: 2_560, y: 1_536 };
+    let goal = StrategicGoal {
+        objective: super::Objective::Frontier,
+        target: Some(target),
+    };
+    let late_approach = BranchResult {
+        win: false,
+        own_demolition: 0,
+        own_upgrade: 0,
+        own_committed_endpoint: start,
+        own_endpoint: crate::game::Position { x: 2_752, y: 1_536 },
+        rival_endpoint: target,
+    };
+    let immediate_progress = BranchResult {
+        own_committed_endpoint: crate::game::Position { x: 2_304, y: 1_536 },
+        own_endpoint: crate::game::Position { x: 2_138, y: 1_536 },
+        ..late_approach
+    };
+    let mut work = WorkBudget::new(10_000);
+    let late_score = score(
+        &[late_approach],
+        &observed,
+        goal,
+        &mut TerrainCache::default(),
+        &mut work,
+    )
+    .unwrap();
+    let committed_score = score(
+        &[immediate_progress],
+        &observed,
+        goal,
+        &mut TerrainCache::default(),
+        &mut work,
+    )
+    .unwrap();
+    assert!(committed_score > late_score);
 }
 
 #[test]

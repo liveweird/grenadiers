@@ -44,9 +44,15 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     maps, with eight wins and no losses. Its gain is below five percentage points and its interval
     crosses zero; [retained comparisons](docs/history/cpu-search-development-2026-12-04.md) do not
     authorize promotion. Live Hard70 is unchanged.
-  - Delivered: phase-correct joint prediction and retained planting for supported foreign
+  - Candidate work: phase-correct joint prediction and retained planting for supported foreign
     bombs/flames, with explicit admission restrictions and the original shared work ceiling.
-    Compare the frozen extended candidate before changing the live policy.
+    The extended candidate is rejected: 2 wins/14 draws/48 losses, score 0.140625 versus Hard70's
+    0.515625. Preserve the 75-test variant as the best measured search result and diagnose the
+    extended policy's deaths before widening mechanics or training more. See the
+    [retained comparison](docs/history/cpu-search-development-2026-12-04.md).
+    Reproduce the exact tick-459 map-17 candidate branches: the policy plants into a visible
+    cul-de-sac, stalls, loses continuation and refuses until its own explosion. The certifying
+    rollout seam is not proven yet; preserve the physical survival regressions and full work cap.
   - Generalize origin-aware occupied contexts to existing own bombs before relying on
     extra-capacity pickup pressure; preserve real accepted-input binding and complete escapes.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics

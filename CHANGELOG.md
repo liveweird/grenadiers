@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.46 — 2026-12-04
+
+- Retain and revalidate multi-leg experimental bomb escapes across observations, using confirmed ordinary admissions and public hazards. Live CPU behavior is unchanged.
+
 ## 1.3.45 — 2026-12-04
 
 - Add optional joint bomb-cycle prediction, rival-response hypotheses, visible basic-upgrade modeling and reachable farming goals. Rank actual three-update progress before imagined late movement; live CPU behavior is unchanged.

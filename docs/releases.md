@@ -97,6 +97,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.46 — 2026-12-04
+
+Retain and revalidate optional multi-leg escapes for new plants and already observed hazards.
+Keep accepted-input, program-clock, work and hazard boundaries explicit; live Hard70 is unchanged.
+See the [dated escape-program record](history/cpu-escape-programs-2026-12-04.md).
+
+- Candidate: `4b174eafe5cf50e20bb1e5dee0d3f3c03c63aa9e`; final edits update evidence only.
+- Image: `sha256:5047f2b05abd0bf05a0ceea164b4ae214705b40d0ded5c427db936f64ef53434`.
+  Server SHA-256: `cd8debad768228fde180303a0aa33e7d3efa5fce9b2aeb9af6988754cd31540d`.
+- Independent review, feature debug/release and Linux 75/75, strict lint, source-size/repository
+  gate, native multiplayer 2/2, isolated Kubernetes and pinned scan pass.
+- Ten web assets equal v1.3.45; reuse unchanged frontend/browser/default-policy/dependency evidence.
+  Playing-strength comparison and promotion remain separate experimental capabilities.
+
 ## v1.3.45 — 2026-12-04
 
 Add the optional joint full-bomb-cycle tactical model, reachable farming goals and committed

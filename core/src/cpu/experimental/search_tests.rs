@@ -194,14 +194,21 @@ fn observed_bomb_recovery_keeps_completed_escape_when_later_direction_exhausts()
         decision.proposal.is_ok(),
         "a completed escape is a valid fallback"
     );
+    for limit in [13_221, 13_222] {
+        let boundary = decide(&observed, &history, Tick(15), &mut WorkBudget::new(limit));
+        assert!(
+            boundary.diagnostics.completed_candidates == 0 || boundary.proposal.is_ok(),
+            "completed fallback lost at budget {limit}: {boundary:?}"
+        );
+    }
 }
 
 #[test]
-fn observed_bomb_recovery_keeps_best_when_later_scoring_exhausts() {
+fn observed_bomb_recovery_keeps_best_when_later_work_exhausts() {
     let (observed, history) = own_bomb_recovery_fixture();
     let decision = decide(&observed, &history, Tick(15), &mut WorkBudget::new(17_720));
     assert!(decision.diagnostics.completed_candidates > 0);
-    assert_eq!(decision.diagnostics.score_exhaustions, 1);
+    assert_eq!(decision.diagnostics.work_spent, 17_720);
     assert!(decision.proposal.is_ok());
 }
 
@@ -266,7 +273,7 @@ fn reachable_enemy_behind_pillar_prefers_a_real_detour_over_blocked_manhattan_ro
 }
 
 #[test]
-fn seed17_public_stall_snapshot_moves_east_toward_a_productive_frontier() {
+fn seed17_public_stall_snapshot_uses_the_productive_bent_plant_root() {
     let mut parts = observation(198).into_parts();
     for row in (2..parts.arena.height - 1).step_by(2) {
         for column in (2..parts.arena.width - 1).step_by(2) {
@@ -297,9 +304,9 @@ fn seed17_public_stall_snapshot_moves_east_toward_a_productive_frontier() {
     let proposal = decision.proposal.expect("public frontier has a safe move");
     assert_eq!(
         proposal.intent.movement,
-        MovementIntent::Direction(Direction::East)
+        MovementIntent::Direction(Direction::West)
     );
-    assert_eq!(proposal.intent.manual, None);
+    assert_eq!(proposal.intent.manual, Some(ManualIntent::Bomb));
     assert!(decision.diagnostics.completed_candidates > 0);
     assert_eq!(decision.diagnostics.objective, Objective::Frontier);
     assert_eq!(

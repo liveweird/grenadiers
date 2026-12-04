@@ -8,7 +8,7 @@ COPY api/ /build/api/
 COPY assets/art/arena-source.png assets/art/arena-source.json /build/assets/art/
 RUN npm run build
 
-FROM rust:1.99.1-bookworm@sha256:e12566d5abc17a0da741628782cdb504b68b8961f5bfcf677936bf3e8b32de29 AS server
+FROM rust:1.100.1-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86 AS server
 ARG TARGETPLATFORM
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./

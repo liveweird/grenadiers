@@ -46,6 +46,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     authorize promotion. Live Hard70 is unchanged.
   - Candidate work: phase-correct joint prediction and retained planting for supported foreign
     bombs/flames, with explicit admission restrictions and the original shared work ceiling.
+    Keep [draft PR #378](https://github.com/liveweird/grenadiers/pull/378) unmerged until its
+    survival regression is fixed; prepared version 1.3.48 is not a published release.
     The extended candidate is rejected: 2 wins/14 draws/48 losses, score 0.140625 versus Hard70's
     0.515625. Preserve the 75-test variant as the best measured search result and diagnose the
     extended policy's deaths before widening mechanics or training more. See the

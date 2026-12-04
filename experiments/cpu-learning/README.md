@@ -53,3 +53,13 @@ Actor/environment RNG seeds are separate. Heldout maps are never used by this tr
 
 Training outcomes and structural actor-operation estimates do not establish strength or live
 worker-budget acceptance. Evaluate frozen checkpoints independently before any promotion.
+
+## Inspect the frozen initial screen
+
+`screen.py` reloads the completed initial tranche at its canonical ignored `target/` path and
+compares its three checkpoints with fresh same-seed policies on the frozen development cases.
+It verifies the engine and checkpoint hashes, refuses existing output files, and never opens
+held-out maps. Run it with the isolated interpreter after the initial tranche; retain its JSON
+and log together. The [dated pilot record](../../docs/history/cpu-learning-pilot-2026-12-04.md)
+explains the measured limits. Raw stationary time and owned-bomb-count increases are descriptive
+metrics, not non-exempt stalls or useful bombing.

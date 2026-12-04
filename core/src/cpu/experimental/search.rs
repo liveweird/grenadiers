@@ -19,6 +19,7 @@ pub(super) struct Score {
     winning_hypotheses: u8,
     own_demolition: u16,
     own_upgrade: u16,
+    worst_committed_progress: i64,
     safe_approach: i32,
 }
 
@@ -257,9 +258,32 @@ pub(super) fn score(
 ) -> Result<Score, NoPlan> {
     let wins = branches.iter().filter(|branch| branch.win).count();
     let all_win = wins == branches.len();
+    work.try_take(
+        u32::try_from(observation.parts().actors.len()).map_err(|_| NoPlan::WorkExhausted)?,
+    )
+    .map_err(|_| NoPlan::WorkExhausted)?;
+    let own_start = observation
+        .parts()
+        .actors
+        .iter()
+        .find_map(|actor| match actor {
+            crate::cpu::ObservedActor::Visible(actor)
+                if actor.seat == observation.parts().recipient =>
+            {
+                Some(actor.position)
+            }
+            _ => None,
+        })
+        .ok_or(NoPlan::UnsupportedScene)?;
     let mut worst_distance = 0;
+    let mut worst_committed_progress = i64::MAX;
     for branch in branches {
         let target = goal.target.unwrap_or(branch.rival_endpoint);
+        let initial_distance = terrain.cost(observation, own_start, target, work)?;
+        let committed_distance =
+            terrain.cost(observation, branch.own_committed_endpoint, target, work)?;
+        worst_committed_progress = worst_committed_progress
+            .min(i64::from(initial_distance) - i64::from(committed_distance));
         worst_distance =
             worst_distance.max(terrain.cost(observation, branch.own_endpoint, target, work)?);
     }
@@ -272,6 +296,11 @@ pub(super) fn score(
             .map(|branch| branch.own_upgrade)
             .min()
             .unwrap_or(0),
+        worst_committed_progress: if worst_committed_progress == i64::MAX {
+            0
+        } else {
+            worst_committed_progress
+        },
         safe_approach: -i32::try_from(worst_distance).unwrap_or(i32::MAX),
     })
 }

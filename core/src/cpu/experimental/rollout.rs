@@ -20,6 +20,7 @@ pub(super) struct BranchResult {
     pub(super) win: bool,
     pub(super) own_demolition: u16,
     pub(super) own_upgrade: u16,
+    pub(super) own_committed_endpoint: crate::game::Position,
     pub(super) own_endpoint: crate::game::Position,
     pub(super) rival_endpoint: crate::game::Position,
 }
@@ -100,6 +101,7 @@ pub(super) fn rollout_branch(
     if !duel.own_alive {
         return Ok(None);
     }
+    let mut own_committed_endpoint = duel.own.position;
     let placements = placements(
         scene,
         &duel,
@@ -155,11 +157,15 @@ pub(super) fn rollout_branch(
         if !duel.own_alive {
             return Ok(None);
         }
+        if offset <= 2 {
+            own_committed_endpoint = duel.own.position;
+        }
         if !duel.rival_alive {
             return Ok(Some(BranchResult {
                 win: true,
                 own_demolition,
                 own_upgrade: duel.own_upgrades,
+                own_committed_endpoint,
                 own_endpoint: duel.own.position,
                 rival_endpoint: duel.rival.position,
             }));
@@ -169,6 +175,7 @@ pub(super) fn rollout_branch(
                 win: false,
                 own_demolition,
                 own_upgrade: duel.own_upgrades,
+                own_committed_endpoint,
                 own_endpoint: duel.own.position,
                 rival_endpoint: duel.rival.position,
             }));
@@ -316,6 +323,7 @@ pub(super) fn rollout_observed(
     let program = OwnProgram::Plant(direction);
     let mut duel = DuelMotion::new(scene, 0);
     let mut reengage = None;
+    let mut own_committed_endpoint = duel.own.position;
     for offset in 0..=END_OFFSET {
         if offset == REENGAGE_OFFSET {
             reengage = approach_direction(
@@ -349,11 +357,15 @@ pub(super) fn rollout_observed(
         if !duel.own_alive {
             return Ok(None);
         }
+        if offset <= 2 {
+            own_committed_endpoint = duel.own.position;
+        }
         if !duel.rival_alive {
             return Ok(Some(BranchResult {
                 win: true,
                 own_demolition: 0,
                 own_upgrade: duel.own_upgrades,
+                own_committed_endpoint,
                 own_endpoint: duel.own.position,
                 rival_endpoint: duel.rival.position,
             }));
@@ -363,6 +375,7 @@ pub(super) fn rollout_observed(
         win: false,
         own_demolition: 0,
         own_upgrade: duel.own_upgrades,
+        own_committed_endpoint,
         own_endpoint: duel.own.position,
         rival_endpoint: duel.rival.position,
     }))

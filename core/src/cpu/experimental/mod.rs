@@ -98,6 +98,8 @@ pub fn decide(
 }
 
 #[cfg(test)]
+mod commitment_tests;
+#[cfg(test)]
 mod damage_tests;
 #[cfg(test)]
 mod duel_tests;

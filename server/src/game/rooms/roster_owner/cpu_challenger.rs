@@ -197,6 +197,14 @@ mod session;
 #[path = "cpu_challenger_bridge.rs"]
 mod bridge;
 
+#[cfg(feature = "cpu-experiments")]
+#[path = "cpu_challenger_search.rs"]
+mod search;
+
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "cpu_challenger_search_tests.rs"]
+mod search_tests;
+
 #[cfg(test)]
 #[path = "cpu_challenger_tests.rs"]
 mod tests;

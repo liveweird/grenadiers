@@ -258,7 +258,7 @@ pub(super) fn run(
     })
 }
 
-fn configuration() -> SpikeRoomConfiguration {
+pub(super) fn configuration() -> SpikeRoomConfiguration {
     SpikeRoomConfiguration::new(
         LairRoomConfiguration::new(
             RoomConfiguration::new(
@@ -274,20 +274,20 @@ fn configuration() -> SpikeRoomConfiguration {
     )
 }
 
-fn settings() -> RoomSettings {
+pub(super) fn settings() -> RoomSettings {
     RoomSettings::DEFAULT
         .with_enabled_items(EnabledItems::EMPTY)
         .with_bomb_capacity_drop_multiplier(BombCapacityDropMultiplier::DEFAULT)
 }
 
-fn generation_seeds(seed: u8) -> RoundSeedSource {
+pub(super) fn generation_seeds(seed: u8) -> RoundSeedSource {
     RoundSeedSource::with_entropy(move |bytes| {
         bytes.fill(seed);
         Ok(())
     })
 }
 
-fn merge_queue(total: &mut PumpReport, next: PumpReport) {
+pub(super) fn merge_queue(total: &mut PumpReport, next: PumpReport) {
     total.dequeued += next.dequeued;
     total.delivered += next.delivered;
     total.cancelled += next.cancelled;

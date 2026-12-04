@@ -188,6 +188,15 @@ mod metrics;
 #[path = "cpu_challenger_admission.rs"]
 mod admission;
 
+#[path = "cpu_challenger_encoder.rs"]
+mod encoder;
+
+#[path = "cpu_challenger_session.rs"]
+mod session;
+
+#[path = "cpu_challenger_bridge.rs"]
+mod bridge;
+
 #[cfg(test)]
 #[path = "cpu_challenger_tests.rs"]
 mod tests;

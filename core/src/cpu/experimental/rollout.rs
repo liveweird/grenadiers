@@ -2,11 +2,12 @@ use crate::cpu::forecast::scenario::{ScenarioForecast, forecast_scenario};
 use crate::cpu::forecast::{
     ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHazardMemory,
 };
-use crate::cpu::{MemoryKey, Observation, WorkBudget};
-use crate::game::{BlastKind, Direction, Tick};
+use crate::cpu::{BombKnowledge, MemoryKey, Observation, WorkBudget};
+use crate::game::{Direction, Tick};
 
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
+use super::placement::resolve_placements;
 use super::program::{OwnProgram, RivalProgram, approach_direction, own_intent, rival_intent};
 use super::scene::TacticalScene;
 use super::{Diagnostics, NoPlan};
@@ -42,12 +43,12 @@ impl ScenarioCache {
             .collect()
     }
 
-    fn get<'a>(
-        &'a mut self,
+    fn get_index(
+        &mut self,
         observation: &Observation,
         placements: &[HypotheticalPlacement],
         work: &mut WorkBudget,
-    ) -> Result<&'a ScenarioForecast, NoPlan> {
+    ) -> Result<usize, NoPlan> {
         let scans = self
             .entries
             .iter()
@@ -56,13 +57,13 @@ impl ScenarioCache {
         work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
             .map_err(|_| NoPlan::WorkExhausted)?;
         if let Some(index) = self.entries.iter().position(|(key, _)| key == placements) {
-            return Ok(&self.entries[index].1);
+            return Ok(index);
         }
         let scenario = build_scenario(observation, placements, work)?;
         work.try_take(u32::try_from(placements.len()).map_err(|_| NoPlan::WorkExhausted)?)
             .map_err(|_| NoPlan::WorkExhausted)?;
         self.entries.push((placements.to_vec(), scenario));
-        Ok(&self.entries.last().expect("scenario was inserted").1)
+        Ok(self.entries.len() - 1)
     }
 }
 
@@ -83,16 +84,15 @@ pub(super) fn rollout_branch(
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<BranchResult>, NoPlan> {
     let residual = match rival_program {
-        RivalProgram::Continue => 0,
+        RivalProgram::Continue | RivalProgram::Stationary => 0,
         RivalProgram::Counter => 59,
     };
     let mut duel = DuelMotion::new(scene, residual);
     let own_birth_range = duel.own_range;
     let rival_birth_range = duel.rival_range;
-    duel.step(
+    let traces = duel.advance(
         observation,
         empty.hazards(),
-        empty.timeline(),
         scene,
         own_intent(own_program, 0, None),
         rival_intent(rival_program, 0, scene.rival.heading, retreat),
@@ -100,13 +100,15 @@ pub(super) fn rollout_branch(
         execution_tick,
         work,
     )?;
+    duel.damage_existing(empty.timeline(), execution_tick, &traces, work)?;
     diagnostics.model_updates = diagnostics.model_updates.saturating_add(1);
     if !duel.own_alive {
         return Ok(None);
     }
     let mut own_speed_changed_during_escape = duel.own_speed != scene.own.speed;
     let mut own_committed_endpoint = duel.own.position;
-    let placements = placements(
+    let placement_result = resolve_placements(
+        observation,
         scene,
         &duel,
         own_program,
@@ -115,24 +117,75 @@ pub(super) fn rollout_branch(
         own_birth_range,
         rival_birth_range,
         execution_tick,
+        work,
     )?;
-    let scenario = cache.get(observation, &placements, work)?;
+    if !placement_result.own_placed {
+        return Ok(None);
+    }
+    let placements = placement_result.placements;
+    let foreign_placements = placements
+        .iter()
+        .filter(|placement| placement.owner != scene.own.id)
+        .copied()
+        .collect::<Vec<_>>();
+    let baseline_index = if foreign_placements.is_empty() {
+        None
+    } else {
+        Some(cache.get_index(observation, &foreign_placements, work)?)
+    };
+    let scenario_index = cache.get_index(observation, &placements, work)?;
+    let baseline = baseline_index.map_or(empty, |index| &cache.entries[index].1);
+    let scenario = &cache.entries[scenario_index].1;
     let own_bomb = placements
         .iter()
         .find(|placement| placement.owner == scene.own.id);
-    let own_demolition = if matches!(own_program, OwnProgram::Plant(_) | OwnProgram::BentPlant(_))
-        && rival_program == RivalProgram::Continue
-    {
+    let own_demolition = if own_bomb.is_some() {
         scenario
-            .removed_visible_blocks(observation, work)
+            .marginal_visible_blocks(baseline, observation, work)
             .map_err(map_forecast)?
     } else {
         0
     };
+    if matches!(own_program, OwnProgram::BentPlant(_)) {
+        let Some(own_bomb) = own_bomb else {
+            return Ok(None);
+        };
+        if scenario
+            .placement_detonation(own_bomb.owner, own_bomb.cell, work)
+            .map_err(map_forecast)?
+            != Some(own_bomb.detonates_at)
+        {
+            return Ok(None);
+        }
+    }
     for placement in &placements {
         if !duel.grant_bomb(placement.cell) {
             return Ok(None);
         }
+    }
+    duel.damage_newborn(scenario.timeline(), execution_tick, work)?;
+    duel.finish_update(
+        observation,
+        scenario.timeline(),
+        order,
+        execution_tick,
+        work,
+    )?;
+    if !duel.own_alive {
+        return Ok(None);
+    }
+    if !duel.rival_alive {
+        return Ok(Some(BranchResult {
+            win: true,
+            own_demolition,
+            own_upgrade: duel.own_upgrades,
+            own_bomb_cell: own_bomb.map(|placement| placement.cell),
+            own_bomb_range: own_bomb.map(|placement| placement.range),
+            own_speed_changed_during_escape,
+            own_committed_endpoint,
+            own_endpoint: duel.own.position,
+            rival_endpoint: duel.rival.position,
+        }));
     }
     let mut offset = 1;
     let settle = settle_offset(own_program, rival_program);
@@ -198,7 +251,9 @@ pub(super) fn rollout_branch(
                 rival_endpoint: duel.rival.position,
             }));
         }
-        let next = if offset == settle {
+        let next = if occupied(observation) {
+            offset + 1
+        } else if offset == settle {
             EXPLOSION_OFFSET
         } else if offset == EXPLOSION_OFFSET {
             REENGAGE_OFFSET
@@ -212,60 +267,9 @@ pub(super) fn rollout_branch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn placements(
-    scene: &TacticalScene,
-    duel: &DuelMotion,
-    own_program: OwnProgram,
-    rival_program: RivalProgram,
-    counter_placement: bool,
-    own_birth_range: u16,
-    rival_birth_range: u16,
-    execution_tick: Tick,
-) -> Result<Vec<HypotheticalPlacement>, NoPlan> {
-    let detonation = Tick(
-        execution_tick
-            .0
-            .checked_add(180)
-            .ok_or(NoPlan::UnsupportedScene)?,
-    );
-    let mut placements = Vec::with_capacity(2);
-    if matches!(own_program, OwnProgram::Plant(_) | OwnProgram::BentPlant(_)) {
-        placements.push(placement(
-            execution_tick,
-            detonation,
-            scene.own.id,
-            duel.own.position.cell().ok_or(NoPlan::UnsupportedScene)?,
-            own_birth_range,
-        ));
-    }
-    if rival_program == RivalProgram::Counter && counter_placement {
-        placements.push(placement(
-            execution_tick,
-            detonation,
-            scene.rival.id,
-            duel.rival.position.cell().ok_or(NoPlan::UnsupportedScene)?,
-            rival_birth_range,
-        ));
-    }
-    Ok(placements)
-}
-
-fn placement(
-    placed_at: Tick,
-    detonates_at: Tick,
-    owner: crate::game::EntityId,
-    cell: crate::game::CellId,
-    range: u16,
-) -> HypotheticalPlacement {
-    HypotheticalPlacement {
-        placed_at,
-        owner,
-        cell,
-        range,
-        blast: BlastKind::Standard,
-        detonates_at,
-    }
+fn occupied(observation: &Observation) -> bool {
+    !observation.parts().flames.is_empty()
+        || matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
 }
 
 pub(super) fn build_scenario(
@@ -302,6 +306,7 @@ fn map_forecast(error: ForecastFailure) -> NoPlan {
 
 const fn settle_offset(own: OwnProgram, rival: RivalProgram) -> u64 {
     match (own, rival) {
+        (_, RivalProgram::Stationary) => 60,
         (OwnProgram::Plant(_), RivalProgram::Counter) => 61,
         (OwnProgram::Plant(_), RivalProgram::Continue)
         | (OwnProgram::BentPlant(_), RivalProgram::Continue)

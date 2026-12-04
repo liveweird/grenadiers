@@ -25,6 +25,19 @@ pub(super) struct BendProgram {
 pub(super) enum RivalProgram {
     Continue,
     Counter,
+    Stationary,
+}
+
+impl RivalProgram {
+    pub(super) fn hypotheses(occupied: bool) -> &'static [Self] {
+        const FRESH: [RivalProgram; 2] = [RivalProgram::Continue, RivalProgram::Counter];
+        const OCCUPIED: [RivalProgram; 3] = [
+            RivalProgram::Continue,
+            RivalProgram::Counter,
+            RivalProgram::Stationary,
+        ];
+        if occupied { &OCCUPIED } else { &FRESH }
+    }
 }
 
 pub(super) fn own_intent(
@@ -112,7 +125,9 @@ pub(super) fn rival_intent(
         RivalProgram::Continue if offset < 60 => MovementIntent::Direction(heading),
         RivalProgram::Counter if offset == 0 => MovementIntent::Direction(heading),
         RivalProgram::Counter if offset <= 60 => MovementIntent::Direction(retreat),
-        RivalProgram::Continue | RivalProgram::Counter => MovementIntent::Stop,
+        RivalProgram::Continue | RivalProgram::Counter | RivalProgram::Stationary => {
+            MovementIntent::Stop
+        }
     }
 }
 

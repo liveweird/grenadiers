@@ -111,28 +111,24 @@ fn run_closed_loop(state: &mut State, own: SeatId, rival: SeatId, end: Tick) {
             &mut WorkBudget::new(65_536),
         );
         history.remember_decision(&decision);
-        let movement = decision
-            .proposal
-            .ok()
-            .map(|proposal| proposal.intent.movement);
-        if let Some(movement) = movement {
-            history
-                .admitted(OwnAdmission {
-                    key: history.key(),
-                    execution_tick,
-                    movement: Some(movement),
-                    bomb_accepted: false,
-                })
-                .unwrap();
-        }
+        let proposal = decision.proposal.ok();
+        let movement = proposal.map_or(MovementIntent::Stop, |proposal| proposal.intent.movement);
+        let plant = proposal
+            .is_some_and(|proposal| proposal.intent.manual == Some(crate::cpu::ManualIntent::Bomb));
+        history
+            .admitted(OwnAdmission {
+                key: history.key(),
+                execution_tick,
+                movement: Some(movement),
+                bomb_accepted: plant,
+            })
+            .unwrap();
         for offset in 0..3 {
             let mut inputs = vec![SeatInput {
                 seat: rival,
                 action: InputAction::Clear,
             }];
-            if offset == 0
-                && let Some(movement) = movement
-            {
+            if offset == 0 {
                 inputs.push(SeatInput {
                     seat: own,
                     action: match movement {
@@ -140,8 +136,23 @@ fn run_closed_loop(state: &mut State, own: SeatId, rival: SeatId, end: Tick) {
                         MovementIntent::Stop => InputAction::Clear,
                     },
                 });
+                if plant {
+                    inputs.push(SeatInput {
+                        seat: own,
+                        action: InputAction::PlaceBomb,
+                    });
+                }
             }
             state.step(&inputs).unwrap();
+            if offset == 0 && plant {
+                let owner = state.actors()[own.index()].id();
+                assert!(
+                    state.world().bombs().values().any(|bomb| {
+                        bomb.owner() == owner && bomb.placed_at() == execution_tick
+                    }),
+                    "the modeled plant must physically appear"
+                );
+            }
         }
         observed = observe(state, own);
         history
@@ -232,7 +243,7 @@ fn actor(
     }
 }
 
-fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
+pub(super) fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
     let view = state.public_view();
     let mut parts = observation(view.tick.0).into_parts();
     parts.recipient = recipient;
@@ -240,6 +251,7 @@ fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
     parts.rules.running_updates = u16::try_from(view.running_updates).unwrap();
     parts.rules.remaining_ticks = u16::try_from(view.remaining_ticks).unwrap();
     parts.arena.blocks = view.arena.blocks;
+    parts.arena.terrain = view.arena.terrain;
     let prototypes = parts.actors.clone();
     parts.actors = view
         .actors
@@ -256,7 +268,10 @@ fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
             actor.id = current.id;
             actor.position = current.position;
             actor.heading = current.heading;
+            actor.speed = current.speed;
             actor.alive = current.alive;
+            actor.bomb_capacity = current.bomb_capacity;
+            actor.bomb_range = current.bomb_range;
             actor.live_bomb_count = u16::try_from(current.live_bomb_count).unwrap();
             ObservedActor::Visible(actor)
         })
@@ -289,6 +304,14 @@ fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
         .map(|flame| ObservedFlame {
             cell: flame.cell,
             remaining_ticks: u16::try_from(flame.expires_at.0.saturating_sub(view.tick.0)).unwrap(),
+        })
+        .collect();
+    parts.pickups = view
+        .pickups
+        .iter()
+        .map(|pickup| crate::cpu::ObservedPickup {
+            cell: pickup.cell,
+            kind: pickup.kind,
         })
         .collect();
     rebuild(parts)

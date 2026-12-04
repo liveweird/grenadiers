@@ -11,6 +11,7 @@ mod history;
 mod motion;
 mod navigation;
 mod pair;
+mod placement;
 mod program;
 mod recovery;
 mod rollout;
@@ -140,6 +141,12 @@ mod model_differential_tests;
 mod motion_budget_tests;
 #[cfg(test)]
 mod navigation_tests;
+#[cfg(test)]
+mod occupied_phase_tests;
+#[cfg(test)]
+mod occupied_rollout_tests;
+#[cfg(test)]
+mod occupied_search_tests;
 #[cfg(test)]
 mod origin_history_tests;
 #[cfg(test)]

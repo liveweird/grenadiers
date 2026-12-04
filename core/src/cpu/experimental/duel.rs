@@ -4,7 +4,7 @@ use crate::cpu::{MovementIntent, Observation, ObservedPickup, WorkBudget};
 use crate::game::{MovementTrace, PickupKind, SpeedLevel, Tick};
 
 use super::NoPlan;
-use super::damage::resolve_update_damage;
+use super::damage::{resolve_existing_flame_damage, resolve_newborn_flame_damage};
 use super::grace::BombGrace;
 use super::motion::Motion;
 use super::pair::MovementOrder;
@@ -26,6 +26,11 @@ pub(super) struct DuelMotion {
     pub(super) rival_range: u16,
     pub(super) own_upgrades: u16,
     pickups: Option<Vec<ObservedPickup>>,
+}
+
+pub(super) struct DuelTraces {
+    own: MovementTrace,
+    rival: MovementTrace,
 }
 
 impl DuelMotion {
@@ -78,6 +83,33 @@ impl DuelMotion {
         tick: Tick,
         work: &mut WorkBudget,
     ) -> Result<(), NoPlan> {
+        let traces = self.advance(
+            observation,
+            hazards,
+            scene,
+            own_intent,
+            rival_intent,
+            order,
+            tick,
+            work,
+        )?;
+        self.damage_existing(timeline, tick, &traces, work)?;
+        self.damage_newborn(timeline, tick, work)?;
+        self.finish_update(observation, timeline, order, tick, work)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn advance(
+        &mut self,
+        observation: &Observation,
+        hazards: &HazardForecast,
+        scene: &TacticalScene,
+        own_intent: MovementIntent,
+        rival_intent: MovementIntent,
+        order: MovementOrder,
+        tick: Tick,
+        work: &mut WorkBudget,
+    ) -> Result<DuelTraces, NoPlan> {
         let (own_trace, rival_trace) = match (self.own_alive, self.rival_alive) {
             (true, true) => advance_pair(
                 observation,
@@ -134,17 +166,55 @@ impl DuelMotion {
                 MovementTrace::new(self.rival.position),
             ),
         };
-        let deaths = resolve_update_damage(
+        Ok(DuelTraces {
+            own: own_trace,
+            rival: rival_trace,
+        })
+    }
+
+    pub(super) fn damage_existing(
+        &mut self,
+        timeline: &PhaseTimeline,
+        tick: Tick,
+        traces: &DuelTraces,
+        work: &mut WorkBudget,
+    ) -> Result<(), NoPlan> {
+        let deaths =
+            resolve_existing_flame_damage(timeline, tick, &traces.own, &traces.rival, work)?;
+        self.apply_deaths(deaths);
+        Ok(())
+    }
+
+    pub(super) fn damage_newborn(
+        &mut self,
+        timeline: &PhaseTimeline,
+        tick: Tick,
+        work: &mut WorkBudget,
+    ) -> Result<(), NoPlan> {
+        let deaths = resolve_newborn_flame_damage(
             timeline,
             tick,
-            &own_trace,
             self.own.position,
-            &rival_trace,
             self.rival.position,
             work,
         )?;
+        self.apply_deaths(deaths);
+        Ok(())
+    }
+
+    fn apply_deaths(&mut self, deaths: super::damage::DuelDeaths) {
         self.own_alive &= !deaths.own;
         self.rival_alive &= !deaths.rival;
+    }
+
+    pub(super) fn finish_update(
+        &mut self,
+        observation: &Observation,
+        timeline: &PhaseTimeline,
+        order: MovementOrder,
+        tick: Tick,
+        work: &mut WorkBudget,
+    ) -> Result<(), NoPlan> {
         self.collect_pickups(observation, timeline, order, tick, work)?;
         self.own_grace.retain_overlapping(self.own.position);
         self.rival_grace.retain_overlapping(self.rival.position);

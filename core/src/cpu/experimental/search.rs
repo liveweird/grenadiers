@@ -3,8 +3,10 @@ use crate::game::{Direction, Tick};
 
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
-use super::program::{OwnProgram, RivalProgram, bend_program, retreat_direction, root_direction};
-use super::recovery::search_continuation;
+use super::program::{
+    BendProgram, OwnProgram, RivalProgram, bend_program, retreat_direction, root_direction,
+};
+use super::recovery::{search_continuation, stationary_program_progresses};
 use super::rollout::{BranchResult, ScenarioCache, build_scenario, rollout_branch};
 use super::scene::TacticalScene;
 use super::scoring::{Score, score};
@@ -41,10 +43,35 @@ pub(super) fn search(
             work,
             &mut diagnostics,
         );
+        // A validated escape remains the fallback. Only a fully completed plant
+        // may interrupt a foreign-hazard program; ordinary movement keeps it.
+        if proposal.is_ok()
+            && continuation.owner != scene.own.id
+            && continuation.placed_at < continuation.started_at
+            && let Ok(completed) = search_inner(
+                observation,
+                scene,
+                execution_tick,
+                false,
+                work,
+                &mut diagnostics,
+            )
+            && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
+        {
+            diagnostics.work_spent = work.spent() - before;
+            return (Ok(completed.proposal), completed.continuation, diagnostics);
+        }
         diagnostics.work_spent = work.spent() - before;
         return (proposal, Some(continuation), diagnostics);
     }
-    let result = search_inner(observation, scene, execution_tick, work, &mut diagnostics);
+    let result = search_inner(
+        observation,
+        scene,
+        execution_tick,
+        true,
+        work,
+        &mut diagnostics,
+    );
     diagnostics.work_spent = work.spent() - before;
     let continuation = result
         .as_ref()
@@ -58,6 +85,7 @@ fn search_inner(
     observation: &Observation,
     scene: &TacticalScene,
     execution_tick: Tick,
+    allow_recovery: bool,
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Completed, NoPlan> {
@@ -65,21 +93,40 @@ fn search_inner(
     diagnostics.objective = goal.objective;
     diagnostics.objective_target = goal.target.and_then(crate::game::Position::cell);
     diagnostics.rival_reachable = goal.objective == super::Objective::Rival;
-    if matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
-        || !observation.parts().flames.is_empty()
-    {
-        return super::foreign_recovery::search_observed(
+    let occupied = has_observed_hazards(observation);
+    let empty = match build_scenario(observation, &[], work) {
+        Ok(scenario) => scenario,
+        Err(NoPlan::UnsupportedScene) if occupied && allow_recovery => {
+            return super::foreign_recovery::search_observed(
+                observation,
+                scene,
+                execution_tick,
+                goal,
+                work,
+                diagnostics,
+            );
+        }
+        Err(error) => return Err(error),
+    };
+    let fallback = if occupied && allow_recovery {
+        super::foreign_recovery::search_observed(
             observation,
             scene,
             execution_tick,
             goal,
             work,
             diagnostics,
-        );
-    }
-    let empty = build_scenario(observation, &[], work)?;
-    let retreat = retreat_direction(observation, scene.own.position, scene.rival.position, work)?;
-    let programs = [
+        )
+        .ok()
+    } else {
+        None
+    };
+    let retreat =
+        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
+            Ok(direction) => direction,
+            Err(error) => return fallback.ok_or(error),
+        };
+    let mut programs = [
         OwnProgram::Move(Direction::North),
         OwnProgram::Move(Direction::East),
         OwnProgram::Move(Direction::South),
@@ -89,6 +136,9 @@ fn search_inner(
         OwnProgram::Plant(Direction::South),
         OwnProgram::Plant(Direction::West),
     ];
+    if occupied {
+        programs.rotate_left(4);
+    }
     let mut best = None;
     let mut exhausted = false;
     let mut cache = ScenarioCache::default();
@@ -124,6 +174,21 @@ fn search_inner(
                     diagnostics.unsupported_branches.saturating_add(1)
             }
         }
+    }
+    if occupied && allow_recovery {
+        if let Some(completed) = best
+            && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
+        {
+            return Ok(completed);
+        }
+        if let Some(fallback) = fallback {
+            return Ok(fallback);
+        }
+        return Err(if exhausted {
+            NoPlan::WorkExhausted
+        } else {
+            NoPlan::NoCompletedCandidate
+        });
     }
     match best {
         Some(completed) => Ok(completed),
@@ -197,8 +262,35 @@ fn evaluate(
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<Completed>, NoPlan> {
-    let mut branches = Vec::with_capacity(4);
-    for rival in [RivalProgram::Continue, RivalProgram::Counter] {
+    let program = match program {
+        // A zero-length second leg reuses the admitted, canonical-deadline
+        // plant commitment. Its stop tail matches the actual rollout exactly.
+        OwnProgram::Plant(root) if has_observed_hazards(observation) => {
+            OwnProgram::BentPlant(BendProgram {
+                root,
+                turn: root,
+                switch_offset: 60,
+                end_offset: 60,
+            })
+        }
+        other => other,
+    };
+    if has_observed_hazards(observation)
+        && !stationary_program_progresses(
+            observation,
+            scene,
+            empty,
+            program,
+            execution_tick,
+            work,
+            diagnostics,
+        )?
+    {
+        return Ok(None);
+    }
+    let rivals = RivalProgram::hypotheses(has_observed_hazards(observation));
+    let mut branches = Vec::with_capacity(rivals.len() * 2);
+    for &rival in rivals {
         for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
             let Some(result) = rollout_branch(
                 observation,
@@ -245,6 +337,11 @@ fn evaluate(
         },
         continuation,
     }))
+}
+
+fn has_observed_hazards(observation: &Observation) -> bool {
+    matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
+        || !observation.parts().flames.is_empty()
 }
 
 pub(super) fn continuation(

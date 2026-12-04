@@ -44,8 +44,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     maps, with eight wins and no losses. Its gain is below five percentage points and its interval
     crosses zero; [retained comparisons](docs/history/cpu-search-development-2026-12-04.md) do not
     authorize promotion. Live Hard70 is unchanged.
-  - Extend joint prediction to supported foreign bombs/flames before allowing useful planting
-    on occupied boards; preserve E0 movement/damage/placement/pickup ordering and shared work limits.
+  - Delivered: phase-correct joint prediction and retained planting for supported foreign
+    bombs/flames, with explicit admission restrictions and the original shared work ceiling.
+    Compare the frozen extended candidate before changing the live policy.
+  - Generalize origin-aware occupied contexts to existing own bombs before relying on
+    extra-capacity pickup pressure; preserve real accepted-input binding and complete escapes.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics
     and isolated resource measurement before candidate freeze and untouched held-out evaluation.
     Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.

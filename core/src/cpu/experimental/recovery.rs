@@ -4,7 +4,7 @@ use crate::game::{Direction, Tick};
 
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
-use super::program::{RivalProgram, rival_intent};
+use super::program::{OwnProgram, RivalProgram, own_intent, rival_intent};
 use super::rollout::BranchResult;
 use super::scene::TacticalScene;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
@@ -19,24 +19,32 @@ pub(super) fn search_continuation(
 ) -> Result<Proposal, NoPlan> {
     let scenario = build_observed_scenario(observation, work)?;
     diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(3);
-    if continuation.placed_at < continuation.started_at
-        && !stationary_commitment_progresses(
+    let stationary = if matches!(
+        continuation.movement_at(execution_tick),
+        crate::cpu::MovementIntent::Direction(_)
+    ) {
+        let endpoint = stationary_endpoint(
             observation,
             scene,
             &scenario,
-            continuation,
             execution_tick,
             work,
             diagnostics,
+            |tick| continuation.movement_at(tick),
         )?
-    {
-        return Err(NoPlan::NoCompletedCandidate);
-    }
+        .ok_or(NoPlan::NoCompletedCandidate)?;
+        if endpoint == scene.own.position && continuation.placed_at < continuation.started_at {
+            return Err(NoPlan::NoCompletedCandidate);
+        }
+        Some(endpoint)
+    } else {
+        None
+    };
     for (rival, order) in [
         (RivalProgram::Continue, MovementOrder::OwnFirst),
         (RivalProgram::Continue, MovementOrder::RivalFirst),
     ] {
-        if rollout_continuation(
+        let Some(result) = rollout_continuation(
             observation,
             scene,
             &scenario,
@@ -47,7 +55,11 @@ pub(super) fn search_continuation(
             work,
             diagnostics,
         )?
-        .is_none()
+        else {
+            return Err(NoPlan::NoCompletedCandidate);
+        };
+        if stationary == Some(scene.own.position)
+            && result.own_committed_endpoint != scene.own.position
         {
             return Err(NoPlan::NoCompletedCandidate);
         }
@@ -78,8 +90,49 @@ pub(super) fn stationary_commitment_progresses(
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<bool, NoPlan> {
+    stationary_endpoint(
+        observation,
+        scene,
+        scenario,
+        execution_tick,
+        work,
+        diagnostics,
+        |tick| continuation.movement_at(tick),
+    )
+    .map(|endpoint| endpoint.is_some_and(|position| position != scene.own.position))
+}
+
+pub(super) fn stationary_program_progresses(
+    observation: &Observation,
+    scene: &TacticalScene,
+    scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
+    program: OwnProgram,
+    execution_tick: Tick,
+    work: &mut WorkBudget,
+    diagnostics: &mut Diagnostics,
+) -> Result<bool, NoPlan> {
+    stationary_endpoint(
+        observation,
+        scene,
+        scenario,
+        execution_tick,
+        work,
+        diagnostics,
+        |tick| own_intent(program, tick.0 - execution_tick.0, None),
+    )
+    .map(|endpoint| endpoint.is_some_and(|position| position != scene.own.position))
+}
+
+fn stationary_endpoint(
+    observation: &Observation,
+    scene: &TacticalScene,
+    scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
+    execution_tick: Tick,
+    work: &mut WorkBudget,
+    diagnostics: &mut Diagnostics,
+    movement_at: impl Fn(Tick) -> crate::cpu::MovementIntent,
+) -> Result<Option<crate::game::Position>, NoPlan> {
     let mut duel = DuelMotion::new(scene, 0);
-    let start = duel.own.position;
     for offset in 0..3 {
         let tick = Tick(
             execution_tick
@@ -92,7 +145,7 @@ pub(super) fn stationary_commitment_progresses(
             scenario.hazards(),
             scenario.timeline(),
             scene,
-            continuation.movement_at(tick),
+            movement_at(tick),
             crate::cpu::MovementIntent::Stop,
             MovementOrder::RivalFirst,
             tick,
@@ -100,10 +153,10 @@ pub(super) fn stationary_commitment_progresses(
         )?;
         diagnostics.model_updates = diagnostics.model_updates.saturating_add(1);
         if !duel.own_alive {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(duel.own.position != start)
+    Ok(Some(duel.own.position))
 }
 
 #[allow(clippy::too_many_arguments)]

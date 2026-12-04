@@ -64,6 +64,8 @@ pub(super) struct VisibleActorDiagnostic {
     id: u32,
     seat: String,
     position: [i32; 2],
+    heading: String,
+    speed: String,
     alive: bool,
 }
 
@@ -173,6 +175,8 @@ impl Collector {
                         id: actor.id.0,
                         seat: format!("{:?}", actor.seat),
                         position: [actor.position.x, actor.position.y],
+                        heading: format!("{:?}", actor.heading),
+                        speed: format!("{:?}", actor.speed),
                         alive: actor.alive,
                     }),
                     ObservedActor::Hidden { .. } => None,

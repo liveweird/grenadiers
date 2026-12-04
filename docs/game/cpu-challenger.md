@@ -246,3 +246,16 @@ Pair contenders on complete case keys, aggregate within maps and expose duplicat
 trajectories instead of treating seed labels as independence. Keep cold held-out maps untouched
 until candidate freeze. This laboratory still requires authentic production-worker integration,
 broader mechanics and human acceptance before promotion.
+
+Run the opt-in release comparison with
+`python3 scripts/measure-cpu-league.py --release --output target/cpu-league.json`.
+The wrapper freezes a content-addressed executable and records source, toolchain and report
+identity. `measure-cpu-search.py` retains the earlier asymmetric capability screen; its results
+must not be treated as equal-delivery league evidence.
+
+Current laboratory fields disclose raw stationary updates separately from non-exempt stalls.
+Search cost includes decision/history work; authentic reference cost covers worker execution
+and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
+Optional bounded death traces are evaluator diagnostics, never controller observations, and are
+omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
+[dated development comparisons](../history/cpu-search-development-2026-12-04.md) for retained evidence.

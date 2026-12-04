@@ -67,3 +67,26 @@ deaths on the old model and survive with the third candidate. The original full 
 in natural timeout draws, shadow/replay exact, with physical-subset fingerprints
 `81c193b4dd1c0b7d` and `dd0084adc2280bc9`. Selected diagnostic logs alone lack embedded binary
 provenance; the complete matrix binds its immutable executable and independently covers those cases.
+
+## Comparison-lab release acceptance
+
+Candidate `fbf0f88f98c72918c899610b8fac16cdea7d3410` isolates the adapter, authentic equal-delivery
+league, measurement wrappers and bounded diagnostics. Core/server/scripts match the measured
+clean candidate exactly; package-version and documentation edits do not change policy behavior.
+Independent review covered the controller/evaluator boundary, ordinary input provenance, work/
+timing scopes, continuation lifecycles, parser validation and the recomputed development result.
+
+- Native server feature tests: debug/release 37/37 each, with five intentional opt-in ignores;
+  strict all-targets Clippy, formatting, repository and both Python parser checks pass.
+- Distinct Docker Linux server feature tests: 37/37, five opt-in ignores. Core Linux 75/75 is
+  reused from the identical v1.3.46 model rather than repeated.
+- Accepted production image:
+  `sha256:4686a95cc5a61370768660b3641c1c5ceaa2862ca44b5d3d2d28b552987456ba`.
+- Server SHA-256: `4f19d22a1e4ac7b52c322a1672c5775d48e7a175fdbf794aad27d1e5bb414b66`.
+- Exact-image native multiplayer 2/2; health/readiness and isolated Kubernetes probes/image/
+  binary identity pass. Preview, namespace and exported scan image removed.
+- Pinned Trivy reports zero fixable HIGH/CRITICAL vulnerabilities. Ten web assets equal v1.3.46;
+  unchanged frontend/browser, default gameplay and dependency acceptance is reused.
+
+Artifacts: `target/cpu-lab47-*`. This is source/local-image distribution; no hosted deployment or
+stronger live policy is claimed.

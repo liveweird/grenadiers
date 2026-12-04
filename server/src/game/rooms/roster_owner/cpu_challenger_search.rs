@@ -218,6 +218,10 @@ impl SearchController {
             execution_tick,
             &mut work,
         );
+        self.history
+            .as_mut()
+            .expect("ingested search history")
+            .remember_decision(&decision);
         if repeated_position
             && decision.diagnostics.completed_candidates > 0
             && self.repeated_stall_traces.len() < MAX_STALL_TRACES

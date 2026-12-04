@@ -44,8 +44,20 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     maps, with eight wins and no losses. Its gain is below five percentage points and its interval
     crosses zero; [retained comparisons](docs/history/cpu-search-development-2026-12-04.md) do not
     authorize promotion. Live Hard70 is unchanged.
-  - Extend joint prediction to supported foreign bombs/flames before allowing useful planting
-    on occupied boards; preserve E0 movement/damage/placement/pickup ordering and shared work limits.
+  - Candidate work: phase-correct joint prediction and retained planting for supported foreign
+    bombs/flames, with explicit admission restrictions and the original shared work ceiling.
+    Keep [draft PR #378](https://github.com/liveweird/grenadiers/pull/378) unmerged until its
+    survival regression is fixed; prepared version 1.3.48 is not a published release.
+    The extended candidate is rejected: 2 wins/14 draws/48 losses, score 0.140625 versus Hard70's
+    0.515625. Preserve the 75-test variant as the best measured search result and diagnose the
+    extended policy's deaths before widening mechanics or training more. See the
+    [retained comparison](docs/history/cpu-search-development-2026-12-04.md).
+    Fix the proven map-17 certification seam: all six branches stop at predicted rival death
+    at tick 619 and never check the pending own explosion at 640. Require an independent full
+    own-bomb escape/safety suffix before accepting that predicted win; preserve true same-tick
+    terminal value semantics, physical survival regressions and the full work cap.
+  - Generalize origin-aware occupied contexts to existing own bombs before relying on
+    extra-capacity pickup pressure; preserve real accepted-input binding and complete escapes.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics
     and isolated resource measurement before candidate freeze and untouched held-out evaluation.
     Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.

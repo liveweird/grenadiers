@@ -1,4 +1,10 @@
 mod cpu;
+mod cpu_output;
+pub(super) use cpu_output::fatal;
+
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "driver/experiment_tests.rs"]
+mod experiment_tests;
 
 use std::sync::Arc;
 
@@ -37,6 +43,8 @@ pub(super) struct Driver {
     pub(super) cpu_stationary: [bool; 4],
     pub(super) next_cpu: usize,
     pub(super) publication_sequence: Option<u64>,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    experiment_output: cpu_output::ExperimentOutput,
     #[cfg(test)]
     pub(super) continuation_rejections: [bool; 2],
 }
@@ -66,6 +74,8 @@ impl Driver {
             cpu_stationary: [true; 4],
             next_cpu: 0,
             publication_sequence: Some(0),
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            experiment_output: cpu_output::ExperimentOutput::new(),
             #[cfg(test)]
             continuation_rejections: [false; 2],
         }
@@ -98,7 +108,7 @@ impl Driver {
                 reply,
             } => {
                 let result = self.action(binding, &room_id, round_id, action, now);
-                let fatal_error = result.err().filter(|error| fatal(*error));
+                let fatal_error = result.err().filter(|error| cpu_output::fatal(*error));
                 let _ = reply.send(result.map_err(map_runtime_error));
                 fatal_error.map_or(Ok(()), Err)
             }
@@ -110,7 +120,7 @@ impl Driver {
                 reply,
             } => {
                 let result = self.lair_settings(binding, &room_id, round_id, action, now);
-                let fatal_error = result.err().filter(|error| fatal(*error));
+                let fatal_error = result.err().filter(|error| cpu_output::fatal(*error));
                 let _ = reply.send(result.map_err(map_runtime_error));
                 fatal_error.map_or(Ok(()), Err)
             }
@@ -387,13 +397,4 @@ impl Driver {
             }
         }
     }
-}
-
-pub(super) const fn fatal(error: RosterRuntimeError) -> bool {
-    matches!(
-        error,
-        RosterRuntimeError::CapacityReached
-            | RosterRuntimeError::Publication
-            | RosterRuntimeError::SeedUnavailable
-    )
 }

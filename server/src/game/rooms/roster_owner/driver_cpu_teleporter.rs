@@ -58,8 +58,7 @@ impl Driver {
                 let result = if rejected {
                     Err(RosterRuntimeError::InvalidPhase)
                 } else {
-                    self.runtime
-                        .submit_cpu_intent(seat, epoch, RosterAction::Movement(direction))
+                    self.submit_cpu_output(seat, epoch, RosterAction::Movement(direction))
                 };
                 if is_stop {
                     // This real clear is the event sealed by the Stop token,
@@ -115,9 +114,7 @@ impl Driver {
     fn fail_teleporter(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
         let seat = self.cpus[index].seat();
         let epoch = self.runtime.lifecycle().round_attempt();
-        let result = self
-            .runtime
-            .submit_cpu_intent(seat, epoch, RosterAction::Movement(None));
+        let result = self.submit_cpu_output(seat, epoch, RosterAction::Movement(None));
         self.runtime.stop_seat_inputs(seat);
         #[cfg(test)]
         trace(TeleporterOwnerTrace::Fence {

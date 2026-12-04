@@ -97,6 +97,19 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.44 — 2026-12-04
+
+Add the default-disabled authentic-controller output sink for ordinary human-action laboratory
+comparisons. Production controller authorization, gameplay and live Hard70 remain unchanged.
+See the [dated output-boundary record](history/cpu-reference-output-2026-12-04.md).
+
+- Candidate: `6ed25c197917e9ec5ccb71d54029ff97ebe5a231`; final edits update evidence only.
+- Image: `sha256:776cc918e0c6290c55869cf67d613156f8a7b8edbc71ea40ff9fd965f29a71bd`.
+  Server SHA-256: `b390e7465bbe3f6a42da4fd33b94d8da54bd48488faf2ddecca02cfae802ffbb`.
+- Independent review, repository/400-line gate, normal/feature strict lint, default Driver 3/3,
+  feature debug/release and Linux 4/4, native multiplayer 2/2, isolated Kubernetes and pinned scan pass.
+- Ten web assets equal v1.3.43. Reuse unchanged frontend/browser/gameplay/dependency acceptance.
+
 ## v1.3.43 — 2026-12-04
 
 Add the nondefault fair tactical-model foundation with confirmed own history, swept fixed-point

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.44 — 2026-12-04
+
+- Add an optional test-only output sink that preserves authentic reference CPU controllers while recording ordinary human actions for fair laboratory comparisons. Live CPU behavior is unchanged.
+
 ## 1.3.43 — 2026-12-04
 
 - Add an optional fair tactical-model foundation with bounded accepted-input history, fixed-point motion, swept reservations and guarded bombing candidates. Production CPU behavior is unchanged.

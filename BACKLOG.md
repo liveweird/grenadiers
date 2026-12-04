@@ -37,6 +37,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     live Hard70 remains unchanged.
   - Delivered: bounded fair observation/history and fixed-point tactical-model foundation.
     Full bomb-cycle search, equal-delivery league and promotion remain experimental work.
+  - Delivered: default-disabled authentic-controller output sink for human-action laboratory
+    comparisons; production controller authorization and live Hard70 remain unchanged.
   - Freeze held-out maps, opponent mixtures and reports for wins/draws, stalls, avoidable
     deaths, useful bombing, pickups and bounded decision cost; distinguish tactical choices
     from admission/safety-veto failures.

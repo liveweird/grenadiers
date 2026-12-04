@@ -5,7 +5,7 @@ use grenadiers_core::{
     room::MatchPhase,
 };
 
-use super::{Driver, fatal};
+use super::{Driver, cpu_output::fatal};
 use crate::game::rooms::{
     cpu::{AcceptedPlan, ContactStatus, ContinuationService},
     roster_runtime::{RosterAction, RosterRuntimeError},
@@ -70,10 +70,7 @@ impl Driver {
                     self.fail_continuation(index)?;
                     return Ok(true);
                 }
-                match self
-                    .runtime
-                    .submit_cpu_intent(seat, epoch, RosterAction::Movement(direction))
-                {
+                match self.submit_cpu_output(seat, epoch, RosterAction::Movement(direction)) {
                     Ok(_) => {}
                     Err(error) if fatal(error) => {
                         self.fail_continuation(index)?;
@@ -110,8 +107,7 @@ impl Driver {
         let result = if reject_stop {
             Err(RosterRuntimeError::InvalidPhase)
         } else {
-            self.runtime
-                .submit_cpu_intent(seat, epoch, RosterAction::Movement(None))
+            self.submit_cpu_output(seat, epoch, RosterAction::Movement(None))
         };
         self.runtime.stop_seat_inputs(seat);
         self.cpus[index].finish_continuation_fence();
@@ -132,10 +128,7 @@ impl Driver {
         let epoch = self.runtime.lifecycle().round_attempt();
         let movement = movement(plan.intent.movement);
         let has_route = plan.has_route();
-        match self
-            .runtime
-            .submit_cpu_intent(seat, epoch, RosterAction::Movement(movement))
-        {
+        match self.submit_cpu_output(seat, epoch, RosterAction::Movement(movement)) {
             Ok(_) => {}
             Err(error) if fatal(error) => return Err(error),
             Err(_) => {
@@ -179,10 +172,7 @@ impl Driver {
         let seat = self.cpus[index].seat();
         let tick = self.runtime.lifecycle().tick();
         let epoch = self.runtime.lifecycle().round_attempt();
-        match self
-            .runtime
-            .submit_cpu_intent(seat, epoch, RosterAction::Movement(None))
-        {
+        match self.submit_cpu_output(seat, epoch, RosterAction::Movement(None)) {
             Ok(_) => {}
             Err(error) if fatal(error) => return Err(error),
             Err(_) => return Ok(()),
@@ -206,17 +196,14 @@ impl Driver {
             return Ok(None);
         };
         let seat = self.cpus[index].seat();
-        let Some(id) = self.runtime.next_cpu_manual_action(seat) else {
+        let Some(id) = self.next_cpu_manual_action(seat) else {
             return Ok(None);
         };
         let action = match manual {
             ManualIntent::Bomb => RosterAction::Bomb(id),
             ManualIntent::Equipment => RosterAction::Equipment(id),
         };
-        match self
-            .runtime
-            .submit_cpu_intent(seat, self.runtime.lifecycle().round_attempt(), action)
-        {
+        match self.submit_cpu_output(seat, self.runtime.lifecycle().round_attempt(), action) {
             Ok(_) => Ok(Some(manual)),
             Err(error) if fatal(error) => Err(error),
             Err(_) => Ok(None),
@@ -231,7 +218,7 @@ impl Driver {
         let seat = self.cpus[index].seat();
         let tick = self.runtime.lifecycle().tick();
         let direction = movement(plan.intent.movement);
-        match self.runtime.submit_cpu_intent(
+        match self.submit_cpu_output(
             seat,
             self.runtime.lifecycle().round_attempt(),
             RosterAction::Movement(direction),
@@ -260,7 +247,7 @@ impl Driver {
         if !self.cpu_stop_at[seat.index()].is_some_and(|deadline| tick >= deadline) {
             return Ok(());
         }
-        match self.runtime.submit_cpu_intent(
+        match self.submit_cpu_output(
             seat,
             self.runtime.lifecycle().round_attempt(),
             RosterAction::Movement(None),
@@ -292,10 +279,7 @@ impl Driver {
             return Ok(());
         };
         let direction = movement(command.movement());
-        match self
-            .runtime
-            .submit_cpu_intent(seat, epoch, RosterAction::Movement(direction))
-        {
+        match self.submit_cpu_output(seat, epoch, RosterAction::Movement(direction)) {
             Ok(_) => {}
             Err(error) if fatal(error) => return Err(error),
             Err(_) => {

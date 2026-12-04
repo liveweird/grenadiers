@@ -1,0 +1,55 @@
+# Local CPU learning tools
+
+Use this isolated environment for the approved offline pilot. It is not a production dependency.
+Python 3.12 and Apple Silicon macOS 14+ match the checked wheel set; other platforms need a
+separately resolved and reviewed lock. Follow the [bridge contract](BRIDGE.md) and
+[experiment limits](../../docs/game/cpu-challenger.md).
+
+```sh
+UV_CACHE_DIR="$PWD/target/cpu-learning-uv-cache" uv venv --python 3.12 .local-checkpoints/cpu-learning-venv
+UV_CACHE_DIR="$PWD/target/cpu-learning-uv-cache" uv pip install --python .local-checkpoints/cpu-learning-venv/bin/python --require-hashes --only-binary=:all: -r experiments/cpu-learning/requirements.lock
+.local-checkpoints/cpu-learning-venv/bin/python -B -m unittest discover -s experiments/cpu-learning
+```
+
+The Gymnasium adapter validates features and distinguishes natural termination from measurement
+truncation. Its JSON-lines transport has bounded responses, deadlines and task-owned process
+cleanup. Unit tests use short-lived local child processes and fake environment responses; these
+checks do not establish Rust integration, training throughput or learned strength.
+
+Pins: Stable-Baselines3 2.9.2, PyTorch 2.15.0 and their hash-locked dependencies. Regenerate for the
+same target with `MACOSX_DEPLOYMENT_TARGET=14.0 uv pip compile --python-version 3.12 --python-platform
+aarch64-apple-darwin --generate-hashes --only-binary=:all:` followed by the lock output/input paths.
+Use the [supported custom environment interface](https://stable-baselines3.readthedocs.io/en/v2.9.2/guide/custom_env.html),
+[Gymnasium termination contract](https://gymnasium.farama.org/api/env/) and
+[uv platform-target settings](https://docs.astral.sh/uv/reference/cli/). Prefer the maintained
+PPO implementation to a new optimizer implementation. Keep model/checkpoint/output files under
+ignored target/ paths; never load an untrusted checkpoint.
+
+## Run the initial pilot
+
+Build the opt-in server tests once and copy the selected test executable before running a
+long experiment; concurrent Cargo work must not replace the executable used by the learner.
+The reference measurement wrapper records the test-binary path and SHA-256:
+
+```sh
+python3 -B scripts/measure-cpu-challenger.py --release --output target/cpu-learning-build.json
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/check_training.py --help
+```
+
+Run `experiments/cpu-learning/check_training.py --engine-binary <copied-test-binary>` using the
+isolated interpreter to exercise three short real-engine seeds and reload their checkpoints.
+Then start the bounded initial tranche from the repository root:
+
+```sh
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/train.py --engine-binary <copied-test-binary> --output target/cpu-learning-pilot --seconds 600 --samples-per-seed 100000
+```
+
+The output path must be new. A parent process-group watchdog hard-limits the entire worker;
+parent clock deadlines include imports and model startup. Every engine input reserves a decision
+slot, every optimizer step checks time, and checkpoint acceptance follows verified engine exit.
+Exit 125 preserves an incomplete tranche; 124 records a hard deadline. Neither is completion.
+The canonical cohort and its frozen hash are mandatory; alternate/relabeled splits are rejected.
+Actor/environment RNG seeds are separate. Heldout maps are never used by this trainer.
+
+Training outcomes and structural actor-operation estimates do not establish strength or live
+worker-budget acceptance. Evaluate frozen checkpoints independently before any promotion.

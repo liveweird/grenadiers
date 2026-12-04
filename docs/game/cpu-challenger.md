@@ -157,7 +157,7 @@ Acceptance: deterministic smoke and exact shadow/Replay43; hidden-state equivale
 and accepted-but-absent Bomb; upgrade exposure; differential motion/blast/chain; stale identity,
 delayed/missing publication and budget exhaustion. Run focused feature tests, debug/release,
 strict lint and repository gates without weakened thresholds. Expensive episodes remain opt-in.
-Planned commands become available only after wiring:
+Opt-in test commands:
 `cargo test -p grenadiers-core --features cpu-experiments cpu::experimental --lib` and
 `cargo test -p grenadiers-server --features cpu-experiments cpu_challenger --lib`.
 Promotion additionally requires broader mechanics, real worker load and human playtesting.
@@ -165,3 +165,6 @@ Rollback before promotion disables the experiment; live Hard70 stays unchanged.
 
 The optional [local learning bridge](cpu-learning-bridge.md) defines stepped ordinary inputs,
 fair feature encoding and exact capped observations. It is not enabled in the production image.
+
+The [dated model-foundation record](../history/cpu-tactical-kernel-2026-12-04.md) describes the
+initial bounded motion/history snapshot and its explicit experimental limits.

@@ -1,0 +1,94 @@
+//! Offline-only bounded challenger over fair CPU observations.
+
+mod hazard;
+mod history;
+mod motion;
+mod pair;
+mod scene;
+mod search;
+
+pub use history::{History, HistoryError, OwnAdmission};
+pub(crate) use scene::{SceneError, TacticalScene};
+
+use crate::cpu::{Intent, Observation, WorkBudget};
+use crate::game::Tick;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    pub intent: Intent,
+    pub hold_ticks: u8,
+    pub execution_tick: Tick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPlan {
+    UnsupportedScene,
+    UnconfirmedStop,
+    NoCompletedCandidate,
+    WorkExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub work_spent: u32,
+    pub completed_candidates: u16,
+    pub model_updates: u32,
+    pub unsupported_branches: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub proposal: Result<Proposal, NoPlan>,
+    pub diagnostics: Diagnostics,
+}
+
+pub fn decide(
+    observation: &Observation,
+    history: &History,
+    _execution_tick: Tick,
+    work: &mut WorkBudget,
+) -> Decision {
+    let before = work.spent();
+    if observation.parts().tick.0.checked_add(1).map(Tick) != Some(_execution_tick)
+        || _execution_tick.0.checked_add(210).is_none()
+        || observation.parts().tick.0.checked_add(256).is_none()
+    {
+        return Decision {
+            proposal: Err(NoPlan::UnsupportedScene),
+            diagnostics: Diagnostics::default(),
+        };
+    }
+    let (proposal, mut diagnostics) = TacticalScene::new(observation, history, work).map_or_else(
+        |error| {
+            (
+                Err(match error {
+                    SceneError::Unsupported => NoPlan::UnsupportedScene,
+                    SceneError::UnconfirmedStop => NoPlan::UnconfirmedStop,
+                    SceneError::WorkExhausted => NoPlan::WorkExhausted,
+                }),
+                Diagnostics::default(),
+            )
+        },
+        |scene| search::search(observation, &scene, _execution_tick, work),
+    );
+    diagnostics.work_spent = work.spent() - before;
+    Decision {
+        proposal,
+        diagnostics,
+    }
+}
+
+#[cfg(test)]
+mod history_budget_tests;
+#[cfg(test)]
+mod model_differential_tests;
+#[cfg(test)]
+mod motion_budget_tests;
+#[cfg(test)]
+mod origin_history_tests;
+#[cfg(test)]
+mod search_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod turn_trace_tests;

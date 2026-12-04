@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.43 — 2026-12-04
+
+- Add an optional fair tactical-model foundation with bounded accepted-input history, fixed-point motion, swept reservations and guarded bombing candidates. Production CPU behavior is unchanged.
+
 ## 1.3.42 — 2026-12-04
 
 - Add isolated, hash-locked local PPO tooling, hard training/process limits and a frozen development screen. Record the initial three-seed result without promoting a new live CPU.

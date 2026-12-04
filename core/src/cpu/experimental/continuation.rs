@@ -8,6 +8,7 @@ pub struct EscapeContinuation {
     pub(crate) bomb_cell: CellId,
     pub(crate) bomb_range: u16,
     pub(crate) placed_at: Tick,
+    pub(crate) started_at: Tick,
     pub(crate) root: Direction,
     pub(crate) turn: Direction,
     pub(crate) switch_at: Tick,
@@ -34,7 +35,7 @@ impl EscapeContinuation {
         position: Position,
         speed: SpeedLevel,
     ) -> Option<u16> {
-        if speed != self.speed || tick < self.placed_at || tick > self.retire_at {
+        if speed != self.speed || tick < self.started_at || tick > self.retire_at {
             return None;
         }
         let movement = self.movement_at(tick);
@@ -48,7 +49,7 @@ impl EscapeContinuation {
         if !centered_transverse {
             return None;
         }
-        let updates = tick.0.checked_sub(self.placed_at.0)?.checked_add(1)?;
+        let updates = tick.0.checked_sub(self.started_at.0)?.checked_add(1)?;
         let total = u64::from(self.initial_residual)
             .checked_add(updates.checked_mul(u64::from(speed.units_per_second()))?)?;
         u16::try_from(total % u64::from(TICKS_PER_SECOND)).ok()

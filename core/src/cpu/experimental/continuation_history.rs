@@ -19,6 +19,12 @@ impl History {
         if self.active_continuation == Some(continuation) {
             self.expected_continuation_admission =
                 Some((proposal.execution_tick, proposal.intent.movement));
+        } else if continuation.placed_at < continuation.started_at {
+            self.proposed_continuation = None;
+            self.active_continuation = Some(continuation);
+            self.continuation_observed_at = proposal.execution_tick.0.checked_sub(1).map(Tick);
+            self.expected_continuation_admission =
+                Some((proposal.execution_tick, proposal.intent.movement));
         } else {
             self.proposed_continuation = Some(continuation);
         }
@@ -50,7 +56,7 @@ impl History {
                     == Some(true);
             if !cadence_matches
                 || !admission_matches
-                || owner != active.owner
+                || (active.placed_at == active.started_at && owner != active.owner)
                 || tick > active.retire_at
                 || !hazard_matches(active, bombs, visible_flames)
             {
@@ -63,16 +69,18 @@ impl History {
         let Some(proposed) = self.proposed_continuation else {
             return;
         };
-        if tick.0.checked_sub(proposed.placed_at.0) != Some(2) {
-            if tick >= proposed.placed_at {
+        if tick.0.checked_sub(proposed.started_at.0) != Some(2) {
+            if tick >= proposed.started_at {
                 self.proposed_continuation = None;
             }
             return;
         }
+        let own_plant = proposed.owner == owner;
         let admitted =
-            self.effective_admission(proposed.placed_at)
+            self.effective_admission(proposed.started_at)
                 .is_some_and(|(movement, bomb)| {
-                    movement == Some(MovementIntent::Direction(proposed.root)) && bomb
+                    movement == Some(MovementIntent::Direction(proposed.root))
+                        && (!own_plant || bomb)
                 });
         let placed = matches!(bombs, BombKnowledge::Visible(bombs) if bombs.iter().any(|bomb| {
             bomb.owner == proposed.owner
@@ -81,7 +89,7 @@ impl History {
                 && bomb.range == proposed.bomb_range
         }));
         self.proposed_continuation = None;
-        if admitted && placed && owner == proposed.owner {
+        if admitted && placed && (!own_plant || owner == proposed.owner) {
             self.active_continuation = Some(proposed);
             self.continuation_observed_at = Some(tick);
             self.expected_continuation_admission = None;

@@ -194,14 +194,21 @@ fn observed_bomb_recovery_keeps_completed_escape_when_later_direction_exhausts()
         decision.proposal.is_ok(),
         "a completed escape is a valid fallback"
     );
+    for limit in [13_221, 13_222] {
+        let boundary = decide(&observed, &history, Tick(15), &mut WorkBudget::new(limit));
+        assert!(
+            boundary.diagnostics.completed_candidates == 0 || boundary.proposal.is_ok(),
+            "completed fallback lost at budget {limit}: {boundary:?}"
+        );
+    }
 }
 
 #[test]
-fn observed_bomb_recovery_keeps_best_when_later_scoring_exhausts() {
+fn observed_bomb_recovery_keeps_best_when_later_work_exhausts() {
     let (observed, history) = own_bomb_recovery_fixture();
     let decision = decide(&observed, &history, Tick(15), &mut WorkBudget::new(17_720));
     assert!(decision.diagnostics.completed_candidates > 0);
-    assert_eq!(decision.diagnostics.score_exhaustions, 1);
+    assert_eq!(decision.diagnostics.work_spent, 17_720);
     assert!(decision.proposal.is_ok());
 }
 

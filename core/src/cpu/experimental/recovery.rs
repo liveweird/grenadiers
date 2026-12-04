@@ -4,13 +4,10 @@ use crate::game::{Direction, Tick};
 
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
-use super::program::{OwnProgram, RivalProgram, approach_direction, own_intent, rival_intent};
+use super::program::{RivalProgram, rival_intent};
 use super::rollout::BranchResult;
 use super::scene::TacticalScene;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
-
-const END_OFFSET: u64 = 222;
-const REENGAGE_OFFSET: u64 = 210;
 
 pub(super) fn search_continuation(
     observation: &Observation,
@@ -21,14 +18,31 @@ pub(super) fn search_continuation(
     diagnostics: &mut Diagnostics,
 ) -> Result<Proposal, NoPlan> {
     let scenario = build_observed_scenario(observation, work)?;
-    diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(2);
-    for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
+    diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(3);
+    if continuation.placed_at < continuation.started_at
+        && !stationary_commitment_progresses(
+            observation,
+            scene,
+            &scenario,
+            continuation,
+            execution_tick,
+            work,
+            diagnostics,
+        )?
+    {
+        return Err(NoPlan::NoCompletedCandidate);
+    }
+    for (rival, order) in [
+        (RivalProgram::Continue, MovementOrder::OwnFirst),
+        (RivalProgram::Continue, MovementOrder::RivalFirst),
+    ] {
         if rollout_continuation(
             observation,
             scene,
             &scenario,
             continuation,
             execution_tick,
+            rival,
             order,
             work,
             diagnostics,
@@ -55,6 +69,43 @@ pub(super) fn search_continuation(
     })
 }
 
+pub(super) fn stationary_commitment_progresses(
+    observation: &Observation,
+    scene: &TacticalScene,
+    scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
+    continuation: EscapeContinuation,
+    execution_tick: Tick,
+    work: &mut WorkBudget,
+    diagnostics: &mut Diagnostics,
+) -> Result<bool, NoPlan> {
+    let mut duel = DuelMotion::new(scene, 0);
+    let start = duel.own.position;
+    for offset in 0..3 {
+        let tick = Tick(
+            execution_tick
+                .0
+                .checked_add(offset)
+                .ok_or(NoPlan::UnsupportedScene)?,
+        );
+        duel.step(
+            observation,
+            scenario.hazards(),
+            scenario.timeline(),
+            scene,
+            continuation.movement_at(tick),
+            crate::cpu::MovementIntent::Stop,
+            MovementOrder::RivalFirst,
+            tick,
+            work,
+        )?;
+        diagnostics.model_updates = diagnostics.model_updates.saturating_add(1);
+        if !duel.own_alive {
+            return Ok(false);
+        }
+    }
+    Ok(duel.own.position != start)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rollout_continuation(
     observation: &Observation,
@@ -62,6 +113,7 @@ fn rollout_continuation(
     scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
     continuation: EscapeContinuation,
     execution_tick: Tick,
+    rival_program: RivalProgram,
     order: MovementOrder,
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
@@ -78,7 +130,7 @@ fn rollout_continuation(
             scene,
             continuation.movement_at(tick),
             rival_intent(
-                RivalProgram::Continue,
+                rival_program,
                 local_offset,
                 scene.rival.heading,
                 Direction::North,
@@ -141,23 +193,16 @@ pub(super) fn rollout_observed(
     scene: &TacticalScene,
     scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
     execution_tick: Tick,
-    direction: Direction,
+    continuation: EscapeContinuation,
+    rival_program: RivalProgram,
     order: MovementOrder,
-    strategic_target: Option<crate::game::Position>,
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<BranchResult>, NoPlan> {
-    let program = OwnProgram::Plant(direction);
     let mut duel = DuelMotion::new(scene, 0);
-    let mut reengage = None;
     let mut own_committed_endpoint = duel.own.position;
-    for offset in 0..=END_OFFSET {
-        if offset == REENGAGE_OFFSET {
-            reengage = approach_direction(
-                duel.own.position,
-                strategic_target.unwrap_or(duel.rival.position),
-            );
-        }
+    let mut offset = 0;
+    loop {
         let tick = Tick(
             execution_tick
                 .0
@@ -169,13 +214,8 @@ pub(super) fn rollout_observed(
             scenario.hazards(),
             scenario.timeline(),
             scene,
-            own_intent(program, offset, reengage),
-            rival_intent(
-                RivalProgram::Continue,
-                offset,
-                scene.rival.heading,
-                Direction::North,
-            ),
+            continuation.movement_at(tick),
+            rival_intent(rival_program, offset, scene.rival.heading, Direction::North),
             order,
             tick,
             work,
@@ -190,8 +230,11 @@ pub(super) fn rollout_observed(
         if !duel.rival_alive {
             return Ok(Some(result(&duel, true, own_committed_endpoint)));
         }
+        if tick == continuation.retire_at {
+            return Ok(Some(result(&duel, false, own_committed_endpoint)));
+        }
+        offset += 1;
     }
-    Ok(Some(result(&duel, false, own_committed_endpoint)))
 }
 
 fn result(

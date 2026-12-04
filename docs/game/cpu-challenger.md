@@ -168,3 +168,22 @@ fair feature encoding and exact capped observations. It is not enabled in the pr
 
 The [dated model-foundation record](../history/cpu-tactical-kernel-2026-12-04.md) describes the
 initial bounded motion/history snapshot and its explicit experimental limits.
+
+## Optional joint tactical model
+
+The model admits two living actors with ordinary mechanics and supported basic upgrades. On a
+fresh board, eight movement/plant roots share one work allowance. Plant roots model one joint
+bomb timeline, Continue/Counter rival hypotheses and both movement priorities through the full
+180-update fuse and 30-update flame lifetime. A rival response is a declared hypothesis, not a
+prediction of private inputs. Initial bombs or flames use movement-only observed-hazard recovery.
+
+Reachable visible pickups, destructible-block approaches and rivals provide strategic targets.
+Candidate ranking favors actual progress during the three updates being committed before
+imagined late progress; an attractive distant endpoint cannot excuse an ineffective first chunk.
+Only fully completed branches are scored. Exhaustion retains the best completed candidate;
+unsupported scenes refuse explicitly. Basic upgrades apply after damage, and a bomb retains its
+placement-time range. Hidden contents never enter tactical predictions.
+
+These are partial-model guarantees, not playing-strength evidence. The laboratory adapter,
+equal-delivery league and promotion acceptance are separate capabilities. Production still uses
+the frozen reference controller. See the [joint-model record](../history/cpu-joint-model-2026-12-04.md).

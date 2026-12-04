@@ -35,8 +35,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [Pilot evidence](docs/history/cpu-learning-pilot-2026-12-04.md) shows survival through idling,
     no wins and no useful tactical improvement. The optional larger raw-PPO tranche is stopped;
     live Hard70 remains unchanged.
-  - Delivered: bounded fair observation/history and fixed-point tactical-model foundation.
-    Full bomb-cycle search, equal-delivery league and promotion remain experimental work.
+  - Delivered: bounded fair observation/history, fixed-point tactical model, joint full-cycle
+    bomb hypotheses, reachable farming goals and three-update committed-progress ranking.
+    The laboratory adapter, equal-delivery league and promotion remain experimental work.
   - Delivered: default-disabled authentic-controller output sink for human-action laboratory
     comparisons; production controller authorization and live Hard70 remain unchanged.
   - Freeze held-out maps, opponent mixtures and reports for wins/draws, stalls, avoidable

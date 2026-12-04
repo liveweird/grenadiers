@@ -12,6 +12,7 @@ remain disclosed. Optional items and environment are disabled; real basic drops 
 | Straight joint model, 55 tests | 2/48/14 | 0.40625 | 0.515625 | −0.109375 [−0.212957, −0.005793] |
 | Committed progress + retained corner escapes, 72 tests | 2/36/26 | 0.3125 | 0.515625 | −0.203125 [−0.379242, −0.027008] |
 | Revalidated observed-hazard escapes, 75 tests | 8/56/0 | 0.5625 | 0.515625 | +0.046875 [−0.077266, +0.171016] |
+| Occupied-board planting, 90 model tests | 2/14/48 | 0.140625 | 0.515625 | −0.375000 [−0.584038, −0.165962] |
 
 The second candidate placed 336 bombs and collected 90 pickups versus 60/20 previously; wins
 did not increase and losses rose. This does not isolate a causal effect of either individual
@@ -26,6 +27,13 @@ qualify for promotion. Independent streaming validation recomputed all outcomes,
 intervals and 50 physical groups, verified every shadow/replay and checked all 1,528 recorded Rust
 hashes against the clean source. The raw stationary count is 218,362; longer surviving episodes
 make comparison with earlier raw counts particularly misleading.
+
+The occupied-board extension is rejected as a playing-strength candidate. It placed 880 bombs
+and collected 130 pickups, yet lost 48 episodes. More bombing did not produce stronger play.
+Independent streaming validation recomputed all results, 64 complete pairs, 47 physical groups,
+every replay/shadow flag and all 1,534 recorded Rust hashes. The entire interval is below zero;
+the 75-test candidate remains the best measured search variant. All results remain development
+evidence; the interval uses the wrapper's rounded eight-map critical value, `t*=2.365`.
 
 ## Retained provenance
 
@@ -46,6 +54,11 @@ make comparison with earlier raw counts particularly misleading.
   `f9f761c8e2c8c761e961d92d0712348152d6829db61ad336e055ef53ea111336`;
   clean source `55e438549aac030599fe7b69d7d8f419209546e6`, immutable executable SHA-256
   `918870b04873b9e6a408309c9a9500b76003d052cc96cdffe1cd8068b478ccc9`.
+- Occupied report: `target/cpu-league-occupied48-development.json`, SHA-256
+  `32dd8e5e3bbf635382cbe10943a49ec470f096f397802bb00af4b80adc3c8658`;
+  clean source `cdad03cf143f59f403ac666d6f0cdb357d512549`, executable SHA-256
+  `d214ae4b92c8e713de3bba298e3de89ef30efd1843163f0e9247c7b09f9eeeb9`.
+  Frozen 75-test source is preserved by tag `experiment/cpu-search-2026-12-04`.
 
 ## Selected death diagnostics
 

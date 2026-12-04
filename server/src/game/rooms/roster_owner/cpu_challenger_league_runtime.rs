@@ -24,7 +24,11 @@ use super::{
 #[path = "cpu_challenger_league_fixture.rs"]
 mod fixture;
 
-pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, String> {
+pub(super) fn run(
+    case: LeagueCase,
+    update_cap: u64,
+    diagnostic_limit: Option<usize>,
+) -> Result<LeagueReport, String> {
     validate_case(case)?;
     let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
         fixture::configuration(),
@@ -95,7 +99,8 @@ pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, Str
         room_instance,
         physical_round: 1,
     };
-    let mut search = (case.focal == Focal::Search).then(|| SearchSide::new(case.focal_seat));
+    let mut search =
+        (case.focal == Focal::Search).then(|| SearchSide::new(case.focal_seat, diagnostic_limit));
     let mut sides = [SideMetrics::default(), SideMetrics::default()];
     let mut previous = spawns.map(|spawn| (spawn.x, spawn.y));
     let mut schedule = Vec::new();
@@ -145,7 +150,7 @@ pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, Str
             &mut action_counts,
         )?;
         fixture::pump_queue(&planner, &mut queue, &mut sides);
-        observe_step(&driver, &mut sides, &mut previous)?;
+        observe_step(&driver, search.as_mut(), &mut sides, &mut previous)?;
         fixture::hash_physical_state(
             &mut trajectory_hash,
             driver.runtime.state_for_test().unwrap(),
@@ -156,9 +161,11 @@ pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, Str
     for seat in [SeatId::One, SeatId::Two] {
         sides[seat.index()].rejected_actions = rejections[seat.index()];
     }
-    if let Some(search) = search {
-        merge_search_metrics(&mut sides[case.focal_seat.index()], search.finish_metrics());
-    }
+    let decision_diagnostics = if let Some(search) = search {
+        search.finish(&mut sides[case.focal_seat.index()])
+    } else {
+        None
+    };
     for controller in &driver.cpus {
         let metrics = &mut sides[controller.seat().index()];
         metrics.rng_draws = controller.rng_draws();
@@ -237,6 +244,7 @@ pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, Str
         shadow_exact,
         replay_exact: true,
         physical_subset_fingerprint: format!("{trajectory_hash:016x}"),
+        decision_diagnostics,
     })
 }
 
@@ -245,18 +253,6 @@ fn validate_case(case: LeagueCase) -> Result<(), String> {
         return Err("league focal seat must be one or two".to_owned());
     }
     Ok(())
-}
-
-fn merge_search_metrics(target: &mut SideMetrics, search: SideMetrics) {
-    target.movement_admitted = search.movement_admitted;
-    target.bombs_admitted = search.bombs_admitted;
-    target.rejected_actions = search.rejected_actions;
-    target.lease_stops = search.lease_stops;
-    target.fallback_stops = search.fallback_stops;
-    target.refusals = search.refusals;
-    target.decisions = search.decisions;
-    target.controller_work = search.controller_work;
-    target.controller_time_nanos = search.controller_time_nanos;
 }
 
 fn publish_pair(
@@ -355,6 +351,7 @@ fn drain_trace(
 
 fn observe_step(
     driver: &Driver,
+    search: Option<&mut SearchSide>,
     sides: &mut [SideMetrics; 2],
     previous: &mut [(i32, i32); 2],
 ) -> Result<(), String> {
@@ -363,6 +360,9 @@ fn observe_step(
         .runtime
         .last_step_trace_for_test()
         .ok_or_else(|| "league step trace missing".to_owned())?;
+    if let Some(search) = search {
+        search.observe_evaluator(state, &report.events);
+    }
     for seat in [SeatId::One, SeatId::Two] {
         let actor = &state.actors()[seat.index()];
         if actor.alive() {

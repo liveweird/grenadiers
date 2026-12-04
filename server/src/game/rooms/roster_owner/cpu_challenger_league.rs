@@ -6,6 +6,11 @@ use serde::Serialize;
 
 #[path = "cpu_challenger_league_cases.rs"]
 mod cases;
+#[path = "cpu_challenger_league_diagnostics.rs"]
+mod diagnostics;
+#[cfg(test)]
+#[path = "cpu_challenger_league_diagnostics_tests.rs"]
+mod diagnostics_tests;
 #[path = "cpu_challenger_league_runtime.rs"]
 mod runtime;
 #[path = "cpu_challenger_league_search.rs"]
@@ -188,10 +193,24 @@ pub(super) struct LeagueReport {
     pub shadow_exact: bool,
     pub replay_exact: bool,
     pub physical_subset_fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_diagnostics: Option<Vec<diagnostics::DecisionDiagnostic>>,
 }
 
 pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, String> {
-    runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP))
+    runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP), None)
+}
+
+pub(super) fn run_with_diagnostics(
+    case: LeagueCase,
+    update_cap: u64,
+    decision_limit: usize,
+) -> Result<LeagueReport, String> {
+    runtime::run(
+        case,
+        update_cap.min(LEAGUE_UPDATE_CAP),
+        Some(decision_limit.clamp(1, 80)),
+    )
 }
 
 pub(super) const fn seat_name(seat: SeatId) -> &'static str {

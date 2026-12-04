@@ -4,11 +4,21 @@ use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
 use crate::game::{CellId, Direction, Position, Terrain};
 
 use super::NoPlan;
+use super::scene::TacticalScene;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OwnProgram {
     Move(Direction),
     Plant(Direction),
+    BentPlant(BendProgram),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BendProgram {
+    pub(super) root: Direction,
+    pub(super) turn: Direction,
+    pub(super) switch_offset: u8,
+    pub(super) end_offset: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,13 +32,74 @@ pub(super) fn own_intent(
     offset: u64,
     reengage: Option<Direction>,
 ) -> MovementIntent {
+    if matches!(program, OwnProgram::BentPlant(bend) if offset >= u64::from(bend.end_offset)) {
+        return MovementIntent::Stop;
+    }
     let root = match program {
         OwnProgram::Move(direction) if offset < 12 => Some(direction),
         OwnProgram::Plant(direction) if offset < 60 => Some(direction),
-        OwnProgram::Move(_) | OwnProgram::Plant(_) => None,
+        OwnProgram::BentPlant(bend) if offset < u64::from(bend.switch_offset) => Some(bend.root),
+        OwnProgram::BentPlant(bend) if offset < u64::from(bend.end_offset) => Some(bend.turn),
+        OwnProgram::Move(_) | OwnProgram::Plant(_) | OwnProgram::BentPlant(_) => None,
     };
     root.or_else(|| (210..222).contains(&offset).then_some(reengage).flatten())
         .map_or(MovementIntent::Stop, MovementIntent::Direction)
+}
+
+pub(super) const fn root_direction(program: OwnProgram) -> Direction {
+    match program {
+        OwnProgram::Move(direction) | OwnProgram::Plant(direction) => direction,
+        OwnProgram::BentPlant(bend) => bend.root,
+    }
+}
+
+pub(super) fn bend_program(
+    observation: &Observation,
+    scene: &TacticalScene,
+    root: Direction,
+    work: &mut WorkBudget,
+) -> Result<Option<BendProgram>, NoPlan> {
+    let parts = observation.parts();
+    let scans = parts
+        .arena
+        .blocks
+        .len()
+        .checked_add(parts.oil.len())
+        .ok_or(NoPlan::WorkExhausted)?;
+    work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
+        .map_err(|_| NoPlan::WorkExhausted)?;
+    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
+    let origin = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
+    let Some(first) = adjacent(origin, root).filter(|cell| is_open(observation, &blocked, *cell))
+    else {
+        return Ok(None);
+    };
+    let turn = perpendicular(root).into_iter().find(|direction| {
+        adjacent(first, *direction).is_some_and(|cell| is_open(observation, &blocked, cell))
+    });
+    let Some(turn) = turn else {
+        return Ok(None);
+    };
+    let target = Position::center(first);
+    let distance = match root {
+        Direction::North | Direction::South => scene.own.position.y.abs_diff(target.y),
+        Direction::East | Direction::West => scene.own.position.x.abs_diff(target.x),
+    };
+    let speed = u32::from(scene.own.speed.units_per_second());
+    let residual = u32::from(scene.residual);
+    let updates = (1_u32..=60)
+        .find(|updates| (residual + updates * speed) / 60 >= distance)
+        .ok_or(NoPlan::UnsupportedScene)?;
+    let switch_offset = updates.next_multiple_of(3);
+    if switch_offset >= 60 {
+        return Ok(None);
+    }
+    Ok(Some(BendProgram {
+        root,
+        turn,
+        switch_offset: u8::try_from(switch_offset).map_err(|_| NoPlan::UnsupportedScene)?,
+        end_offset: 60,
+    }))
 }
 
 pub(super) fn rival_intent(
@@ -151,5 +222,23 @@ fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
             .column
             .checked_sub(1)
             .map(|column| CellId::new(column, cell.row)),
+    }
+}
+
+fn is_open(observation: &Observation, blocked: &BTreeSet<CellId>, cell: CellId) -> bool {
+    observation
+        .parts()
+        .arena
+        .index(cell)
+        .and_then(|index| observation.parts().arena.terrain.get(index))
+        == Some(&Terrain::Floor)
+        && !blocked.contains(&cell)
+        && !observation.parts().oil.iter().any(|oil| oil.cell == cell)
+}
+
+const fn perpendicular(direction: Direction) -> [Direction; 2] {
+    match direction {
+        Direction::North | Direction::South => [Direction::West, Direction::East],
+        Direction::East | Direction::West => [Direction::North, Direction::South],
     }
 }

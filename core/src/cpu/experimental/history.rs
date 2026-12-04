@@ -6,6 +6,8 @@ use crate::cpu::{
 use crate::game::types::{TICKS_PER_SECOND, UNITS_PER_CELL};
 use crate::game::{Direction, EntityId, Position, SpeedLevel, Tick};
 
+use super::EscapeContinuation;
+
 const MAX_RECORDS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +39,7 @@ pub(crate) enum ExactError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Record {
+pub(super) enum Record {
     Observation { tick: Tick },
     Admission(OwnAdmission),
 }
@@ -54,11 +56,15 @@ impl Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct History {
     key: MemoryKey,
-    records: VecDeque<Record>,
+    pub(super) records: VecDeque<Record>,
     stop_basis: Option<StopBasis>,
     truncated_after_basis: bool,
     pending_bomb: Option<Tick>,
     origin_grace: Option<(EntityId, crate::game::CellId)>,
+    pub(super) proposed_continuation: Option<EscapeContinuation>,
+    pub(super) active_continuation: Option<EscapeContinuation>,
+    pub(super) expected_continuation_admission: Option<(Tick, MovementIntent)>,
+    pub(super) continuation_observed_at: Option<Tick>,
 }
 
 impl History {
@@ -71,6 +77,10 @@ impl History {
             truncated_after_basis: false,
             pending_bomb: None,
             origin_grace: None,
+            proposed_continuation: None,
+            active_continuation: None,
+            expected_continuation_admission: None,
+            continuation_observed_at: None,
         }
     }
 
@@ -81,9 +91,13 @@ impl History {
     ) -> Result<(), HistoryError> {
         let parts = observation.parts();
         if parts.world != self.key.world || parts.recipient != self.key.cpu_seat {
+            self.invalidate_continuations();
             return Err(HistoryError::WrongKey);
         }
-        self.require_tick(parts.tick)?;
+        if let Err(error) = self.require_tick(parts.tick) {
+            self.invalidate_continuations();
+            return Err(error);
+        }
         let bomb_count = match &parts.bombs {
             BombKnowledge::Unavailable => 0,
             BombKnowledge::Visible(bombs) => bombs.len(),
@@ -94,7 +108,10 @@ impl History {
             .saturating_add(bomb_count)
             .saturating_add(parts.pickups.len())
             .saturating_add(1);
-        charge(work, scan)?;
+        if let Err(error) = charge(work, scan) {
+            self.invalidate_continuations();
+            return Err(error);
+        }
         let own = parts
             .actors
             .iter()
@@ -102,8 +119,28 @@ impl History {
                 ObservedActor::Visible(actor) if actor.seat == self.key.cpu_seat => Some(actor),
                 _ => None,
             })
-            .ok_or(HistoryError::InvalidObservation)?;
-        charge(work, self.records.len())?;
+            .cloned();
+        let Some(own) = own else {
+            self.invalidate_continuations();
+            return Err(HistoryError::InvalidObservation);
+        };
+        if let Err(error) = charge(work, self.records.len()) {
+            self.invalidate_continuations();
+            return Err(error);
+        }
+        let continuation_slots = usize::from(self.proposed_continuation.is_some())
+            .saturating_add(usize::from(self.active_continuation.is_some()));
+        let continuation_scan = self
+            .records
+            .len()
+            .checked_add(bomb_count)
+            .and_then(|scan| scan.checked_mul(continuation_slots))
+            .ok_or(HistoryError::WorkExhausted);
+        if let Err(error) = continuation_scan.and_then(|scan| charge(work, scan)) {
+            self.invalidate_continuations();
+            return Err(error);
+        }
+        self.update_continuation(parts.tick, own.id, &parts.bombs, !parts.flames.is_empty());
         if self.stop_confirmed_at(parts.tick) {
             self.stop_basis = Some(StopBasis {
                 tick: parts.tick,

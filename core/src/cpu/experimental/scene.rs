@@ -136,12 +136,18 @@ impl TacticalScene {
             }
         }
         let own = own.ok_or(SceneError::Unsupported)?;
-        let residual = history
-            .exact_residual(parts.tick, own.position, own.heading, own.speed, work)
-            .map_err(|error| match error {
-                super::history::ExactError::Unconfirmed => SceneError::UnconfirmedStop,
-                super::history::ExactError::WorkExhausted => SceneError::WorkExhausted,
-            })?;
+        let residual = if let Some(continuation) = history.continuation() {
+            continuation
+                .residual_at(parts.tick, own.position, own.speed)
+                .ok_or(SceneError::UnconfirmedStop)?
+        } else {
+            history
+                .exact_residual(parts.tick, own.position, own.heading, own.speed, work)
+                .map_err(|error| match error {
+                    super::history::ExactError::Unconfirmed => SceneError::UnconfirmedStop,
+                    super::history::ExactError::WorkExhausted => SceneError::WorkExhausted,
+                })?
+        };
         Ok(Self {
             tick: parts.tick,
             own,

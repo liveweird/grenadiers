@@ -36,7 +36,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     no wins and no useful tactical improvement. The optional larger raw-PPO tranche is stopped;
     live Hard70 remains unchanged.
   - Delivered: bounded fair observation/history, fixed-point tactical model, joint full-cycle
-    bomb hypotheses, reachable farming goals and three-update committed-progress ranking.
+    bomb hypotheses, reachable farming goals, three-update committed-progress ranking and
+    revalidated escape programs for new plants and already observed hazards.
     The laboratory adapter, equal-delivery league and promotion remain experimental work.
   - Delivered: default-disabled authentic-controller output sink for human-action laboratory
     comparisons; production controller authorization and live Hard70 remain unchanged.

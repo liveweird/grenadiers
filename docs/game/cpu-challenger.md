@@ -55,6 +55,7 @@ impl History {
     pub fn observe(&mut self, observation: &Observation, work: &mut WorkBudget)
         -> Result<(), HistoryError>;
     pub fn admitted(&mut self, admission: OwnAdmission) -> Result<(), HistoryError>;
+    pub fn remember_decision(&mut self, decision: &Decision);
 }
 pub struct Proposal {
     pub intent: Intent,
@@ -70,6 +71,7 @@ pub struct Diagnostics {
 }
 pub struct Decision {
     pub proposal: Result<Proposal, NoPlan>,
+    pub continuation: Option<EscapeContinuation>, // Opaque candidate, not an admitted fact.
     pub diagnostics: Diagnostics,
 }
 pub fn decide(observation: &Observation, history: &History,
@@ -187,3 +189,29 @@ placement-time range. Hidden contents never enter tactical predictions.
 These are partial-model guarantees, not playing-strength evidence. The laboratory adapter,
 equal-delivery league and promotion acceptance are separate capabilities. Production still uses
 the frozen reference controller. See the [joint-model record](../history/cpu-joint-model-2026-12-04.md).
+
+## Retained escape programs
+
+When a straight planting root fails, a bounded two-leg alternative may turn at a cadence-aligned
+time and stop after its escape. Both movement priorities and both rival-response hypotheses must
+complete safely. `remember_decision` stores the proposed program separately from observed facts.
+Only matching ordinary admission and the publicly observed owned bomb can activate that escape.
+
+An active program uses absolute execution ticks, checks every observed hazard again and never
+plants another bomb. Speed changes, mismatched placement, missed cadence, stale identity or
+unmatched admission invalidate it. Bomb-origin grace still requires genuine overlap and ends on
+exit. Its stop tail lasts through flame expiry; there is no invented late re-engagement movement.
+History scanning and suffix evaluation retain their existing separate bounded allowances.
+
+An already observed timed bomb can also anchor a recovery program. Its historical placement tick
+is separate from the new program's execution clock and residual basis. Reuse requires the
+effective accepted movement and matching public hazard at the next observation. The planner
+checks a stationary rival during the actual three-update command prefix, rejecting directions
+that make no physical progress, and evaluates Continue through the hazard lifetime under both
+movement priorities. This is a declared partial response model, not worst-case future safety.
+Flame-only scenes retain movement recovery without inventing a bomb anchor.
+
+Each decision revalidates the retained route against all currently observed hazards. Hazard
+selection is charged once and reused; exhaustion during a later prefix, bend, rollout or score
+retains an earlier fully completed candidate. Existing bombs still select movement-only recovery;
+this capability does not enable planting on occupied boards or replace live Hard70.

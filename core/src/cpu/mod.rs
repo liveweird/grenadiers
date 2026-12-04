@@ -3,6 +3,9 @@
 //! Policies consume recipient-filtered [`Observation`] values rather than
 //! authoritative simulation state and return only ordinary [`Intent`] values.
 
+#[cfg(feature = "cpu-experiments")]
+pub mod experimental;
+
 mod capabilities;
 mod easy_cadence;
 pub mod forecast;

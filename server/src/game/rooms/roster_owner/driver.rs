@@ -1,5 +1,9 @@
 mod cpu;
 
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "driver/experiment_tests.rs"]
+mod experiment_tests;
+
 use std::sync::Arc;
 
 use grenadiers_core::{
@@ -37,6 +41,12 @@ pub(super) struct Driver {
     pub(super) cpu_stationary: [bool; 4],
     pub(super) next_cpu: usize,
     pub(super) publication_sequence: Option<u64>,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    human_cpu_output_for_experiment: bool,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    next_experiment_manual_action: [Option<u32>; 4],
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    human_cpu_output_rejections: [u64; 4],
     #[cfg(test)]
     pub(super) continuation_rejections: [bool; 2],
 }
@@ -66,9 +76,71 @@ impl Driver {
             cpu_stationary: [true; 4],
             next_cpu: 0,
             publication_sequence: Some(0),
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            human_cpu_output_for_experiment: false,
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            next_experiment_manual_action: [Some(1); 4],
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            human_cpu_output_rejections: [0; 4],
             #[cfg(test)]
             continuation_rejections: [false; 2],
         }
+    }
+
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(super) fn enable_human_cpu_output_for_experiment(
+        &mut self,
+    ) -> Result<(), RosterRuntimeError> {
+        if self.cpus.is_empty()
+            || self.runtime.lifecycle().settings().enabled_items()
+                != grenadiers_core::game::EnabledItems::EMPTY
+            || self.cpus.iter().enumerate().any(|(index, cpu)| {
+                self.runtime.identity().configuration.controller(cpu.seat())
+                    != Some(grenadiers_core::room::SeatControl::Human)
+                    || self.cpus[..index]
+                        .iter()
+                        .any(|other| other.seat() == cpu.seat())
+            })
+        {
+            return Err(RosterRuntimeError::UnsupportedConfiguration);
+        }
+        self.human_cpu_output_for_experiment = true;
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(super) const fn human_cpu_output_rejections_for_experiment(&self) -> [u64; 4] {
+        self.human_cpu_output_rejections
+    }
+
+    fn submit_cpu_output(
+        &mut self,
+        seat: SeatId,
+        expected_epoch: u64,
+        action: RosterAction,
+    ) -> Result<Option<RosterNotice>, RosterRuntimeError> {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if self.human_cpu_output_for_experiment {
+            let result = self.runtime.action(seat, expected_epoch, action);
+            if result.is_err() {
+                self.human_cpu_output_rejections[seat.index()] =
+                    self.human_cpu_output_rejections[seat.index()].saturating_add(1);
+            }
+            return result;
+        }
+        self.runtime.submit_cpu_intent(seat, expected_epoch, action)
+    }
+
+    fn next_cpu_manual_action(&mut self, seat: SeatId) -> Option<u32> {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if self.human_cpu_output_for_experiment {
+            let id = self.next_experiment_manual_action[seat.index()]?;
+            self.next_experiment_manual_action[seat.index()] = id
+                .checked_add(1)
+                .filter(|next| grenadiers_core::protocol::Counter::new(*next).is_ok());
+            return Some(id);
+        }
+        self.runtime.next_cpu_manual_action(seat)
     }
 
     pub(super) fn command(

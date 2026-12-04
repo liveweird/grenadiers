@@ -97,6 +97,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.42 — 2026-12-04
+
+Add optional hash-locked local PPO tools, hard process/training limits and independently checked
+frozen-checkpoint development measurement. The initial pilot learned survival through idling,
+with no wins; its larger raw extension is stopped and live Hard70 is unchanged. See the
+[dated pilot record](history/cpu-learning-pilot-2026-12-04.md).
+
+- Candidate: `2b8250c631c4b1e7493b22840f4bcaf48fcdce16`; final edits update evidence only.
+- Image: `sha256:d81c523a45e6659b95b263ff453e216231525f6b07adfa2877d6a41945715728`.
+  Server SHA-256: `f9409313675d6e3f7463b516d20e5316e45a9cbe2553e2becaf3b5e9f5e6bad8`.
+- Independent review, Python 45/45, real-engine checkpoint integration, repository, optional
+  dependency audit, native multiplayer 2/2, isolated Kubernetes and pinned image scan pass.
+- Ten web assets equal v1.3.41. Reuse its unchanged Rust/bridge/Linux/frontend/browser acceptance.
+
 ## v1.3.41 — 2026-12-04
 
 Add the opt-in fair stepped Rust learning bridge with bounded requests, exact capped observations

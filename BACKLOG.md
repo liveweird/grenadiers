@@ -30,16 +30,19 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve the current Hard70
   bot as a frozen baseline and build an isolated challenger before changing live difficulty.
   Follow the [approved experimental contract](docs/game/cpu-challenger.md).
-  - Delivered: fair reference harness and exact stepped Rust learning bridge. Search, the
-    capped local training pilot and winning-policy promotion remain separate increments.
+  - Delivered: fair reference harness, exact stepped Rust learning bridge, and the capped
+    three-seed local PPO pilot with independent frozen-checkpoint development comparison.
+    [Pilot evidence](docs/history/cpu-learning-pilot-2026-12-04.md) shows survival through idling,
+    no wins and no useful tactical improvement. The optional larger raw-PPO tranche is stopped;
+    live Hard70 remains unchanged.
   - Freeze held-out maps, opponent mixtures and reports for wins/draws, stalls, avoidable
     deaths, useful bombing, pickups and bounded decision cost; distinguish tactical choices
     from admission/safety-veto failures.
   - Compare a bounded action-sequence lookahead planner against plausible rival responses,
     using only permitted observations and explicit uncertainty.
-  - Prototype offline learning on the headless Rust game, starting with two players and
-    ordinary bombs/walls, then introduce the item/mob/four-player curriculum. Measure local
-    training throughput and sample cost before longer runs; no paid/cloud compute is assumed.
+  - Revisit learning through a separately measured action abstraction, visible-progress reward
+    or curriculum variant after the search comparison. Item/mob/four-player curriculum remains
+    deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
   - Promote search, learned policy or a hybrid only after held-out improvement within the
     runtime budget. Retain ordinary validated inputs, fair observations and accepted-input
     replay; do not inherit every conservative heuristic veto blindly.

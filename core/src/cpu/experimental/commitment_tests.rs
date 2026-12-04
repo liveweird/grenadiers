@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
-use crate::cpu::{MovementIntent, ObservedActor, WorkBudget};
+use crate::cpu::{
+    BombKnowledge, ManualIntent, MovementIntent, ObservedActor, ObservedBomb, ObservedBombTrigger,
+    ObservedFlame, ObservedPickup, UnknownBombFacts, WorkBudget,
+};
 use crate::game::{
-    ActorInit, Arena, Direction, InputAction, Position, RoundAssignment, SeatId, SeatInput, State,
-    Terrain, Tick, World,
+    ActorInit, Arena, BombTrigger, Direction, InputAction, Position, RoundAssignment, SeatId,
+    SeatInput, State, Terrain, Tick, World,
 };
 
 use super::search_tests::seed17_blocks;
@@ -12,15 +15,52 @@ use super::tests::{confirmed_history, observation, rebuild};
 use super::{OwnAdmission, decide};
 
 #[test]
-fn seed17_commitment_advances_after_each_real_three_update_redecision() {
-    for round in [1, 2] {
-        let basis = seed17_stall_snapshot();
-        let mut real = real_state(&basis, round);
-        let mut observed = basis;
-        let mut history = confirmed_history(&observed);
-        let mut previous_x = own_position(&observed).x;
+fn seed17_frontier_uses_the_safe_west_then_south_plant_root() {
+    let mut parts = seed17_stall_snapshot().into_parts();
+    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.position = Position::center(crate::game::CellId::new(2, 1));
+    let observed = rebuild(parts);
+    let decision = decide(
+        &observed,
+        &confirmed_history(&observed),
+        Tick(199),
+        &mut WorkBudget::new(65_536),
+    );
+    let proposal = decision.proposal.expect("the corner escape is safe");
+    assert_eq!(
+        proposal.intent.movement,
+        MovementIntent::Direction(Direction::West)
+    );
+    assert_eq!(proposal.intent.manual, Some(ManualIntent::Bomb));
+}
 
-        for _ in 0..2 {
+#[test]
+fn exhaustion_during_late_bend_work_retains_the_best_completed_root() {
+    let observed = seed17_stall_snapshot();
+    let decision = decide(
+        &observed,
+        &confirmed_history(&observed),
+        Tick(199),
+        &mut WorkBudget::new(30_000),
+    );
+    assert!(decision.proposal.is_ok());
+    assert_eq!(decision.diagnostics.completed_candidates, 4);
+    assert_eq!(decision.diagnostics.work_spent, 30_000);
+    assert_eq!(decision.continuation, None);
+}
+
+#[test]
+fn seed17_bent_plant_redecides_through_real_detonation_and_flame_expiry() {
+    for round in [1, 2] {
+        let mut observed = seed17_stall_snapshot();
+        let mut real = real_state(&observed, round);
+        let mut history = confirmed_history(&observed);
+        let mut bomb_proposals = 0;
+        let mut turned_south = false;
+
+        loop {
             let execution_tick = Tick(observed.parts().tick.0 + 1);
             let decision = decide(
                 &observed,
@@ -28,41 +68,69 @@ fn seed17_commitment_advances_after_each_real_three_update_redecision() {
                 execution_tick,
                 &mut WorkBudget::new(65_536),
             );
-            let proposal = decision.proposal.expect("the frontier has a safe move");
-            assert_eq!(
-                proposal.intent.movement,
-                MovementIntent::Direction(Direction::East)
-            );
-            assert_eq!(proposal.intent.manual, None);
-
+            let proposal = decision.proposal.unwrap_or_else(|error| {
+                panic!(
+                    "the observed suffix remains safe at {:?} {:?}: {error:?}",
+                    observed.parts().tick,
+                    own_position(&observed),
+                )
+            });
+            bomb_proposals += usize::from(proposal.intent.manual == Some(ManualIntent::Bomb));
+            turned_south |= proposal.intent.movement == MovementIntent::Direction(Direction::South);
+            history.remember_decision(&decision);
+            history
+                .admitted(OwnAdmission {
+                    key: history.key(),
+                    execution_tick,
+                    movement: Some(MovementIntent::Stop),
+                    bomb_accepted: false,
+                })
+                .unwrap();
             history
                 .admitted(OwnAdmission {
                     key: history.key(),
                     execution_tick,
                     movement: Some(proposal.intent.movement),
-                    bomb_accepted: false,
+                    bomb_accepted: proposal.intent.manual == Some(ManualIntent::Bomb),
                 })
                 .unwrap();
-            real.step(&[SeatInput {
-                seat: SeatId::Two,
-                action: InputAction::Press(Direction::East),
-            }])
-            .unwrap();
-            real.step(&[]).unwrap();
-            real.step(&[]).unwrap();
 
+            let mut inputs = vec![SeatInput {
+                seat: SeatId::Two,
+                action: match proposal.intent.movement {
+                    MovementIntent::Direction(direction) => InputAction::Press(direction),
+                    MovementIntent::Stop => InputAction::Clear,
+                },
+            }];
+            if proposal.intent.manual == Some(ManualIntent::Bomb) {
+                inputs.push(SeatInput {
+                    seat: SeatId::Two,
+                    action: InputAction::PlaceBomb,
+                });
+            }
+            real.step(&inputs).unwrap();
+            real.step(&[]).unwrap();
+            real.step(&[]).unwrap();
             observed = reobserve(&observed, &real);
             history
                 .observe(&observed, &mut WorkBudget::new(8_192))
                 .unwrap();
-            let current_x = own_position(&observed).x;
-            assert!(current_x > previous_x, "round {round} did not advance");
-            previous_x = current_x;
+
+            if history.continuation().is_none() {
+                break;
+            }
         }
+        assert_eq!(bomb_proposals, 1, "round {round} replanted");
+        assert!(turned_south, "round {round} never took the bend");
+        assert!(real.actors()[SeatId::Two.index()].alive());
+        assert!(
+            matches!(&observed.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
+        );
+        assert!(observed.parts().flames.is_empty());
     }
 }
 
-fn seed17_stall_snapshot() -> crate::cpu::Observation {
+pub(super) fn seed17_stall_snapshot() -> crate::cpu::Observation {
     let mut parts = observation(198).into_parts();
     for row in (2..parts.arena.height - 1).step_by(2) {
         for column in (2..parts.arena.width - 1).step_by(2) {
@@ -143,6 +211,44 @@ fn reobserve(template: &crate::cpu::Observation, real: &State) -> crate::cpu::Ob
         actor.alive = current.alive;
         actor.live_bomb_count = u16::try_from(current.live_bomb_count).unwrap();
     }
+    parts.bombs = BombKnowledge::Visible(
+        view.bombs
+            .iter()
+            .map(|bomb| ObservedBomb {
+                id: bomb.id,
+                placed_at: bomb.placed_at,
+                cell: bomb.cell,
+                owner: bomb.owner,
+                range: bomb.range,
+                trigger: match bomb.trigger {
+                    BombTrigger::Timed { detonates_at } => ObservedBombTrigger::Timed {
+                        remaining_ticks: u16::try_from(detonates_at.0 - view.tick.0).unwrap(),
+                        paused: false,
+                    },
+                    BombTrigger::Remote => ObservedBombTrigger::Remote,
+                    BombTrigger::Contact => ObservedBombTrigger::Contact,
+                },
+                blast: bomb.blast,
+                unknown: UnknownBombFacts::ALL,
+            })
+            .collect(),
+    );
+    parts.flames = view
+        .flames
+        .iter()
+        .map(|flame| ObservedFlame {
+            cell: flame.cell,
+            remaining_ticks: u16::try_from(flame.expires_at.0 - view.tick.0).unwrap(),
+        })
+        .collect();
+    parts.pickups = view
+        .pickups
+        .iter()
+        .map(|pickup| ObservedPickup {
+            cell: pickup.cell,
+            kind: pickup.kind,
+        })
+        .collect();
     rebuild(parts)
 }
 

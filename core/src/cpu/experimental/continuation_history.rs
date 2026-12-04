@@ -1,0 +1,139 @@
+use crate::cpu::{BombKnowledge, MovementIntent};
+use crate::game::{EntityId, Tick};
+
+use super::history::{History, Record};
+use super::{Decision, EscapeContinuation};
+
+impl History {
+    pub fn remember_decision(&mut self, decision: &Decision) {
+        let Some(continuation) = decision.continuation else {
+            self.proposed_continuation = None;
+            self.clear_active_continuation();
+            return;
+        };
+        let Ok(proposal) = decision.proposal else {
+            self.proposed_continuation = None;
+            self.clear_active_continuation();
+            return;
+        };
+        if self.active_continuation == Some(continuation) {
+            self.expected_continuation_admission =
+                Some((proposal.execution_tick, proposal.intent.movement));
+        } else {
+            self.proposed_continuation = Some(continuation);
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn continuation(&self) -> Option<EscapeContinuation> {
+        self.active_continuation
+    }
+
+    pub(super) fn update_continuation(
+        &mut self,
+        tick: Tick,
+        owner: EntityId,
+        bombs: &BombKnowledge,
+        visible_flames: bool,
+    ) {
+        if let Some(active) = self.active_continuation {
+            let cadence_matches = self
+                .continuation_observed_at
+                .and_then(|last| last.0.checked_add(3).map(Tick))
+                == Some(tick);
+            let admission_matches =
+                self.expected_continuation_admission
+                    .and_then(|(expected, movement)| {
+                        self.effective_admission(expected)
+                            .map(|actual| actual.0 == Some(movement))
+                    })
+                    == Some(true);
+            if !cadence_matches
+                || !admission_matches
+                || owner != active.owner
+                || tick > active.retire_at
+                || !hazard_matches(active, bombs, visible_flames)
+            {
+                self.clear_active_continuation();
+            } else {
+                self.continuation_observed_at = Some(tick);
+                self.expected_continuation_admission = None;
+            }
+        }
+        let Some(proposed) = self.proposed_continuation else {
+            return;
+        };
+        if tick.0.checked_sub(proposed.placed_at.0) != Some(2) {
+            if tick >= proposed.placed_at {
+                self.proposed_continuation = None;
+            }
+            return;
+        }
+        let admitted =
+            self.effective_admission(proposed.placed_at)
+                .is_some_and(|(movement, bomb)| {
+                    movement == Some(MovementIntent::Direction(proposed.root)) && bomb
+                });
+        let placed = matches!(bombs, BombKnowledge::Visible(bombs) if bombs.iter().any(|bomb| {
+            bomb.owner == proposed.owner
+                && bomb.placed_at == proposed.placed_at
+                && bomb.cell == proposed.bomb_cell
+                && bomb.range == proposed.bomb_range
+        }));
+        self.proposed_continuation = None;
+        if admitted && placed && owner == proposed.owner {
+            self.active_continuation = Some(proposed);
+            self.continuation_observed_at = Some(tick);
+            self.expected_continuation_admission = None;
+        }
+    }
+
+    fn effective_admission(&self, tick: Tick) -> Option<(Option<MovementIntent>, bool)> {
+        let mut found = false;
+        let mut movement = None;
+        let mut bomb = false;
+        for record in &self.records {
+            let Record::Admission(admission) = record else {
+                continue;
+            };
+            if admission.execution_tick == tick {
+                found = true;
+                if admission.movement.is_some() {
+                    movement = admission.movement;
+                }
+                bomb |= admission.bomb_accepted;
+            }
+        }
+        found.then_some((movement, bomb))
+    }
+
+    fn clear_active_continuation(&mut self) {
+        self.active_continuation = None;
+        self.expected_continuation_admission = None;
+        self.continuation_observed_at = None;
+    }
+
+    pub(super) fn invalidate_continuations(&mut self) {
+        self.proposed_continuation = None;
+        self.clear_active_continuation();
+    }
+}
+
+fn hazard_matches(
+    continuation: EscapeContinuation,
+    bombs: &BombKnowledge,
+    visible_flames: bool,
+) -> bool {
+    let BombKnowledge::Visible(bombs) = bombs else {
+        return false;
+    };
+    if bombs.is_empty() {
+        return visible_flames;
+    }
+    bombs.iter().any(|bomb| {
+        bomb.owner == continuation.owner
+            && bomb.placed_at == continuation.placed_at
+            && bomb.cell == continuation.bomb_cell
+            && bomb.range == continuation.bomb_range
+    })
+}

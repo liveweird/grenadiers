@@ -1,5 +1,7 @@
 //! Offline-only bounded challenger over fair CPU observations.
 
+mod continuation;
+mod continuation_history;
 mod damage;
 mod duel;
 mod grace;
@@ -9,10 +11,13 @@ mod motion;
 mod navigation;
 mod pair;
 mod program;
+mod recovery;
 mod rollout;
 mod scene;
+mod scoring;
 mod search;
 
+pub use continuation::EscapeContinuation;
 pub use history::{History, HistoryError, OwnAdmission};
 pub(crate) use scene::{SceneError, TacticalScene};
 
@@ -58,6 +63,7 @@ pub struct Diagnostics {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub proposal: Result<Proposal, NoPlan>,
+    pub continuation: Option<EscapeContinuation>,
     pub diagnostics: Diagnostics,
 }
 
@@ -74,31 +80,47 @@ pub fn decide(
     {
         return Decision {
             proposal: Err(NoPlan::UnsupportedScene),
+            continuation: None,
             diagnostics: Diagnostics::default(),
         };
     }
-    let (proposal, mut diagnostics) = TacticalScene::new(observation, history, work).map_or_else(
-        |error| {
-            (
-                Err(match error {
-                    SceneError::Unsupported => NoPlan::UnsupportedScene,
-                    SceneError::UnconfirmedStop => NoPlan::UnconfirmedStop,
-                    SceneError::WorkExhausted => NoPlan::WorkExhausted,
-                }),
-                Diagnostics::default(),
-            )
-        },
-        |scene| search::search(observation, &scene, _execution_tick, work),
-    );
+    let (proposal, continuation, mut diagnostics) = TacticalScene::new(observation, history, work)
+        .map_or_else(
+            |error| {
+                (
+                    Err(match error {
+                        SceneError::Unsupported => NoPlan::UnsupportedScene,
+                        SceneError::UnconfirmedStop => NoPlan::UnconfirmedStop,
+                        SceneError::WorkExhausted => NoPlan::WorkExhausted,
+                    }),
+                    None,
+                    Diagnostics::default(),
+                )
+            },
+            |scene| {
+                search::search(
+                    observation,
+                    &scene,
+                    _execution_tick,
+                    history.continuation(),
+                    work,
+                )
+            },
+        );
     diagnostics.work_spent = work.spent() - before;
     Decision {
         proposal,
+        continuation,
         diagnostics,
     }
 }
 
 #[cfg(test)]
+mod bend_motion_tests;
+#[cfg(test)]
 mod commitment_tests;
+#[cfg(test)]
+mod continuation_tests;
 #[cfg(test)]
 mod damage_tests;
 #[cfg(test)]
@@ -119,6 +141,8 @@ mod navigation_tests;
 mod origin_history_tests;
 #[cfg(test)]
 mod program_tests;
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod rollout_tests;
 #[cfg(test)]

@@ -3,9 +3,10 @@ use crate::game::{CellId, Direction, PickupKind, Tick};
 
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
-use super::program::{OwnProgram, RivalProgram, retreat_direction};
+use super::program::{BendProgram, OwnProgram, RivalProgram, retreat_direction};
 use super::rollout::{BranchResult, ScenarioCache, build_scenario, rollout_branch};
-use super::search::score;
+use super::scoring::score;
+use super::search::continuation;
 use super::tests::{confirmed_history, observation, rebuild};
 use super::{Diagnostics, TacticalScene};
 
@@ -85,6 +86,9 @@ fn approach_score_targets_each_simulated_rival_endpoint_not_the_observed_start()
         win: false,
         own_demolition: 0,
         own_upgrade: 0,
+        own_bomb_cell: None,
+        own_bomb_range: None,
+        own_speed_changed_during_escape: false,
         own_committed_endpoint: crate::game::Position::center(crate::game::CellId::new(8, 7)),
         own_endpoint: crate::game::Position::center(crate::game::CellId::new(8, 7)),
         rival_endpoint: west,
@@ -121,6 +125,9 @@ fn own_demolition_precedes_equal_terminal_and_approach_scores() {
         win: false,
         own_demolition: 0,
         own_upgrade: 0,
+        own_bomb_cell: None,
+        own_bomb_range: None,
+        own_speed_changed_during_escape: false,
         own_committed_endpoint: endpoint,
         own_endpoint: endpoint,
         rival_endpoint: endpoint,
@@ -167,6 +174,9 @@ fn committed_progress_precedes_a_better_late_approach_endpoint() {
         win: false,
         own_demolition: 0,
         own_upgrade: 0,
+        own_bomb_cell: None,
+        own_bomb_range: None,
+        own_speed_changed_during_escape: false,
         own_committed_endpoint: start,
         own_endpoint: crate::game::Position { x: 2_752, y: 1_536 },
         rival_endpoint: target,
@@ -194,6 +204,89 @@ fn committed_progress_precedes_a_better_late_approach_endpoint() {
     )
     .unwrap();
     assert!(committed_score > late_score);
+}
+
+#[test]
+fn bent_candidate_binding_refuses_disagreeing_fair_branch_placement_cells() {
+    let observed = observation(12);
+    let scene = TacticalScene::new(
+        &observed,
+        &confirmed_history(&observed),
+        &mut WorkBudget::new(1_000),
+    )
+    .unwrap();
+    let mut branch = BranchResult {
+        win: false,
+        own_demolition: 1,
+        own_upgrade: 0,
+        own_bomb_cell: Some(CellId::new(7, 7)),
+        own_bomb_range: Some(2),
+        own_speed_changed_during_escape: false,
+        own_committed_endpoint: scene.own.position,
+        own_endpoint: scene.own.position,
+        rival_endpoint: scene.rival.position,
+    };
+    let first = branch;
+    branch.own_bomb_cell = Some(CellId::new(6, 7));
+    assert_eq!(
+        continuation(
+            &[first, branch],
+            &scene,
+            Tick(13),
+            BendProgram {
+                root: Direction::West,
+                turn: Direction::South,
+                switch_offset: 21,
+                end_offset: 60,
+            }
+        ),
+        Ok(None)
+    );
+}
+
+#[test]
+fn bent_candidate_refuses_speed_pickups_at_birth_and_on_the_escape_leg() {
+    let bend = BendProgram {
+        root: Direction::West,
+        turn: Direction::South,
+        switch_offset: 21,
+        end_offset: 60,
+    };
+    for pickup_cell in [CellId::new(7, 7), CellId::new(6, 7)] {
+        let mut parts = observation(12).into_parts();
+        parts.pickups.push(ObservedPickup {
+            cell: pickup_cell,
+            kind: PickupKind::MovementSpeed,
+        });
+        let observed = rebuild(parts);
+        let scene = TacticalScene::new(
+            &observed,
+            &confirmed_history(&observed),
+            &mut WorkBudget::new(1_000),
+        )
+        .unwrap();
+        let mut work = WorkBudget::new(65_536);
+        let empty = build_scenario(&observed, &[], &mut work).unwrap();
+        let branch = rollout_branch(
+            &observed,
+            &scene,
+            &empty,
+            Tick(13),
+            OwnProgram::BentPlant(bend),
+            RivalProgram::Continue,
+            Direction::South,
+            MovementOrder::OwnFirst,
+            true,
+            None,
+            &mut ScenarioCache::default(),
+            &mut work,
+            &mut Diagnostics::default(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(branch.own_speed_changed_during_escape);
+        assert_eq!(continuation(&[branch; 4], &scene, Tick(13), bend), Ok(None));
+    }
 }
 
 #[test]

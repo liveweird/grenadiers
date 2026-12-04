@@ -1,3 +1,6 @@
+#[cfg(all(test, feature = "cpu-experiments"))]
+mod cpu_challenger;
+
 mod admissions;
 #[cfg(test)]
 mod blocked_birth_owner_support;

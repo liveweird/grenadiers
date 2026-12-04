@@ -43,6 +43,27 @@ controller summary and may persist after elimination; they are not active-goal d
 The [dated comparison](../history/cpu-live-evaluation-2026-11-05.md) records the observed seed
 coverage and current Easy/Standard equivalence.
 
+## Offline challenger reference runner
+
+```sh
+python3 -B scripts/measure-cpu-challenger.py --release --output target/cpu-challenger-reference.json
+```
+
+This optional, nondefault `cpu-experiments` workload checks the experimental delivery boundary
+with eight frozen generated two-player rooms and one deterministic repeat. A fixed reference
+controller submits ordinary inputs every three updates, effective on the next physical tick,
+against the actual queued Hard70 owner. The 240-update episodes retain normal basic drops;
+optional items and environmental hazards are disabled. They are harness smoke cases, not a
+strength comparison, full-match league, or proof of general escape ability.
+
+The JSON records source/dirty identity, toolchain, test binary SHA-256, seeds, terminal/censored
+outcome, physical-clock schedule, proposed/admitted/placed/detonated actions and exact Replay43
+agreement. `aliveAtDetonation` describes only the detonation update, not survival through the
+flame window. Stationary values are explicitly raw; non-exempt stall metrics are unavailable.
+The wrapper rejects zero-test success and missing/duplicate reports. Search, learning, broader
+cohorts and promotion follow the [approved experiment contract](cpu-challenger.md); their work
+status remains in the [backlog](../../BACKLOG.md#single-player).
+
 ## Broader seed soak
 
 ```sh

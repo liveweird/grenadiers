@@ -88,7 +88,9 @@ results and permits only current missing/exhausted requests to cause fallback St
 
 Distinguish ordinary engine rejection, unsupported model scenes and strategic/risk refusal.
 Do not inherit every Hard70 strategic veto as an action mask. Acceptance of Bomb input is not
-proof of placement. Reobserve/replan before unknown exposed/collected upgrade effects; report
+proof of placement. Newly destroyed block cells carry unknown loot; do not simulate exact collection there until
+a fresh observation resolves it. Block destruction does not invalidate a rollout that remains
+on previously known floor through flame expiry. Reobserve/replan before unknown collection effects; report
 support coverage rather than counting unsupported real scenes as successes.
 
 ## Search and resource contract

@@ -30,6 +30,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve the current Hard70
   bot as a frozen baseline and build an isolated challenger before changing live difficulty.
   Follow the [approved experimental contract](docs/game/cpu-challenger.md).
+  - Delivered: fair reference harness and exact stepped Rust learning bridge. Search, the
+    capped local training pilot and winning-policy promotion remain separate increments.
   - Freeze held-out maps, opponent mixtures and reports for wins/draws, stalls, avoidable
     deaths, useful bombing, pickups and bounded decision cost; distinguish tactical choices
     from admission/safety-veto failures.

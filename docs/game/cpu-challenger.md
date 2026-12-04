@@ -162,3 +162,6 @@ Planned commands become available only after wiring:
 `cargo test -p grenadiers-server --features cpu-experiments cpu_challenger --lib`.
 Promotion additionally requires broader mechanics, real worker load and human playtesting.
 Rollback before promotion disables the experiment; live Hard70 stays unchanged.
+
+The optional [local learning bridge](cpu-learning-bridge.md) defines stepped ordinary inputs,
+fair feature encoding and exact capped observations. It is not enabled in the production image.

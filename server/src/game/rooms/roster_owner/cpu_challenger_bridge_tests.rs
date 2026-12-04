@@ -1,7 +1,7 @@
 use serde_json::Value;
-use std::io::{BufRead, Write};
+use std::io::{Cursor, Write};
 
-use super::{Bridge, BridgeOutput, PREFIX};
+use super::{Bridge, BridgeOutput, PREFIX, read_request};
 
 fn response(bridge: &mut Bridge, request: &str) -> Value {
     let BridgeOutput::Response(line) = bridge.handle_line(request).unwrap() else {
@@ -124,13 +124,20 @@ fn invalid_reset_shapes_preserve_the_active_episode_without_advancing() {
 }
 
 #[test]
+fn newline_free_oversized_input_is_rejected_after_a_bounded_read() {
+    let mut input = Cursor::new(vec![b'x'; 5_010]);
+    assert_eq!(read_request(&mut input), Err("requestTooLarge".to_owned()));
+    assert!(input.position() <= 4_098);
+}
+
+#[test]
 #[ignore = "persistent JSONL engine; run by the local learning transport"]
 fn cpu_lab_v1_interactive() {
     let stdin = std::io::stdin();
+    let mut input = stdin.lock();
     let mut stdout = std::io::stdout().lock();
     let mut bridge = Bridge::default();
-    for line in stdin.lock().lines() {
-        let line = line.expect("read CPU lab request");
+    while let Some(line) = read_request(&mut input).expect("bounded CPU lab request") {
         match bridge.handle_line(&line).expect("valid CPU lab request") {
             BridgeOutput::Response(response) => {
                 writeln!(stdout, "{response}").expect("write CPU lab response");

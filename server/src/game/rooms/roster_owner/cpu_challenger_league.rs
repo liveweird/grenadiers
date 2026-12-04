@@ -1,0 +1,212 @@
+use grenadiers_core::{
+    game::{SeatId, Tick},
+    room::CpuProfile,
+};
+use serde::Serialize;
+
+#[path = "cpu_challenger_league_cases.rs"]
+mod cases;
+#[path = "cpu_challenger_league_runtime.rs"]
+mod runtime;
+#[path = "cpu_challenger_league_search.rs"]
+mod search_side;
+#[cfg(test)]
+#[path = "cpu_challenger_league_tests.rs"]
+mod tests;
+
+pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Focal {
+    Search,
+    Hard70,
+}
+
+impl Focal {
+    pub(super) const fn identity(self) -> &'static str {
+        match self {
+            Self::Search => "experiment-search-v1",
+            Self::Hard70 => "hard-v70-authentic-driver",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ReferenceProfile {
+    Hard70,
+    Standard62,
+}
+
+impl ReferenceProfile {
+    pub(super) const fn profile(self) -> CpuProfile {
+        match self {
+            Self::Hard70 => CpuProfile::HARD_V70,
+            Self::Standard62 => CpuProfile::RECOVERY_V62_STANDARD,
+        }
+    }
+
+    pub(super) const fn identity(self) -> &'static str {
+        match self {
+            Self::Hard70 => "hard-v70-authentic-driver",
+            Self::Standard62 => "standard-v62-authentic-driver",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LeagueCase {
+    pub label: &'static str,
+    pub arena_seed: u8,
+    pub simulation_seed: u8,
+    pub focal_seed: u8,
+    pub reference_seed: u8,
+    pub focal: Focal,
+    pub focal_seat: SeatId,
+    pub reference: ReferenceProfile,
+}
+
+impl LeagueCase {
+    pub(super) fn reference_seat(self) -> SeatId {
+        match self.focal_seat {
+            SeatId::One => SeatId::Two,
+            SeatId::Two => SeatId::One,
+            SeatId::Three | SeatId::Four => unreachable!("league is two-player"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SideMetrics {
+    pub movement_admitted: u64,
+    pub bombs_admitted: u64,
+    pub rejected_actions: u64,
+    pub lease_stops: u64,
+    pub fallback_stops: u64,
+    pub refusals: u64,
+    pub decisions: u64,
+    pub alive_updates: u64,
+    pub raw_stationary_updates: u64,
+    pub bombs_placed: u64,
+    pub bombs_detonated: u64,
+    pub alive_at_detonation: u64,
+    pub pickups: u64,
+    pub final_x: i32,
+    pub final_y: i32,
+    pub controller_work: Option<u64>,
+    pub controller_time_nanos: Option<u64>,
+    pub planner_jobs_dequeued: u64,
+    pub planner_jobs_timed: u64,
+    pub rng_draws: u64,
+    pub route_timing: Vec<RouteTimingRecord>,
+    pub continuation_first_admission_tick: Option<u64>,
+    pub continuation_first_movement_tick: Option<u64>,
+    pub continuation_first_completion_tick: Option<u64>,
+    pub continuation_later_admission_observed: bool,
+    pub continuation_cumulative_renewal_commits: u32,
+    pub continuation_cumulative_maximum_renewal_work: u32,
+    pub continuation_cumulative_command_commits: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RouteTimingRecord {
+    pub tick: u64,
+    pub phase: String,
+    pub status: String,
+    pub invalidator: Option<String>,
+    pub reactive_support: bool,
+    pub escape_origin_after: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SpawnRecord {
+    pub seat: &'static str,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleRecord {
+    pub seat: &'static str,
+    pub publication_tick: u64,
+    pub observed_tick: u64,
+    pub earliest_mailbox_tick: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct QueueMetrics {
+    pub dequeued: usize,
+    pub delivered: usize,
+    pub cancelled: usize,
+    pub failed: usize,
+    pub dropped: usize,
+    pub work: u64,
+    pub time_nanos: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LeagueReport {
+    pub experiment_identity: &'static str,
+    pub delivery_mode: &'static str,
+    pub case_label: &'static str,
+    pub arena_seed: u8,
+    pub simulation_seed: u8,
+    pub focal_seed: u8,
+    pub reference_seed: u8,
+    pub focal: Focal,
+    pub focal_seat: &'static str,
+    pub reference_seat: &'static str,
+    pub reference_identity: &'static str,
+    pub controller_identities: [&'static str; 2],
+    pub controller_rng_fingerprints: [Option<u8>; 2],
+    pub observation_interval_updates: u64,
+    pub shared_mailbox_delay_updates: u64,
+    pub reference_delays_are_intrinsic: bool,
+    pub controller_cost_attribution: &'static str,
+    pub controller_cost_coverage: &'static str,
+    pub non_exempt_stall_metrics_available: bool,
+    pub spawns: [SpawnRecord; 2],
+    pub schedule: Vec<ScheduleRecord>,
+    pub sides: [SideMetrics; 2],
+    pub queue: QueueMetrics,
+    pub running_updates: u64,
+    pub terminal: bool,
+    pub censored: bool,
+    pub round_result: Option<String>,
+    pub human_actions: u64,
+    pub cpu_actions: u64,
+    pub empty_cpu_provenance: bool,
+    pub outstanding_controllers: usize,
+    pub pending_queue_after_drain: usize,
+    pub shadow_exact: bool,
+    pub replay_exact: bool,
+    pub physical_subset_fingerprint: String,
+}
+
+pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, String> {
+    runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP))
+}
+
+pub(super) const fn seat_name(seat: SeatId) -> &'static str {
+    match seat {
+        SeatId::One => "one",
+        SeatId::Two => "two",
+        SeatId::Three => "three",
+        SeatId::Four => "four",
+    }
+}
+
+pub(super) fn execution_tick(observed: Tick) -> Result<Tick, String> {
+    observed
+        .0
+        .checked_add(1)
+        .map(Tick)
+        .ok_or_else(|| "league observation clock overflow".to_owned())
+}

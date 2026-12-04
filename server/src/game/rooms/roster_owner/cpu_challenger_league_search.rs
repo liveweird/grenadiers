@@ -9,7 +9,7 @@ use super::super::{
     AcceptedHistory, ChallengerController, ControllerDecision, ControllerRefusal, MovementLease,
     search::SearchController,
 };
-use super::{SideMetrics, execution_tick};
+use super::{SideMetrics, diagnostics::Collector, execution_tick};
 
 pub(super) struct SearchSide {
     seat: SeatId,
@@ -18,10 +18,11 @@ pub(super) struct SearchSide {
     lease: Option<MovementLease>,
     manual_id: u32,
     pub(super) metrics: SideMetrics,
+    diagnostics: Option<Collector>,
 }
 
 impl SearchSide {
-    pub(super) fn new(seat: SeatId) -> Self {
+    pub(super) fn new(seat: SeatId, diagnostic_limit: Option<usize>) -> Self {
         Self {
             seat,
             controller: SearchController::default(),
@@ -29,6 +30,7 @@ impl SearchSide {
             lease: None,
             manual_id: 0,
             metrics: SideMetrics::default(),
+            diagnostics: diagnostic_limit.map(|limit| Collector::new(limit, seat)),
         }
     }
 
@@ -36,19 +38,41 @@ impl SearchSide {
         let started = std::time::Instant::now();
         self.metrics.decisions += 1;
         let decision = self.controller.decide(observation, &self.history);
+        let controller_elapsed_nanos =
+            u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.decision(
+                observation,
+                decision,
+                self.controller.last_core_diagnostics_for_test(),
+                self.controller.last_continuation_for_test(),
+            );
+        }
         self.metrics.controller_time_nanos = Some(
             self.metrics
                 .controller_time_nanos
                 .unwrap_or(0)
-                .saturating_add(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)),
+                .saturating_add(controller_elapsed_nanos),
         );
         decision
     }
 
-    pub(super) fn finish_metrics(mut self) -> SideMetrics {
+    pub(super) fn finish(
+        mut self,
+        target: &mut SideMetrics,
+    ) -> Option<Vec<super::diagnostics::DecisionDiagnostic>> {
         self.metrics.controller_work =
             Some(self.controller.diagnostics_for_test().combined_work_spent);
-        self.metrics
+        target.movement_admitted = self.metrics.movement_admitted;
+        target.bombs_admitted = self.metrics.bombs_admitted;
+        target.rejected_actions = self.metrics.rejected_actions;
+        target.lease_stops = self.metrics.lease_stops;
+        target.fallback_stops = self.metrics.fallback_stops;
+        target.refusals = self.metrics.refusals;
+        target.decisions = self.metrics.decisions;
+        target.controller_work = self.metrics.controller_work;
+        target.controller_time_nanos = self.metrics.controller_time_nanos;
+        self.diagnostics.map(Collector::finish)
     }
 
     pub(super) fn apply(
@@ -63,6 +87,8 @@ impl SearchSide {
             self.metrics.refusals += 1;
             if decision == ControllerDecision::Refusal(ControllerRefusal::WorkExhausted) {
                 self.submit_stop(driver, execution_tick, true)?;
+            } else if let Some(diagnostics) = &mut self.diagnostics {
+                diagnostics.acceptance(false, false);
             }
             return Ok(());
         };
@@ -81,6 +107,9 @@ impl SearchSide {
             Err(_) => {
                 self.metrics.rejected_actions += 1;
                 self.history.record_rejection();
+                if let Some(diagnostics) = &mut self.diagnostics {
+                    diagnostics.acceptance(false, false);
+                }
                 return Ok(());
             }
         };
@@ -95,7 +124,20 @@ impl SearchSide {
             bomb_accepted,
         );
         self.lease = (proposal.intent.movement != MovementIntent::Stop).then_some(lease);
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.acceptance(true, bomb_accepted);
+        }
         Ok(())
+    }
+
+    pub(super) fn observe_evaluator(
+        &mut self,
+        state: &grenadiers_core::game::State,
+        events: &[grenadiers_core::game::StepEvent],
+    ) {
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.evaluator_step(state, events);
+        }
     }
 
     pub(super) fn service_lease(
@@ -166,10 +208,16 @@ impl SearchSide {
                 self.history
                     .record_admission(execution_tick, Some(MovementIntent::Stop), false);
                 self.lease = None;
+                if fallback && let Some(diagnostics) = &mut self.diagnostics {
+                    diagnostics.acceptance(true, false);
+                }
             }
             Err(_) => {
                 self.metrics.rejected_actions += 1;
                 self.history.record_rejection();
+                if fallback && let Some(diagnostics) = &mut self.diagnostics {
+                    diagnostics.acceptance(false, false);
+                }
             }
         }
         Ok(())

@@ -76,11 +76,23 @@ pub(super) struct SearchController {
     observed_physical_plant: bool,
     repeated_stall_traces: Vec<StallTrace>,
     diagnostics: SearchDiagnostics,
+    last_core_diagnostics: Option<grenadiers_core::cpu::experimental::Diagnostics>,
+    last_continuation: Option<bool>,
 }
 
 impl SearchController {
     pub(super) const fn diagnostics_for_test(&self) -> &SearchDiagnostics {
         &self.diagnostics
+    }
+
+    pub(super) const fn last_core_diagnostics_for_test(
+        &self,
+    ) -> Option<grenadiers_core::cpu::experimental::Diagnostics> {
+        self.last_core_diagnostics
+    }
+
+    pub(super) const fn last_continuation_for_test(&self) -> Option<bool> {
+        self.last_continuation
     }
 
     pub(super) const fn identity_for_test(&self) -> &'static str {
@@ -101,6 +113,8 @@ impl SearchController {
         self.last_observation_tick = None;
         self.last_planned_position = None;
         self.observed_physical_plant = false;
+        self.last_core_diagnostics = None;
+        self.last_continuation = None;
         if world_reset {
             self.diagnostics.world_resets += 1;
         } else {
@@ -115,6 +129,8 @@ impl SearchController {
         self.last_observation_tick = None;
         self.last_planned_position = None;
         self.observed_physical_plant = false;
+        self.last_core_diagnostics = None;
+        self.last_continuation = None;
         self.diagnostics.history_failures += 1;
         self.diagnostics.basis_stops += 1;
     }
@@ -218,6 +234,8 @@ impl SearchController {
             execution_tick,
             &mut work,
         );
+        self.last_core_diagnostics = Some(decision.diagnostics);
+        self.last_continuation = Some(decision.continuation.is_some());
         self.history
             .as_mut()
             .expect("ingested search history")

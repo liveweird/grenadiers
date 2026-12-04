@@ -223,6 +223,16 @@ impl ForecastEvolution {
         self.block_removals.iter().copied()
     }
 
+    #[cfg(feature = "cpu-experiments")]
+    pub(super) fn block_removal_changes(&self) -> &[(CellId, Tick)] {
+        &self.block_removals
+    }
+
+    #[cfg(feature = "cpu-experiments")]
+    pub(super) fn flame_changes(&self) -> &[FlameChange] {
+        &self.flame_changes
+    }
+
     pub(crate) fn removes_block_by(&self, cell: CellId, tick: Tick) -> bool {
         self.block_removals
             .iter()

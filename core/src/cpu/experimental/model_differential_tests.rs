@@ -102,7 +102,7 @@ fn fixed_point_straight_motion_matches_one_real_rules10_update() {
             SeatId::Two,
             &obstacles,
             Tick(13),
-            None,
+            super::grace::BombGrace::default(),
             &mut WorkBudget::new(1_000),
         )
         .unwrap();
@@ -273,7 +273,8 @@ fn both_unknown_movement_orders_match_the_two_real_rotations() {
             SeatId::Two,
             SeatId::One,
             Tick(13),
-            None,
+            super::grace::BombGrace::default(),
+            super::grace::BombGrace::default(),
             order,
             &mut WorkBudget::new(1_000),
         )
@@ -364,7 +365,8 @@ fn assisted_first_actor_keeps_two_segments_in_both_priority_rotations() {
             SeatId::Two,
             SeatId::One,
             Tick(13),
-            None,
+            super::grace::BombGrace::default(),
+            super::grace::BombGrace::default(),
             order,
             &mut WorkBudget::new(1_000),
         )

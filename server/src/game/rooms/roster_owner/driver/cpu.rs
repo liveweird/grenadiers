@@ -5,7 +5,7 @@ use grenadiers_core::{
     room::MatchPhase,
 };
 
-use super::{Driver, fatal};
+use super::{Driver, cpu_output::fatal};
 use crate::game::rooms::{
     cpu::{AcceptedPlan, ContactStatus, ContinuationService},
     roster_runtime::{RosterAction, RosterRuntimeError},

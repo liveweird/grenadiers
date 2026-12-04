@@ -64,6 +64,8 @@ The wrapper rejects zero-test success and missing/duplicate reports. Search, lea
 cohorts and promotion follow the [approved experiment contract](cpu-challenger.md); their work
 status remains in the [backlog](../../BACKLOG.md#single-player).
 
+Reference-runner acceptance: [dated release record](../history/cpu-challenger-reference-2026-12-04.md).
+
 ## Broader seed soak
 
 ```sh

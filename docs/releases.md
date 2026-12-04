@@ -97,6 +97,21 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.47 — 2026-12-04
+
+Add the opt-in equal-delivery comparison lab, reproducible measurement wrappers and bounded
+policy/physical diagnostics. Preserve ordinary inputs and authentic frozen reference controllers.
+The first positive development signal remains below promotion gates; live Hard70 is unchanged.
+See the [dated comparisons and acceptance](history/cpu-search-development-2026-12-04.md).
+
+- Candidate: `fbf0f88f98c72918c899610b8fac16cdea7d3410`; final edits update evidence only.
+- Image: `sha256:4686a95cc5a61370768660b3641c1c5ceaa2862ca44b5d3d2d28b552987456ba`.
+  Server SHA-256: `4f19d22a1e4ac7b52c322a1672c5775d48e7a175fdbf794aad27d1e5bb414b66`.
+- Independent source/evidence review, native debug/release and distinct Linux 37/37, strict lint,
+  repository/source-size and parser gates, exact 128-episode replay, native multiplayer 2/2,
+  isolated Kubernetes and pinned scan pass. Identical core Linux 75/75 evidence is reused.
+- Ten web assets equal v1.3.46; reuse unchanged frontend/browser/default-policy/dependency evidence.
+
 ## v1.3.46 — 2026-12-04
 
 Retain and revalidate optional multi-leg escapes for new plants and already observed hazards.

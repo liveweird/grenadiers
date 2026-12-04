@@ -38,14 +38,17 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Delivered: bounded fair observation/history, fixed-point tactical model, joint full-cycle
     bomb hypotheses, reachable farming goals, three-update committed-progress ranking and
     revalidated escape programs for new plants and already observed hazards.
-    The laboratory adapter, equal-delivery league and promotion remain experimental work.
-  - Delivered: default-disabled authentic-controller output sink for human-action laboratory
-    comparisons; production controller authorization and live Hard70 remain unchanged.
-  - Freeze held-out maps, opponent mixtures and reports for wins/draws, stalls, avoidable
-    deaths, useful bombing, pickups and bounded decision cost; distinguish tactical choices
-    from admission/safety-veto failures.
-  - Compare a bounded action-sequence lookahead planner against plausible rival responses,
-    using only permitted observations and explicit uncertainty.
+    Promotion still requires the acceptance work below.
+  - Delivered: authentic-controller output sink, equal-delivery league and bounded policy/death
+    diagnostics. The 75-test candidate scores 0.5625 versus Hard70's 0.515625 on eight development
+    maps, with eight wins and no losses. Its gain is below five percentage points and its interval
+    crosses zero; [retained comparisons](docs/history/cpu-search-development-2026-12-04.md) do not
+    authorize promotion. Live Hard70 is unchanged.
+  - Extend joint prediction to supported foreign bombs/flames before allowing useful planting
+    on occupied boards; preserve E0 movement/damage/placement/pickup ordering and shared work limits.
+  - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics
+    and isolated resource measurement before candidate freeze and untouched held-out evaluation.
+    Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.
   - Revisit learning through a separately measured action abstraction, visible-progress reward
     or curriculum variant after the search comparison. Item/mob/four-player curriculum remains
     deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.47 — 2026-12-04
+
+- Add an opt-in equal-delivery CPU league with authentic reference controllers, reproducible reports and bounded public-policy/physical diagnostics. Retain the current live AI while challenger promotion gates remain unmet.
+
 ## 1.3.46 — 2026-12-04
 
 - Retain and revalidate multi-leg experimental bomb escapes across observations, using confirmed ordinary admissions and public hazards. Live CPU behavior is unchanged.

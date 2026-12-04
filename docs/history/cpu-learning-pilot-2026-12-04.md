@@ -80,5 +80,24 @@ confirmed trained parameters differ from fresh same-seed policies. The complete 
 passes 45 tests. Owned-bomb-count increases are labeled a lower bound, not placement or usefulness.
 The screen report SHA-256 is `ae2ca38855bf0608280a227e882c5cc796453c7eca4624127a6efa8ea994950e`.
 
+## Isolated release acceptance
+
+The optional tool candidate is `2b8250c631c4b1e7493b22840f4bcaf48fcdce16`; later changes add this
+release record. Independent trainer and screen reviews pass. The isolated checkout passes all
+45 Python tests and repository gates. A fresh integration against the accepted bridge source
+runs three discarded 512-transition validation seeds, verifies engine finalization and reloads
+all checkpoints. This validates packaging; it is not an extension of the measured training tranche.
+The copied clean-bridge test binary SHA-256 is
+`eb8ba9cdc42ce8626125a447ca03e8ec2b4e3b4a7cf27a1726606fc1c1feda07`.
+The hash-locked optional Python environment has zero known advisories in the retained dependency audit.
+
+Production image: `sha256:d81c523a45e6659b95b263ff453e216231525f6b07adfa2877d6a41945715728`.
+Server SHA-256: `f9409313675d6e3f7463b516d20e5316e45a9cbe2553e2becaf3b5e9f5e6bad8`.
+Exact-image health/readiness, native multiplayer 2/2, isolated Kubernetes probes/image/binary
+identity and pinned Trivy 0.74.0 scan pass (zero fixable HIGH/CRITICAL). All ten web assets equal
+v1.3.41; reuse its unchanged Rust/bridge/Linux/frontend/browser/dependency acceptance. Python is
+not a production dependency and the live CPU remains Hard70. Temporary runtime previews and the
+Kubernetes namespace are removed. Artifact files are under `target/cpu-pilot42-*`.
+
 Artifacts remain under `target/cpu-learning-pilot-2026-12-04-initial/` and
 `target/cpu-learning-tools/`. Work status and future decisions belong in [BACKLOG.md](../../BACKLOG.md#single-player).

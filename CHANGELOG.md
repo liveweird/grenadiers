@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.42 — 2026-12-04
+
+- Add isolated, hash-locked local PPO tooling, hard training/process limits and a frozen development screen. Record the initial three-seed result without promoting a new live CPU.
+
 ## 1.3.41 — 2026-12-04
 
 - Add an opt-in fair-observation learning bridge with bounded local JSON requests, exact capped game steps and accepted-input replay checks. Live CPU difficulty is unchanged.

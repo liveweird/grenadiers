@@ -97,6 +97,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.45 — 2026-12-04
+
+Add the optional joint full-bomb-cycle tactical model, reachable farming goals and committed
+three-update progress ranking. Production Hard70, gameplay and Replay43 remain unchanged.
+See the [dated joint-model record](history/cpu-joint-model-2026-12-04.md).
+
+- Candidate: `59047aa28480a273c57a4cf902353735eae9e1e1`; final edits update documentation only.
+- Image: `sha256:fb1e324ae809c8ccb35475810fcbfc3cb8a383b213f7d878b86b879bc7910313`.
+  Server SHA-256: `7648fabb2d3bebdd007911a6f86c2e48c73e59cc0c7a7b47417851c23206bf15`.
+- Independent review, exact core-source match, feature debug/release and Linux 57/57, strict lint,
+  repository/400-line gate, native multiplayer 2/2, isolated Kubernetes and pinned scan pass.
+- Ten web assets equal v1.3.44; reuse unchanged frontend/browser/default-policy/dependency evidence.
+  This model release makes no playing-strength or production-promotion claim.
+
 ## v1.3.44 — 2026-12-04
 
 Add the default-disabled authentic-controller output sink for ordinary human-action laboratory

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.45 — 2026-12-04
+
+- Add optional joint bomb-cycle prediction, rival-response hypotheses, visible basic-upgrade modeling and reachable farming goals. Rank actual three-update progress before imagined late movement; live CPU behavior is unchanged.
+
 ## 1.3.44 — 2026-12-04
 
 - Add an optional test-only output sink that preserves authentic reference CPU controllers while recording ordinary human actions for fair laboratory comparisons. Live CPU behavior is unchanged.

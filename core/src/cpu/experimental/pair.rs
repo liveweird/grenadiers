@@ -3,6 +3,7 @@ use crate::cpu::{MovementIntent, Observation, WorkBudget};
 use crate::game::player_collision::PlayerObstacle;
 use crate::game::{MovementSegment, MovementTrace, SeatId, SpeedLevel, Tick};
 
+use super::grace::BombGrace;
 use super::motion::{Motion, MotionError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +25,8 @@ pub(super) fn advance_pair(
     own_seat: SeatId,
     rival_seat: SeatId,
     tick: Tick,
-    own_grace: Option<crate::game::CellId>,
+    own_grace: BombGrace,
+    rival_grace: BombGrace,
     order: MovementOrder,
     work: &mut WorkBudget,
 ) -> Result<(MovementTrace, MovementTrace), MotionError> {
@@ -70,7 +72,7 @@ pub(super) fn advance_pair(
                 rival_seat,
                 &reservations,
                 tick,
-                None,
+                rival_grace,
                 work,
             )?;
             Ok((own_trace, rival_trace))
@@ -84,7 +86,7 @@ pub(super) fn advance_pair(
                 rival_seat,
                 &reservations,
                 tick,
-                None,
+                rival_grace,
                 work,
             )?;
             take(

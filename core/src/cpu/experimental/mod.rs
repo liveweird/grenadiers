@@ -1,9 +1,15 @@
 //! Offline-only bounded challenger over fair CPU observations.
 
+mod damage;
+mod duel;
+mod grace;
 mod hazard;
 mod history;
 mod motion;
+mod navigation;
 mod pair;
+mod program;
+mod rollout;
 mod scene;
 mod search;
 
@@ -29,11 +35,24 @@ pub enum NoPlan {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Objective {
+    #[default]
+    None,
+    Rival,
+    Pickup,
+    Frontier,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     pub work_spent: u32,
     pub completed_candidates: u16,
     pub model_updates: u32,
     pub unsupported_branches: u16,
+    pub score_exhaustions: u16,
+    pub objective: Objective,
+    pub objective_target: Option<crate::game::CellId>,
+    pub rival_reachable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,13 +98,29 @@ pub fn decide(
 }
 
 #[cfg(test)]
+mod commitment_tests;
+#[cfg(test)]
+mod damage_tests;
+#[cfg(test)]
+mod duel_tests;
+#[cfg(test)]
+mod grace_tests;
+#[cfg(test)]
 mod history_budget_tests;
+#[cfg(test)]
+mod joint_forecast_tests;
 #[cfg(test)]
 mod model_differential_tests;
 #[cfg(test)]
 mod motion_budget_tests;
 #[cfg(test)]
+mod navigation_tests;
+#[cfg(test)]
 mod origin_history_tests;
+#[cfg(test)]
+mod program_tests;
+#[cfg(test)]
+mod rollout_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

@@ -6,6 +6,8 @@ mod history;
 mod intervals;
 mod model;
 mod punch;
+#[cfg(feature = "cpu-experiments")]
+pub(crate) mod scenario;
 mod stationary;
 mod uncertainty;
 
@@ -20,7 +22,6 @@ pub use engine::forecast;
 pub use evolution::ForecastEvolution;
 pub use history::{HazardMemoryError, ObservedHazardMemory};
 pub(crate) use punch::forecast_punch_branch;
-
 pub const MAX_FORECAST_HORIZON_TICKS: u16 = 840;
 pub const MAX_INTERVALS_PER_CELL: u8 = 32;
 

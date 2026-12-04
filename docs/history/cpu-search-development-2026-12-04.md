@@ -11,6 +11,7 @@ remain disclosed. Optional items and environment are disabled; real basic drops 
 | --- | --- | --- | --- | --- |
 | Straight joint model, 55 tests | 2/48/14 | 0.40625 | 0.515625 | −0.109375 [−0.212957, −0.005793] |
 | Committed progress + retained corner escapes, 72 tests | 2/36/26 | 0.3125 | 0.515625 | −0.203125 [−0.379242, −0.027008] |
+| Revalidated observed-hazard escapes, 75 tests | 8/56/0 | 0.5625 | 0.515625 | +0.046875 [−0.077266, +0.171016] |
 
 The second candidate placed 336 bombs and collected 90 pickups versus 60/20 previously; wins
 did not increase and losses rose. This does not isolate a causal effect of either individual
@@ -18,6 +19,13 @@ change. Hard70 placed 1,478 bombs and collected 444 pickups in both runs. Raw st
 are neither normalized nor exempted for legitimate waits, so they cannot satisfy the stall gate.
 Controller cost scopes also differ: Search includes decision/history work; reference timing
 covers worker execution, excluding queue wait and synchronous renewals. No resource gate passed.
+
+The third candidate placed 638 bombs and collected 124 pickups, with no focal losses. Its paired
+gain is below five percentage points and the confidence interval crosses zero, so it does not
+qualify for promotion. Independent streaming validation recomputed all outcomes, case keys,
+intervals and 50 physical groups, verified every shadow/replay and checked all 1,528 recorded Rust
+hashes against the clean source. The raw stationary count is 218,362; longer surviving episodes
+make comparison with earlier raw counts particularly misleading.
 
 ## Retained provenance
 
@@ -34,6 +42,10 @@ covers worker execution, excluding queue wait and synchronous renewals. No resou
 - Compact `*-summary.json` files retain metadata/statistics without loading full trajectories.
   The noncryptographic physical-subset grouping found 48/50 distinct groups, respectively;
   duplicate physical trajectories are explicitly disclosed rather than counted as independent.
+- Observed-escape report: `target/cpu-league-foreign75-development.json`, SHA-256
+  `f9f761c8e2c8c761e961d92d0712348152d6829db61ad336e055ef53ea111336`;
+  clean source `55e438549aac030599fe7b69d7d8f419209546e6`, immutable executable SHA-256
+  `918870b04873b9e6a408309c9a9500b76003d052cc96cdffe1cd8068b478ccc9`.
 
 ## Selected death diagnostics
 
@@ -48,3 +60,10 @@ The collector retains at most 80 decisions, is omitted from ordinary reports and
 fingerprint unchanged. Independent review caught collector overhead inside controller timing;
 the corrected timer snapshots before diagnostic work. Earlier diagnostic timings are therefore
 unsuitable for controller-cost comparisons. Frozen held-out maps 160–191 were not inspected.
+
+Later public traces added actor heading and speed: the blocking rival was facing East at speed
+One while physically stationary. Corrected real-engine fixtures with Clear input reproduce both
+deaths on the old model and survive with the third candidate. The original full cases now end
+in natural timeout draws, shadow/replay exact, with physical-subset fingerprints
+`81c193b4dd1c0b7d` and `dd0084adc2280bc9`. Selected diagnostic logs alone lack embedded binary
+provenance; the complete matrix binds its immutable executable and independently covers those cases.

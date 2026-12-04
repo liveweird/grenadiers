@@ -97,6 +97,19 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.41 — 2026-12-04
+
+Add the opt-in fair stepped Rust learning bridge with bounded requests, exact capped observations
+and ordinary accepted-input replay. Live Hard70 is unchanged. See the
+[dated bridge record](history/cpu-learning-bridge-2026-12-04.md).
+
+- Candidate: `f5b12d6c9919e4a7efc992a9efbaff43cd9384e6`; final edits update documentation only.
+- Image: `sha256:05c25fa5268c1a6ed5de5c40f47b974f07b65c433a08726d773b61507b2f4a08`.
+  Server SHA-256: `de6902c192d711b29cb500dffef1f1a389756270764bb938ea9d9c3f875f1eeb`.
+- Independent review, feature debug/release 22/22, strict lint, repository, distinct Linux feature
+  acceptance, native multiplayer 2/2, isolated Kubernetes and pinned image scan pass.
+- Web assets and default game behavior match v1.3.40; reuse its referenced unchanged acceptance.
+
 ## v1.3.40 — 2026-12-04
 
 Add an opt-in CPU challenger reference harness with fair observations, ordinary bounded action

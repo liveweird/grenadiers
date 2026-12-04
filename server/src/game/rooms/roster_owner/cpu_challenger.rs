@@ -205,6 +205,10 @@ mod search;
 #[path = "cpu_challenger_search_tests.rs"]
 mod search_tests;
 
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "cpu_challenger_league.rs"]
+mod league;
+
 #[cfg(test)]
 #[path = "cpu_challenger_tests.rs"]
 mod tests;

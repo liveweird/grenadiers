@@ -15,10 +15,10 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.39 release](releases.md#v1339--2026-12-04).
-The [dated match-controls record](history/match-controls-2026-12-04.md) covers independent review,
-frontend coverage, responsive EN/PL browser acceptance and the exact local Compose/Kubernetes
-image. Unchanged Rust, dependency and archived heavy-case evidence is reused explicitly.
+The canonical release record is [v1.3.40 release](releases.md#v1340--2026-12-04).
+The [dated challenger reference record](history/cpu-challenger-reference-2026-12-04.md) covers
+independent review, clean-source optional feature tests, exact replay reports and the locally
+accepted image. Unchanged default-runtime, frontend, dependency and archived evidence is reused.
 
 ## Historical fragment compatibility
 

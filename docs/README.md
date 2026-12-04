@@ -12,6 +12,7 @@ the time; they do not add approval steps to the current workflow.
 | Understand the 3D arena and shared textures | [Modern retro arena](game/arena-3d.md), [cosmetic blood pools](game/blood-pools.md) |
 | Understand arena hazards | [Spike pits](game/spike-pits.md) |
 | Inspect CPU objectives | [Persistent intent and developer overlay](game/cpu-intent.md) |
+| Compare offline CPU challengers | [Approved experiment contract](game/cpu-challenger.md), [decision](decisions/0031-offline-cpu-challengers.md) |
 | Change sprites or tiles | [Artist handoff](../assets/art/README.md), [atlas renderer](game/art-atlas.md) |
 | Choose and run checks | [Testing](testing.md) |
 | Configure or expose the server | [Security](security.md), [deployment](deployment.md) |

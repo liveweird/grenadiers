@@ -1,0 +1,164 @@
+# CPU challenger experiment
+
+Approved search and local-learning experiment; live CPU replacement is conditional on evidence.
+The user approved the stages and continued autonomous implementation. Status lives in BACKLOG.md.
+
+## Objective and reference
+
+Compare bounded action-sequence search and a learned policy with frozen Hard70. Measure outcomes,
+useful bombing, stalls and cost; no approach is assumed superior. Reference source is v1.3.38 merge
+`d37898501854343c9686d6ee8bb2ff8707d4070f`: Hard70/Standard62/Easy68, rules10/gameplay21,
+ContactV2, generator7/pits2, navigation7/reward1 and accepted-input Replay43. UI39 changes no Rust
+behavior apart from local versions. Retain source/binary identity with every measurement.
+
+## Capabilities and ownership
+
+| Capability | Responsibility | Dependencies |
+| --- | --- | --- |
+| fair-model | Partial tactical predictions from fair observations/history | Existing pure core |
+| benchmark | Seeded episodes, ordinary input, honest metrics, exact replay | Existing roster runtime |
+| search-policy | Bounded candidate programs and rival hypotheses | fair-model |
+| learning-pilot | Local bridge, training and frozen-checkpoint comparison | benchmark, shared boundary |
+| promotion | Real queued CPU integration and expanded acceptance | Measured winning challenger |
+
+Benchmark and fair-model proceed independently, then search integrates; learning follows the bridge.
+Developer A owns new server `roster_owner/cpu_challenger_*` and a dedicated measurement script.
+Developer B owns new `core/src/cpu/experimental/*`. Coordinator owns module registration, Cargo
+features, canonical docs and integration. Preserve all other writers. Source ceiling remains 400 lines.
+
+## Initial mechanics and boundary
+
+Gate all experimental access behind nondefault `cpu-experiments`; server enables core's matching
+feature. No live selectable policy, wire fields or replay identity are added for the laboratory.
+Use two players, ordinary timed bombs, walls and real basic upgrades. Optional items, storm,
+lairs and pits are OFF. `EnabledItems::OFF` does not disable capacity/range/speed drops; there is
+no no-drops flag. Preserve real rules and declared drop weighting. Authored drop-free fixtures
+are allowed only when labeled as such. Hidden contents remain unknown until exposed.
+
+Agents receive only v21 `observe_cpu_recipient`, legitimate bounded own history and independent
+randomness. Never expose actual State, seeds, future rival commands, hidden loot, evaluator
+counterfactual callbacks or privileged rewards to the agent. Never reconstruct game::State from
+Observation. `TacticalScene` is a separate partial prediction with named assumptions.
+
+Use existing cpu/game types in this integration API (equivalent existing aliases are acceptable):
+
+```rust
+pub struct History; // At most 32 observation/admission records.
+pub struct OwnAdmission {
+    pub key: MemoryKey,
+    pub execution_tick: Tick,
+    pub movement: Option<MovementIntent>,
+    pub bomb_accepted: bool,
+}
+impl History {
+    pub fn new(key: MemoryKey) -> Self;
+    pub fn observe(&mut self, observation: &Observation, work: &mut WorkBudget)
+        -> Result<(), HistoryError>;
+    pub fn admitted(&mut self, admission: OwnAdmission) -> Result<(), HistoryError>;
+}
+pub struct Proposal {
+    pub intent: Intent,
+    pub hold_ticks: u8,
+    pub execution_tick: Tick,
+}
+pub enum NoPlan { UnsupportedScene, UnconfirmedStop, NoCompletedCandidate, WorkExhausted }
+pub struct Diagnostics {
+    pub work_spent: u32,
+    pub completed_candidates: u16,
+    pub model_updates: u32,
+    pub unsupported_branches: u16,
+}
+pub struct Decision {
+    pub proposal: Result<Proposal, NoPlan>,
+    pub diagnostics: Diagnostics,
+}
+pub fn decide(observation: &Observation, history: &History,
+    execution_tick: Tick, work: &mut WorkBudget) -> Decision;
+```
+
+Own exact residual starts only after a Stop actually executes and a resulting observation confirms
+that basis. Admission alone, unchanged pose or collision is insufficient. Unknown rival residual,
+pending turns and grace stay explicit assumptions. Origin grace follows actual admitted/publicly
+matched bomb placement, never bomb acceptance alone; footprint exit permanently ends it.
+History rejects wrong keys/regressing ticks; rejected commands never become accepted history.
+`movement=None` means no movement input; Stop is explicit. Holds are 1..=12 updates; initial
+learning vocabulary uses three updates. The runner binds DecisionId/epoch/serial, allocates manual
+IDs, preserves unconditional deadlines, permits one outstanding request/result, discards stale
+results and permits only current missing/exhausted requests to cause fallback Stop.
+
+Distinguish ordinary engine rejection, unsupported model scenes and strategic/risk refusal.
+Do not inherit every Hard70 strategic veto as an action mask. Acceptance of Bomb input is not
+proof of placement. Newly destroyed block cells carry unknown loot; do not simulate exact collection there until
+a fresh observation resolves it. Block destruction does not invalidate a rollout that remains
+on previously known floor through flame expiry. Reobserve/replan before unknown collection effects; report
+support coverage rather than counting unsupported real scenes as successes.
+
+## Search and resource contract
+
+Each decision shares at most 65,536 logical units across all attempts. History ingestion has a
+separate allowance at most 8,192. Charge variable scans, motion, blast visits and hypothesis
+expansion before work; a nominal model step cannot hide uncharged board scans.
+Initial ceilings: eight root programs, beam width four, two rival response hypotheses and
+256 physics updates. Include approach/plant/escape/re-engage and continue versus evade/counter-bomb
+rival responses. They are hypotheses, never future inputs. Default fuse/flames are 180+30 updates;
+a short prefix alone cannot establish bomb value. Require complete nominal plant escape under
+named assumptions, reject tails beyond the horizon, score only completed comparable rollouts,
+and retain the best completed fallback on exhaustion. Execute the first short chunk and replan.
+Measure actual feasibility and isolated elapsed percentiles; ceilings are not strength claims.
+
+Reuse small pure blast/fixed-point geometry kernels. Avoid a general simulation rewrite. Verify
+supported predictions differentially against real motion, collisions, chain blasts and deadlines.
+Unsupported required facts yield a charged UnsupportedScene, never a forged exact prediction.
+
+## Benchmark and promotion
+
+Start beside `live_cpu_evaluation*`: replace its human-seat reference script with challenger,
+keep actual CPU owner/runtime.action/Replay43, and label experiment identity in a sidecar, not
+false Hard70 provenance. Initial capability screen discloses human-seat/control asymmetry.
+Observation publication is sampled at a declared fixed cadence, commands apply on the next
+update, and the same configured delay is used for paired contenders. Record exact schedule;
+production superiority requires equivalent timing and actual queued-worker integration.
+
+Freeze map identities before tuning. Existing 48 cases remain regression references, not holdout.
+Smoke: eight authored cases through full bomb lifecycles. Development: 8 maps × 2 physical spawn
+rotations × 2 simulation streams × 2 opponents = 64 episodes/contender. Heldout: 32 disjoint maps
+× 2 rotations × 2 streams × 3 frozen opponents = 384. League: Hard70, Standard62, and one fixed
+aggressive/reactive script. Stop at first natural result or 10,800 updates; censoring is not draw.
+Report distinct map/trajectory groups, not duplicate zero-RNG trajectories as independent samples.
+
+Score is win=1/draw=.5/loss=0, with censored episodes separately reported and paired complete-case
+coverage explicit. Require complete terminal coverage before promotion. Report exact position
+stalls and loops excluding dead/frozen/declared-wait time; proposed/admitted/physically placed
+bombs, complete detonation/survival, visible block contribution and pickups. Keep ambiguous
+chain contribution unattributed: current StepEvent does not establish causal block/kill ownership.
+Evaluator-only alternative-action replay against frozen recorded rival tape gives operational
+avoidable death, not universal survival against a reactive opponent; no privileged shaping.
+Report model support/refusal categories, work/exhaustion, stale delivery and replay mismatches.
+
+Promotion requires ≥5 percentage-point paired league-score gain and map-clustered 95% interval
+excluding zero, no unresolved material stall/death regression, and privacy/input/replay/resource
+acceptance. A material regression is >5 percentage points in avoidable-death episode rate or
+>20% increase in non-exempt stationary/ineffective-loop updates, with denominators shown.
+Do not tune on repeatedly inspected holdout. Inconclusive means retain live Hard70.
+
+## Local learning and verification
+
+Use the same fair observations/actions and real headless engine. Start with small local CPU
+policy/history; no privileged critic. Terminal outcome is primary; optional bounded shaping uses
+actual recipient-visible progress, never bomb requests. Report raw versus narrowly guarded
+proposals and suppression. PettingZoo/RLlib are optional adapters, not prerequisites.
+Measure 100,000 engine ticks and 10,000 learner exchanges including serialization/optimizer/memory.
+Initial three seeds × 100,000 decision transitions; extend only with reproducible development
+signal to ≤1 million/seed. Entire training pilot ≤2 local elapsed hours; no cloud/paid compute.
+At three updates/decision maximum is nine million physics updates. No signal is inconclusive,
+not proof RL cannot work. Record exact dependencies/checkpoints/sample and elapsed counts.
+
+Acceptance: deterministic smoke and exact shadow/Replay43; hidden-state equivalence; Stop/origin
+and accepted-but-absent Bomb; upgrade exposure; differential motion/blast/chain; stale identity,
+delayed/missing publication and budget exhaustion. Run focused feature tests, debug/release,
+strict lint and repository gates without weakened thresholds. Expensive episodes remain opt-in.
+Planned commands become available only after wiring:
+`cargo test -p grenadiers-core --features cpu-experiments cpu::experimental --lib` and
+`cargo test -p grenadiers-server --features cpu-experiments cpu_challenger --lib`.
+Promotion additionally requires broader mechanics, real worker load and human playtesting.
+Rollback before promotion disables the experiment; live Hard70 stays unchanged.

@@ -19,7 +19,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 
 ## Single-player
 
-- [next] **SOLO-CPU — validate and tune the staged hybrid.** Compare the
+- [todo] **SOLO-CPU — validate and tune the staged hybrid.** Compare the
   [private Solo opponent](docs/game/single-player.md) on Easy, Standard and Hard with all items enabled.
   Follow the [accepted design](docs/game/single-player-cpu.md).
   - **CPU4 — human difficulty and playability validation:** collect feedback on pressure,
@@ -27,6 +27,20 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproducible weaknesses into bounded tuning or further combat/equipment tactics. Preserve
     real queued-driver progress regressions, both reference matrices, bounded planning work
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
+- [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve the current Hard70
+  bot as a frozen baseline and build an isolated challenger before changing live difficulty.
+  Follow the [approved experimental contract](docs/game/cpu-challenger.md).
+  - Freeze held-out maps, opponent mixtures and reports for wins/draws, stalls, avoidable
+    deaths, useful bombing, pickups and bounded decision cost; distinguish tactical choices
+    from admission/safety-veto failures.
+  - Compare a bounded action-sequence lookahead planner against plausible rival responses,
+    using only permitted observations and explicit uncertainty.
+  - Prototype offline learning on the headless Rust game, starting with two players and
+    ordinary bombs/walls, then introduce the item/mob/four-player curriculum. Measure local
+    training throughput and sample cost before longer runs; no paid/cloud compute is assumed.
+  - Promote search, learned policy or a hybrid only after held-out improvement within the
+    runtime budget. Retain ordinary validated inputs, fair observations and accepted-input
+    replay; do not inherit every conservative heuristic veto blindly.
 - [parked] **Campaign stages and PvE progression.** Revisit after arena multiplayer and
   lair mobs; a campaign remains separate from the confirmed arena environment features.
 

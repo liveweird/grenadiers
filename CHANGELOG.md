@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.40 — 2026-12-04
+
+- Add an opt-in, replay-checked CPU challenger reference benchmark with fair observations, bounded action leases and retained source/binary reports. Live difficulty is unchanged.
+
 ## 1.3.39 — 2026-12-04
 
 - Add visible Play again/Main menu actions after matches and confirmed Restart/Exit controls during play, preserving custom rules on restart.

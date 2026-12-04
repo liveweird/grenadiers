@@ -97,6 +97,23 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.40 — 2026-12-04
+
+Add an opt-in CPU challenger reference harness with fair observations, ordinary bounded action
+leases, a real queued Hard70 opponent and exact Replay43 checks. Retain source/binary identity
+and eight parsed seed reports. Raw stationary and immediate detonation metrics make no strength
+or full-flame-survival claim. Live difficulty is unchanged. See the
+[dated reference record](history/cpu-challenger-reference-2026-12-04.md).
+
+- Candidate: `99efb7a850db8b96658e91a609a9521ccc149330`; final changes are documentation.
+- Image: `sha256:cac13d3218e2154b965eaf306241d4a1b43e1577868d327d65d69c0288ec953c`.
+  Server SHA-256: `efcdc7814a706d2263cec9f7d403c7f8d7e67df6ff85dd3990d4f42e7be243c8`.
+- Independent review, clean-source feature debug/release 8/8, strict lint, report/wrapper and
+  repository checks pass. Distinct Linux feature 8/8, image/native multiplayer 2/2 and Kubernetes
+  probes/binary/assets pass; pinned image scan reports zero fixable HIGH/CRITICAL findings.
+- Web assets equal v1.3.39 exactly. Reuse its frontend/browser acceptance and unchanged default
+  Rust, archived and dependency evidence. Unfinished tactical-model and learning work is excluded.
+
 ## v1.3.39 — 2026-12-04
 
 Expose Play again/Main menu in the arena outcome row and confirmed Restart/Exit during play.

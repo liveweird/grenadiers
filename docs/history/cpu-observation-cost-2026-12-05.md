@@ -76,6 +76,9 @@ The exact accepted image is promoted to Compose on localhost:8085 with CPU diagn
 its actual image/binary, both JSON endpoints and all eleven served hashes match. The local pin is
 `.local-checkpoints/runtime/compose-v1.3.62.yaml`; deployed proof is
 `target/cpu-observation62-deployed.json`.
+Owned source copies, archive/image exports, previews and the duplicate scan cache are removed;
+frozen measurements, shared caches and accepted/rollback images are retained. The contributor
+guide now names the shared scan-cache path to prevent another per-release copy.
 
 Reuse unchanged v1.3.58 frontend/tooling and v1.3.56 browser/Kubernetes evidence explicitly; these are
 not new runs. Live Hard70 and retained best experimental Search v1.3.55 stay unchanged. Current

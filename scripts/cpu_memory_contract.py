@@ -111,7 +111,8 @@ def require_parity(current, prior, *, native):
     else:
         before = {k:v for k,v in prior.items() if k not in COST_FIELDS}
         after = current
-    if untimed(after) != untimed(before):
+    if json.dumps(untimed(after), sort_keys=True, allow_nan=False) != json.dumps(
+            untimed(before), sort_keys=True, allow_nan=False):
         raise ValueError('untimed report differs from the frozen v66 case')
 
 
@@ -138,6 +139,13 @@ def validate_rows(rows, *, system):
         unit, normalized = normalize_peak_rss(memory['rawMaxRss'], system)
         command = memory.get('command')
         if (type(memory.get('pid')) is not int or memory['pid'] <= 0
+                or memory.get('isolationScope') != 'fresh-exec-launcher-v1'
+                or type(memory.get('launcherPid')) is not int or memory['launcherPid'] <= 0
+                or memory['launcherPid'] == memory['pid']
+                or not isinstance(memory.get('launcherCommand'),list)
+                or not memory['launcherCommand']
+                or not all(isinstance(arg,str) for arg in memory['launcherCommand'])
+                or not Path(memory['launcherCommand'][0]).is_absolute()
                 or type(memory.get('exitCode')) is not int or memory['exitCode'] != 0
                 or type(memory.get('peakResidentBytes')) is not int
                 or memory['peakResidentBytes'] != normalized or memory.get('rawMaxRssUnit') != unit

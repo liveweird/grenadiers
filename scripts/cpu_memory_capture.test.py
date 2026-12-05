@@ -114,7 +114,11 @@ class CaptureChildTests(unittest.TestCase):
             with mock.patch.object(
                 capture.os,
                 "wait4",
-                side_effect=[(9999, 0, usage), (4242, signal.SIGKILL, usage)],
+                side_effect=[
+                    (9999, 0, usage),
+                    (0, 0, usage),
+                    (4242, signal.SIGKILL, usage),
+                ],
             ):
                 with mock.patch.object(capture.os, "kill") as kill:
                     with mock.patch.object(capture.platform, "system", return_value="Linux"):
@@ -245,6 +249,48 @@ class CaptureChildTests(unittest.TestCase):
                     env=self.env,
                 )
         self.assert_reaped(raised.exception.pid)
+
+    def test_cleanup_does_not_signal_when_child_was_already_reaped(self):
+        usage = mock.Mock(ru_maxrss=123)
+        for wait_result in (
+            ChildProcessError(errno.ECHILD, "already reaped"),
+            (4242, 0, usage),
+        ):
+            with self.subTest(wait_result=wait_result):
+                side_effect = wait_result if isinstance(wait_result, BaseException) else None
+                return_value = wait_result if side_effect is None else mock.DEFAULT
+                with mock.patch.object(
+                    capture.os,
+                    "wait4",
+                    side_effect=side_effect,
+                    return_value=return_value,
+                ):
+                    with mock.patch.object(capture.os, "kill") as kill:
+                        capture._kill_and_reap(4242)
+                kill.assert_not_called()
+
+    def test_failure_after_successful_wait_does_not_signal_reused_pid(self):
+        class InvalidUsage:
+            @property
+            def ru_maxrss(self):
+                raise RuntimeError("synthetic usage failure")
+
+        with mock.patch.object(capture.os, "posix_spawn", return_value=4242):
+            with mock.patch.object(
+                capture.os,
+                "wait4",
+                side_effect=[
+                    (4242, 0, InvalidUsage()),
+                    ChildProcessError(errno.ECHILD, "already reaped"),
+                ],
+            ):
+                with mock.patch.object(capture.os, "kill") as kill:
+                    with mock.patch.object(capture.platform, "system", return_value="Linux"):
+                        with self.assertRaisesRegex(RuntimeError, "usage failure"):
+                            capture.capture_child(
+                                ["/bin/echo", "hello"], self.log_path, env={"A": "B"}
+                            )
+        kill.assert_not_called()
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "supported ru_maxrss smoke")
     def test_real_child_has_positive_peak_and_expected_raw_unit(self):

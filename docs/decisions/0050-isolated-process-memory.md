@@ -20,12 +20,21 @@ Launch a fresh release-test process for each episode. Run one host-cache warmup 
 alternating measured passes, serially: sixty children, at most 72,000 updates. A fresh child has no
 warm allocator/controller state. Build and freeze first; keep measurement free of competing builds.
 
-Use standard-library `os.posix_spawn` and `os.wait4` for the exact child PID, with exclusive reaping
-and raw stdout/stderr logs. Never use cumulative `RUSAGE_CHILDREN` accounting. The
+Launch a fresh, small interpreter helper for each episode, keeping baseline/report parsing in the
+outer runner. The helper uses standard-library `os.posix_spawn` and `os.wait4` for the exact Rust
+child PID, with exclusive reaping and raw stdout/stderr logs. Discard outer launcher resource
+usage; preserve distinct launcher and measured-child identities. Never use cumulative `RUSAGE_CHILDREN` accounting. The
 [Python process API](https://docs.python.org/3.9/library/os.html#os.wait4) returns the selected child's
 resource usage. Preserve raw `ru_maxrss` and units: [Darwin bytes](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/man/man2/getrusage.2)
 and [Linux KiB](https://man7.org/linux/man-pages/man2/getrusage.2.html). Normalize with checked integer
 arithmetic and reject unsupported systems/backends or invalid values.
+
+Linux spawn/exec accounting can retain the spawning address space's high-water RSS, even after
+its allocations are released. A fresh exec separates the large outer runner's baseline/report heap
+from the helper's small address space. The Rust child may still include the clean helper's pre-exec
+RSS floor; disclose and retain it without subtraction. See [Linux exec accounting](https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/exec.c)
+and [process creation](https://raw.githubusercontent.com/torvalds/linux/master/kernel/fork.c). Use the
+same isolated helper path on Darwin and Linux.
 
 The scope is the entire child lifetime: startup/libtest, fixture, both controllers, engine,
 evaluation trace, shadow/Replay43 verification, report serialization and teardown. It includes
@@ -49,7 +58,9 @@ Test exact selectors/catalog, disabled sidecars and ordinary parity across contr
 unit-test OS units/overflow, exact-PID waiting, interrupted calls, spawn/wait/timeout/signal/nonzero
 failures and cleanup. Losing child ownership must never signal a possibly reused PID. Redirect logs
 correctly even when parent standard descriptors are closed. Exercise real platform RSS and an
-independent large/small child sanity check without fragile exact-byte assertions.
+independent large/small child sanity check without fragile exact-byte assertions. A separate
+large-outer-parent test must preserve tiny-child measurements before, during and after retained
+then released memory pressure; ordinary child-history tests do not establish that isolation.
 
 Mutation-test envelopes, schedules, raw logs, metadata and source/binary/code identity, preserving
 optimized-Python rejection. Run focused host/Linux checks and independently recompute frozen data.

@@ -91,6 +91,13 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             C.require_parity(current, prior, native=False)
 
+    def test_untimed_parity_preserves_json_numeric_types(self):
+        current = report()
+        prior = copy.deepcopy(current)
+        prior['queue']['delivered'] = True
+        with self.assertRaises(ValueError):
+            C.require_parity(current, prior, native=False)
+
     def test_native_baseline_projection_preserves_every_available_field(self):
         current = report('native-0')
         keys = ['arenaSeed', 'simulationSeed', 'focalSeat', 'runningUpdates', 'queue',
@@ -105,12 +112,15 @@ class ContractTests(unittest.TestCase):
 
     def test_schedule_and_child_metadata_must_match(self):
         plan = C.schedule()
-        rows = [dict(p, memory=dict(pid=100+i, exitCode=0, rawMaxRss=1,
+        rows = [dict(p, memory=dict(pid=100+i, launcherPid=1000+i, isolationScope='fresh-exec-launcher-v1',
+                    launcherCommand=['/python','-B','/worker.py'], exitCode=0, rawMaxRss=1,
                     rawMaxRssUnit='KiB', peakResidentBytes=1024, wallSeconds=0.1,
                     command=['/frozen', C.TEST_NAME, *C.TEST_FLAGS])) for i, p in enumerate(plan)]
         C.validate_rows(rows, system='Linux')
         for mutate in [lambda r: r.pop(), lambda r: r.reverse(),
                        lambda r: r[1]['memory'].update(pid=True),
+                       lambda r: r[1]['memory'].update(isolationScope='direct-spawn'),
+                       lambda r: r[1]['memory'].update(launcherPid=r[1]['memory']['pid']),
                        lambda r: r[0]['memory'].update(exitCode=1),
                        lambda r: r[0]['memory'].update(peakResidentBytes=1),
                        lambda r: r[0]['memory'].update(command=['/frozen','wrong']),
@@ -174,7 +184,11 @@ class RunnerTests(unittest.TestCase):
         def collect(command, log, *, env):
             calls.append(dict(env))
             log.write_text(output(selector=env['GRENADIERS_CPU_MEMORY_CASE']))
-            return dict(pid=100+len(calls),exitCode=0,rawMaxRss=1,rawMaxRssUnit='KiB',
+            launcher=log.with_suffix('.launcher.log')
+            launcher.write_text('isolated launcher response')
+            return dict(pid=100+len(calls),launcherPid=1000+len(calls),
+                        isolationScope='fresh-exec-launcher-v1',launcherLogPath=str(launcher),
+                        launcherCommand=['/python','-B','/worker.py'],exitCode=0,rawMaxRss=1,rawMaxRssUnit='KiB',
                         peakResidentBytes=1024,wallSeconds=0.1,command=list(command))
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             rows = self.runner.run_episodes(Path('/frozen'),Path(temporary),self.baseline(),
@@ -193,7 +207,9 @@ class RunnerTests(unittest.TestCase):
         def collect(command,log,*,env):
             calls.append(command)
             log.write_text(output(selector='native-1'))
-            return dict(command=command)
+            launcher=log.with_suffix('.launcher.log')
+            launcher.write_text('failed isolated response')
+            return dict(command=command,launcherLogPath=str(launcher))
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(ValueError):
                 self.runner.run_episodes(Path('/frozen'),Path(temporary),self.baseline(),

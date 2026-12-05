@@ -16,13 +16,15 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 CAPTURE_FILES = [ROOT / 'scripts' / name for name in [
     'measure-cpu-memory.py', 'cpu_memory_capture.py', 'cpu_memory_contract.py',
+    'cpu_memory_isolation.py', 'cpu_memory_isolation.test.py',
     'measure-cpu-memory.test.py', 'cpu_memory_capture.test.py', 'measure-cpu-league.py',
     'cpu_league_contract.py', 'cpu_league_programs.py', 'cpu_league_waits.py']]
 FROZEN_CAPTURE_SCRIPTS = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                           for p in CAPTURE_FILES}
 
 import cpu_memory_contract as C
-from cpu_memory_capture import capture_child, normalize_peak_rss
+from cpu_memory_capture import normalize_peak_rss
+from cpu_memory_isolation import capture_isolated_child
 
 M = C.LEAGUE
 SCOPE = 'league-process-peak-rss-v1'
@@ -62,7 +64,7 @@ def child_environment(selector):
 
 
 def run_episodes(binary, raw_directory, baseline, *, collector=None, system=None):
-    collector = capture_child if collector is None else collector
+    collector = capture_isolated_child if collector is None else collector
     system = platform.system() if system is None else system
     command = [str(binary), C.TEST_NAME, *C.TEST_FLAGS]
     rows = []
@@ -71,6 +73,7 @@ def run_episodes(binary, raw_directory, baseline, *, collector=None, system=None
         log = raw_directory / f"pass-{plan['passIndex']}-{plan['order']:02d}-{selector}.log"
         environment = child_environment(selector)
         memory = collector(command, log, env=environment)
+        memory['launcherLogSha256'] = M.sha256(Path(memory['launcherLogPath']))
         if memory.get('command') != command:
             raise ValueError('child command identity changed')
         envelope = C.parse_episode(log.read_text(), selector)
@@ -90,6 +93,8 @@ def verify_logs(rows):
             raise ValueError('raw child log changed during measurement')
         if C.parse_episode(log.read_text(), row['selector']) != row['envelope']:
             raise ValueError('raw child envelope changed during measurement')
+        if M.sha256(Path(row['memory']['launcherLogPath'])) != row['memory']['launcherLogSha256']:
+            raise ValueError('raw launcher log changed during measurement')
         if row['environment'] != child_environment(row['selector']):
             raise ValueError('child environment drifted')
 
@@ -148,13 +153,15 @@ def main(argv=None):
             python=sys.version, pythonExecutable=sys.executable),
         baseline=dict(path=str(baseline_path), sha256=C.BASELINE_SHA),
         updateCap=C.UPDATE_CAP, warmupPasses=1, measuredPasses=5, alternatingOrder=True,
-        freshProcessEachEpisode=True, testName=C.TEST_NAME,
+        freshProcessEachEpisode=True, freshLauncherEachEpisode=True, testName=C.TEST_NAME,
         coverage=dict(processPeakRss='whole child lifetime including startup, fixture, both controllers, '
-            'engine, evaluation trace, shadow/replay, report serialization and teardown',
+            'engine, evaluation trace, shadow/replay, report serialization and teardown; Linux may '
+            'include the clean launcher pre-exec address-space high-water floor',
             controllerHeap='unmeasured', retainedHeap='unmeasured', allocationVolume='unmeasured',
             perSeatMemory='unmeasured', perPhaseMemory='unmeasured', completeControllerCompute=False,
             resourceAcceptance='pending-threshold', costMode='disabled',
-            crossPlatformComparison=False, baselineSubtraction=False),
+            crossPlatformComparison=False, baselineSubtraction=False, isolation='fresh-exec-launcher-v1',
+            orchestratorHeapExcluded=True, launcherFloorSubtracted=False),
         episodes=rows, summaries=C.summarize(rows))
     M.require_frozen_source(source)
     require_capture_code()

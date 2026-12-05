@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.67 — 2026-12-05
+
+- Add isolated whole-process peak-RSS capture for fixed development episodes, retaining raw per-child evidence without claiming controller heap attribution.
+
 ## 1.3.66 — 2026-12-05
 
 - Record per-update AI resource series and nearest-rank distributions, preserving existing phase scopes and separating collection overhead.

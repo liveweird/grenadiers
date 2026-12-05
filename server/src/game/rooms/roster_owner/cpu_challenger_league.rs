@@ -67,6 +67,10 @@ mod laboratory_control_cost_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_projection_cost_tests.rs"]
 mod laboratory_projection_cost_tests;
+#[path = "cpu_challenger_league_memory_probe.rs"]
+mod memory_probe;
+#[path = "cpu_challenger_league_memory_probe_tests.rs"]
+mod memory_probe_tests;
 #[path = "cpu_challenger_league_metrics.rs"]
 mod metrics;
 #[path = "cpu_challenger_league_observation_cost.rs"]

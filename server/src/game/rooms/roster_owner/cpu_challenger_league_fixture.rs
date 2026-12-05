@@ -215,6 +215,13 @@ pub(super) fn physical_identities(case: LeagueCase) -> [&'static str; 2] {
     identities
 }
 
+pub(super) fn validate_case(case: LeagueCase) -> Result<(), String> {
+    if !matches!(case.focal_seat, SeatId::One | SeatId::Two) {
+        return Err("league focal seat must be one or two".to_owned());
+    }
+    Ok(())
+}
+
 pub(super) fn physical_rng_fingerprints(case: LeagueCase) -> [Option<u8>; 2] {
     let mut seeds = [case
         .reference

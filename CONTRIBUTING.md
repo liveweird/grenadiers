@@ -59,6 +59,7 @@ before Cargo; preserved archive timestamps can otherwise reuse an older executab
 bytes against Git and check that the selected test count matches the intended package.
 Use the same explicit Python interpreter for measurements and numerical recomputation; different
 working directories may resolve `python3` differently, including standard-library statistics.
+Assertion-based measurement runners must reject optimized Python so validation cannot be disabled.
 
 Quiet output alone does not establish a hang. Before interrupting a check, inspect elapsed time,
 process CPU and a known passing run; Vitest coverage can remain quiet until its worker completes.

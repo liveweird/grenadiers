@@ -65,7 +65,7 @@ fn run_internal(
     ),
     String,
 > {
-    validate_case(case)?;
+    fixture::validate_case(case)?;
     let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
         fixture::configuration(),
         fixture::settings(),
@@ -159,6 +159,10 @@ fn run_internal(
         (case.focal == Focal::Search).then(|| SearchSide::new(case.focal_seat, diagnostic_limit));
     let mut reactive = (case.reference == super::ReferenceProfile::AggressiveReactive)
         .then(|| ReactiveSide::new(case.reference_seat()));
+    let identities = fixture::physical_identities(case);
+    let mut laboratory_projection_cost = authentic_cost_enabled
+        .then(|| super::LaboratoryProjectionCost::new(case, search.is_some(), reactive.is_some()))
+        .flatten();
     let mut sides = [SideMetrics::default(), SideMetrics::default()];
     let mut previous = spawns.map(|spawn| (spawn.x, spawn.y));
     let mut schedule = Vec::new();
@@ -194,7 +198,8 @@ fn run_internal(
         let running_update = state.running_updates();
         let physical_tick = state.tick();
         if running_update.is_multiple_of(3) {
-            let observations = super::publish::observations(&driver, world)?;
+            let observations =
+                super::publish::observations(&driver, world, laboratory_projection_cost.as_mut())?;
             if let Some(capture) = capture.as_mut() {
                 capture.begin_publication_slot(
                     &driver.runtime,
@@ -328,7 +333,6 @@ fn run_internal(
         }
     }
     let terminal = state.result().is_some();
-    let identities = fixture::physical_identities(case);
     let rng = fixture::physical_rng_fingerprints(case);
     let authentic_cost =
         super::authentic_cost::reports(setup_authentic_cost, running_authentic_cost);
@@ -368,6 +372,7 @@ fn run_internal(
         authentic_observation_cost,
         authentic_service_cost,
         authentic_worker_cost,
+        laboratory_projection_cost,
         spawns,
         schedule,
         sides,
@@ -387,11 +392,4 @@ fn run_internal(
         decision_diagnostics,
     };
     Ok((report, capture_outcome))
-}
-
-fn validate_case(case: LeagueCase) -> Result<(), String> {
-    if !matches!(case.focal_seat, SeatId::One | SeatId::Two) {
-        return Err("league focal seat must be one or two".to_owned());
-    }
-    Ok(())
 }

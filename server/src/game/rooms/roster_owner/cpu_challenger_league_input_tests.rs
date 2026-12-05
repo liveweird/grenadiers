@@ -107,7 +107,7 @@ fn boundary_records_rejected_manual_without_claiming_a_bomb_and_expires_the_leas
     );
 }
 
-fn driver() -> Driver {
+pub(super) fn driver() -> Driver {
     let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
         fixture::configuration(),
         fixture::settings(),

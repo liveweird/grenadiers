@@ -103,6 +103,22 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.64 — 2026-12-05
+
+Add opt-in physical-seat/policy recipient-projection accounting for Search/Reactive, excluding
+evaluation-only companion views and preserving all prior timing scopes. The
+[dated record](history/cpu-laboratory-projection-cost-2026-12-05.md) retains the source/executable
+identity, 36 laboratory episodes, 24 native parity episodes, verification and limits.
+
+- Measured source: `51618c587e41cbae111619733b0e36afa6ee7863`; final changes are documentation only.
+- Affected debug/release suites, strict Clippy and repository gates pass; independent source
+  and data reviews accept exact failure/cadence/physical-attribution coverage and frozen results.
+- Linux, production build and deployed Compose checks pass; all eleven asset hashes match.
+  Image security gate passes zero fixable HIGH/CRITICAL findings; full scan retains seventeen
+  unfixed findings and zero secrets. Exact image/config/server identities are in the dated record.
+- Reuse unchanged dependency/default CPU/native/frontend/browser/Kubernetes evidence explicitly.
+- Live Hard70 and retained best Search v1.3.55 remain unchanged; full resource acceptance is unclaimed.
+
 ## v1.3.63 — 2026-12-05
 
 Add opt-in per-seat command-service accounting, separating diagnostics and complete native output,

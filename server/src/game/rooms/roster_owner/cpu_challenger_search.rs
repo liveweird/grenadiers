@@ -21,6 +21,10 @@ pub(super) use cases::{DEVELOPMENT_CASES, SMOKE_CASES};
 mod trace;
 use trace::{MAX_STALL_TRACES, StallTrace};
 
+#[cfg(test)]
+#[path = "cpu_challenger_search_history_budget_tests.rs"]
+mod search_history_budget_tests;
+
 const HISTORY_WORK_LIMIT: u32 = 8_192;
 const PLANNING_WORK_LIMIT: u32 = 65_536;
 const HOLD_UPDATES: u8 = 3;

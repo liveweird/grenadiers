@@ -8,7 +8,9 @@ use tokio::time::Instant;
 use super::{driver, running_driver_with_planner};
 use crate::game::rooms::{
     cpu::{CpuController, CpuPlanner},
-    roster_owner::driver::authentic_cost::{PhaseObservationCost, PhaseProjectionCost},
+    roster_owner::driver::authentic_cost::{
+        PhaseObservationCost, PhaseProjectionCost, PhaseServiceCost,
+    },
     roster_runtime::RosterRuntimeError,
 };
 
@@ -24,7 +26,8 @@ fn authentic_cost_requires_supported_unique_physical_cpu_seats() {
         empty.enable_authentic_cost_for_experiment(),
         Err(RosterRuntimeError::UnsupportedConfiguration)
     );
-    assert_eq!(empty.take_authentic_cost_for_experiment(), None);
+    let empty_snapshot = empty.take_authentic_cost_for_experiment();
+    assert_eq!(empty_snapshot, None);
 
     let mut duplicate = driver(
         &[SeatControl::Human, SeatControl::Cpu],
@@ -36,7 +39,8 @@ fn authentic_cost_requires_supported_unique_physical_cpu_seats() {
         duplicate.enable_authentic_cost_for_experiment(),
         Err(RosterRuntimeError::UnsupportedConfiguration)
     );
-    assert_eq!(duplicate.take_authentic_cost_for_experiment(), None);
+    let duplicate_snapshot = duplicate.take_authentic_cost_for_experiment();
+    assert_eq!(duplicate_snapshot, None);
 
     let mut unsupported = driver(
         &[SeatControl::Human, SeatControl::Cpu],
@@ -55,7 +59,8 @@ fn authentic_cost_requires_supported_unique_physical_cpu_seats() {
         unsupported.enable_authentic_cost_for_experiment(),
         Err(RosterRuntimeError::UnsupportedConfiguration)
     );
-    assert_eq!(unsupported.take_authentic_cost_for_experiment(), None);
+    let unsupported_snapshot = unsupported.take_authentic_cost_for_experiment();
+    assert_eq!(unsupported_snapshot, None);
 
     let mut recovery = driver(
         &[SeatControl::Human, SeatControl::Cpu],
@@ -126,12 +131,15 @@ fn enabling_authentic_cost_preserves_native_tape_state_rng_and_work() {
     assert!(snapshot.seats[SeatId::Two.index()].ordinary.attempts > 0);
     assert!(snapshot.projection[SeatId::Two.index()].attempts > 0);
     assert!(snapshot.observation[SeatId::Two.index()].calls > 0);
+    assert!(snapshot.service[SeatId::Two.index()].calls > 0);
+    assert!(snapshot.service[SeatId::Two.index()].output_calls > 0);
+    assert!(snapshot.service[SeatId::Two.index()].manual_id_calls > 0);
     let disabled = measured.take_authentic_cost_for_experiment();
     assert_eq!(disabled, None);
 }
 
 #[test]
-fn service_cpu_alone_does_not_create_an_observation_sample() {
+fn service_cpu_alone_creates_one_service_sample_but_no_observation_sample() {
     let (mut measured, _) = running_driver_with_planner(
         &[SeatControl::Human, SeatControl::Cpu],
         Some(CpuDifficulty::Hard),
@@ -143,6 +151,69 @@ fn service_cpu_alone_does_not_create_an_observation_sample() {
 
     let snapshot = measured.take_authentic_cost_for_experiment().unwrap();
     assert_eq!(snapshot.observation, [PhaseObservationCost::default(); 4]);
+    assert_eq!(snapshot.service[SeatId::Two.index()].calls, 1);
+    assert_eq!(
+        snapshot.service[SeatId::One.index()],
+        PhaseServiceCost::default()
+    );
+}
+
+#[test]
+fn non_running_service_measures_each_actual_cpu_cancel_and_empty_is_unsampled() {
+    let mut non_running = driver(
+        &[SeatControl::Human, SeatControl::Cpu],
+        Some(CpuDifficulty::Hard),
+        EnabledItems::EMPTY,
+        &[SeatId::Two],
+    );
+    non_running.enable_authentic_cost_for_experiment().unwrap();
+    non_running.set_authentic_observation_clock_for_test(deterministic_observation_clock);
+    OBSERVATION_CLOCK.with(|state| *state.borrow_mut() = (None, 0));
+    non_running.service_cpu().unwrap();
+    let snapshot = non_running.take_authentic_cost_for_experiment().unwrap();
+    assert_eq!(snapshot.service[SeatId::Two.index()].calls, 1);
+    assert_eq!(snapshot.service[SeatId::Two.index()].gross_nanos, 10);
+
+    let mut empty = driver(
+        &[SeatControl::Human, SeatControl::Human],
+        None,
+        EnabledItems::EMPTY,
+        &[],
+    );
+    empty.service_cpu().unwrap();
+    let empty_snapshot = empty.take_authentic_cost_for_experiment();
+    assert_eq!(empty_snapshot, None);
+}
+
+#[test]
+fn fatal_service_output_closes_current_sample_and_skips_later_physical_seats() {
+    let (mut owner, _) = running_driver_with_planner(
+        &[SeatControl::Human, SeatControl::Cpu, SeatControl::Cpu],
+        Some(CpuDifficulty::Hard),
+        &[SeatId::Two, SeatId::Three],
+    );
+    owner.enable_authentic_cost_for_experiment().unwrap();
+    owner.next_cpu = 0;
+    let tick = owner.runtime.lifecycle().tick();
+    owner.cpu_stop_at[SeatId::Two.index()] = Some(tick);
+    owner.inject_fatal_cpu_service_output_for_test(SeatId::Two, RosterRuntimeError::Publication);
+
+    let result = owner.service_cpu();
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
+    let current = snapshot.service[SeatId::Two.index()];
+    let later = snapshot.service[SeatId::Three.index()];
+
+    assert_eq!(result, Err(RosterRuntimeError::Publication));
+    assert_eq!(current.calls, 1);
+    assert_eq!(current.output_calls, 1);
+    assert_eq!(
+        current.gross_nanos,
+        current
+            .elapsed_nanos
+            .saturating_add(current.diagnostic_excluded_nanos)
+            .saturating_add(current.native_boundary_excluded_nanos)
+    );
+    assert_eq!(later, PhaseServiceCost::default());
 }
 
 #[test]
@@ -235,5 +306,14 @@ fn actual_observation_route_diagnostic_uses_shared_fake_clock_and_reconciles() {
     assert_eq!(
         observation.diagnostic_excluded_nanos,
         observation.diagnostic_exclusions * 10
+    );
+    let service = snapshot.service[SeatId::Two.index()];
+    assert_eq!(service.calls, 3);
+    assert_eq!(
+        service.gross_nanos,
+        service
+            .elapsed_nanos
+            .saturating_add(service.diagnostic_excluded_nanos)
+            .saturating_add(service.native_boundary_excluded_nanos)
     );
 }

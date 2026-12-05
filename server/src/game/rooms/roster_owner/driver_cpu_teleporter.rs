@@ -32,7 +32,10 @@ thread_local! {
 }
 
 impl Driver {
-    pub(super) fn apply_teleporter(&mut self, index: usize) -> Result<bool, RosterRuntimeError> {
+    pub(in crate::game::rooms::roster_owner::driver) fn apply_teleporter(
+        &mut self,
+        index: usize,
+    ) -> Result<bool, RosterRuntimeError> {
         let tick = self.runtime.lifecycle().tick();
         let epoch = self.runtime.lifecycle().round_attempt();
         match self.cpus[index].service_teleporter(tick, epoch) {
@@ -50,26 +53,36 @@ impl Driver {
                 }
                 let is_stop = submission.is_stop();
                 let direction = movement(submission.movement());
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let rejection_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
                 #[cfg(test)]
                 let rejected =
                     std::mem::take(&mut self.continuation_rejections[usize::from(is_stop)]);
                 #[cfg(not(test))]
                 let rejected = false;
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.authentic_cost
+                    .finish_service_diagnostic(seat, rejection_diagnostic);
                 let result = if rejected {
                     Err(RosterRuntimeError::InvalidPhase)
                 } else {
-                    self.submit_cpu_output(seat, epoch, RosterAction::Movement(direction))
+                    self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(direction))
                 };
                 if is_stop {
                     // This real clear is the event sealed by the Stop token,
                     // including when the redundant mailbox Stop is rejected.
-                    self.fence_seat_inputs(seat);
+                    self.fence_cpu_service_inputs(seat);
+                    #[cfg(all(test, feature = "cpu-experiments"))]
+                    let trace_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
                     #[cfg(test)]
                     trace(TeleporterOwnerTrace::Stop {
                         runtime_tick: tick,
                         sealed_tick: submission.admission_tick(),
                         mailbox_accepted: result.is_ok(),
                     });
+                    #[cfg(all(test, feature = "cpu-experiments"))]
+                    self.authentic_cost
+                        .finish_service_diagnostic(seat, trace_diagnostic);
                     if !self.cpus[index].commit_teleporter(submission) {
                         self.fail_teleporter(index)?;
                         return Ok(true);
@@ -82,12 +95,17 @@ impl Driver {
                         Ok(_) | Err(_) => Ok(true),
                     };
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let trace_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
                 #[cfg(test)]
                 trace(TeleporterOwnerTrace::Movement {
                     runtime_tick: tick,
                     sealed_tick: submission.admission_tick(),
                     accepted: result.is_ok(),
                 });
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.authentic_cost
+                    .finish_service_diagnostic(seat, trace_diagnostic);
                 match result {
                     Ok(_) => {}
                     Err(error) if fatal(error) => {
@@ -114,12 +132,17 @@ impl Driver {
     fn fail_teleporter(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
         let seat = self.cpus[index].seat();
         let epoch = self.runtime.lifecycle().round_attempt();
-        let result = self.submit_cpu_output(seat, epoch, RosterAction::Movement(None));
-        self.fence_seat_inputs(seat);
+        let result = self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(None));
+        self.fence_cpu_service_inputs(seat);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let trace_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
         #[cfg(test)]
         trace(TeleporterOwnerTrace::Fence {
             runtime_tick: self.runtime.lifecycle().tick(),
         });
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost
+            .finish_service_diagnostic(seat, trace_diagnostic);
         self.cpus[index].invalidate_teleporter();
         self.cpu_stationary[seat.index()] = true;
         self.cpu_stop_at[seat.index()] = None;

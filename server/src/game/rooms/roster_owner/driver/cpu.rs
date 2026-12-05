@@ -2,7 +2,6 @@ use grenadiers_core::{
     cpu::{Intent, ManualIntent, MovementIntent, survival::RouteStatus},
     game::{SeatId, Tick},
     protocol::v14,
-    room::MatchPhase,
 };
 
 use super::{Driver, cpu_output::fatal};
@@ -12,45 +11,7 @@ use crate::game::rooms::{
 };
 
 impl Driver {
-    pub(in crate::game::rooms::roster_owner) fn service_cpu(
-        &mut self,
-    ) -> Result<(), RosterRuntimeError> {
-        if self.cpus.is_empty() {
-            return Ok(());
-        }
-        if self.runtime.lifecycle().phase() != MatchPhase::Running {
-            #[cfg(all(test, feature = "cpu-experiments"))]
-            self.fence_wait_witnesses_for_experiment();
-            for cpu in &mut self.cpus {
-                cpu.cancel();
-            }
-            self.cpu_stop_at = [None; 4];
-            self.cpu_stationary = [true; 4];
-            return Ok(());
-        }
-        let count = self.cpus.len();
-        let first = self.next_cpu % count;
-        self.next_cpu = (first + 1) % count;
-        for offset in 0..count {
-            let index = (first + offset) % count;
-            if self.apply_teleporter(index)? {
-                continue;
-            }
-            if self.apply_continuation(index)? {
-                continue;
-            }
-            self.apply_route(index)?;
-            self.apply_stop(index)?;
-            let tick = self.runtime.lifecycle().tick();
-            let epoch = self.runtime.lifecycle().round_attempt();
-            if let Some(plan) = self.cpus[index].poll(tick, epoch) {
-                self.apply_plan(index, plan)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn apply_continuation(&mut self, index: usize) -> Result<bool, RosterRuntimeError> {
+    pub(super) fn apply_continuation(&mut self, index: usize) -> Result<bool, RosterRuntimeError> {
         let tick = self.runtime.lifecycle().tick();
         let epoch = self.runtime.lifecycle().round_attempt();
         match self.cpus[index].service_continuation(tick, epoch) {
@@ -67,12 +28,21 @@ impl Driver {
                     return Ok(true);
                 }
                 let direction = movement(submission.movement());
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let rejection_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
                 #[cfg(test)]
                 if std::mem::take(&mut self.continuation_rejections[0]) {
+                    #[cfg(all(test, feature = "cpu-experiments"))]
+                    self.authentic_cost
+                        .finish_service_diagnostic(seat, rejection_diagnostic);
                     self.fail_continuation(index)?;
                     return Ok(true);
                 }
-                match self.submit_cpu_output(seat, epoch, RosterAction::Movement(direction)) {
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.authentic_cost
+                    .finish_service_diagnostic(seat, rejection_diagnostic);
+                match self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(direction))
+                {
                     Ok(_) => {}
                     Err(error) if fatal(error) => {
                         self.fail_continuation(index)?;
@@ -94,6 +64,8 @@ impl Driver {
                 } else {
                     self.cpus[index].on_stop_admitted(tick);
                     #[cfg(all(test, feature = "cpu-experiments"))]
+                    let wait_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
+                    #[cfg(all(test, feature = "cpu-experiments"))]
                     if let (Some(receipt), Some(authority)) = (
                         self.current_movement_receipt_for_experiment(seat),
                         self.cpus[index].continuation_stop_authority_for_experiment(epoch),
@@ -104,6 +76,9 @@ impl Driver {
                             super::wait_witness::WaitWitnessSource::ContinuationGrant,
                         );
                     }
+                    #[cfg(all(test, feature = "cpu-experiments"))]
+                    self.authentic_cost
+                        .finish_service_diagnostic(seat, wait_diagnostic);
                 }
                 Ok(true)
             }
@@ -113,16 +88,21 @@ impl Driver {
     fn fail_continuation(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
         let seat = self.cpus[index].seat();
         let epoch = self.runtime.lifecycle().round_attempt();
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let rejection_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
         #[cfg(test)]
         let reject_stop = std::mem::take(&mut self.continuation_rejections[1]);
         #[cfg(not(test))]
         let reject_stop = false;
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost
+            .finish_service_diagnostic(seat, rejection_diagnostic);
         let result = if reject_stop {
             Err(RosterRuntimeError::InvalidPhase)
         } else {
-            self.submit_cpu_output(seat, epoch, RosterAction::Movement(None))
+            self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(None))
         };
-        self.fence_seat_inputs(seat);
+        self.fence_cpu_service_inputs(seat);
         self.cpus[index].finish_continuation_fence();
         self.cpu_stationary[seat.index()] = true;
         self.cpu_stop_at[seat.index()] = None;
@@ -132,7 +112,11 @@ impl Driver {
         }
     }
 
-    fn apply_plan(&mut self, index: usize, plan: AcceptedPlan) -> Result<(), RosterRuntimeError> {
+    pub(super) fn apply_plan(
+        &mut self,
+        index: usize,
+        plan: AcceptedPlan,
+    ) -> Result<(), RosterRuntimeError> {
         if plan.is_refuge_handoff() {
             return self.apply_refuge_handoff(index, plan);
         }
@@ -141,7 +125,7 @@ impl Driver {
         let epoch = self.runtime.lifecycle().round_attempt();
         let movement = movement(plan.intent.movement);
         let has_route = plan.has_route();
-        match self.submit_cpu_output(seat, epoch, RosterAction::Movement(movement)) {
+        match self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(movement)) {
             Ok(_) => {}
             Err(error) if fatal(error) => return Err(error),
             Err(_) => {
@@ -173,17 +157,20 @@ impl Driver {
             },
         );
         #[cfg(all(test, feature = "cpu-experiments"))]
-        if movement.is_none()
-            && let (Some(receipt), Some(authority)) = (
+        if movement.is_none() {
+            let wait_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
+            if let (Some(receipt), Some(authority)) = (
                 self.current_movement_receipt_for_experiment(seat),
                 self.cpus[index].route_stop_authority_for_experiment(epoch),
-            )
-        {
-            let _ = self.annotate_wait_witness_for_experiment(
-                receipt,
-                authority,
-                super::wait_witness::WaitWitnessSource::CertifiedRoute,
-            );
+            ) {
+                let _ = self.annotate_wait_witness_for_experiment(
+                    receipt,
+                    authority,
+                    super::wait_witness::WaitWitnessSource::CertifiedRoute,
+                );
+            }
+            self.authentic_cost
+                .finish_service_diagnostic(seat, wait_diagnostic);
         }
         Ok(())
     }
@@ -198,7 +185,7 @@ impl Driver {
         let seat = self.cpus[index].seat();
         let tick = self.runtime.lifecycle().tick();
         let epoch = self.runtime.lifecycle().round_attempt();
-        match self.submit_cpu_output(seat, epoch, RosterAction::Movement(None)) {
+        match self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(None)) {
             Ok(_) => {}
             Err(error) if fatal(error) => return Err(error),
             Err(_) => return Ok(()),
@@ -211,6 +198,8 @@ impl Driver {
         self.cpus[index].on_stop_admitted(tick);
         self.cpus[index].commit(plan, Intent::STOP.with_manual(ManualIntent::Bomb));
         #[cfg(all(test, feature = "cpu-experiments"))]
+        let wait_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
+        #[cfg(all(test, feature = "cpu-experiments"))]
         if let (Some(receipt), Some(authority)) = (
             self.current_movement_receipt_for_experiment(seat),
             self.cpus[index].route_stop_authority_for_experiment(epoch),
@@ -221,6 +210,9 @@ impl Driver {
                 super::wait_witness::WaitWitnessSource::CertifiedRoute,
             );
         }
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost
+            .finish_service_diagnostic(seat, wait_diagnostic);
         Ok(())
     }
 
@@ -233,27 +225,28 @@ impl Driver {
             return Ok(None);
         };
         let seat = self.cpus[index].seat();
-        let Some(id) = self.next_cpu_manual_action(seat) else {
+        let Some(id) = self.next_cpu_service_manual_action(seat) else {
             return Ok(None);
         };
         let action = match manual {
             ManualIntent::Bomb => RosterAction::Bomb(id),
             ManualIntent::Equipment => RosterAction::Equipment(id),
         };
-        match self.submit_cpu_output(seat, self.runtime.lifecycle().round_attempt(), action) {
+        match self.submit_cpu_service_output(seat, self.runtime.lifecycle().round_attempt(), action)
+        {
             Ok(_) => Ok(Some(manual)),
             Err(error) if fatal(error) => Err(error),
             Err(_) => Ok(None),
         }
     }
 
-    fn apply_stop(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
+    pub(super) fn apply_stop(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
         let seat = self.cpus[index].seat();
         let tick = self.runtime.lifecycle().tick();
         if !self.cpu_stop_at[seat.index()].is_some_and(|deadline| tick >= deadline) {
             return Ok(());
         }
-        match self.submit_cpu_output(
+        match self.submit_cpu_service_output(
             seat,
             self.runtime.lifecycle().round_attempt(),
             RosterAction::Movement(None),
@@ -269,6 +262,8 @@ impl Driver {
         self.cpu_stationary[seat.index()] = true;
         self.cpus[index].on_stop_admitted(tick);
         #[cfg(all(test, feature = "cpu-experiments"))]
+        let wait_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
+        #[cfg(all(test, feature = "cpu-experiments"))]
         if let (Some(receipt), Some(authority)) = (
             self.current_movement_receipt_for_experiment(seat),
             self.cpus[index].pulse_terminal_stop_authority_for_experiment(),
@@ -279,10 +274,13 @@ impl Driver {
                 super::wait_witness::WaitWitnessSource::CertifiedPulse,
             );
         }
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost
+            .finish_service_diagnostic(seat, wait_diagnostic);
         Ok(())
     }
 
-    fn apply_route(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
+    pub(super) fn apply_route(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
         let seat = self.cpus[index].seat();
         let tick = self.runtime.lifecycle().tick();
         let epoch = self.runtime.lifecycle().round_attempt();
@@ -296,7 +294,7 @@ impl Driver {
             return Ok(());
         };
         let direction = movement(command.movement());
-        match self.submit_cpu_output(seat, epoch, RosterAction::Movement(direction)) {
+        match self.submit_cpu_service_output(seat, epoch, RosterAction::Movement(direction)) {
             Ok(_) => {}
             Err(error) if fatal(error) => return Err(error),
             Err(_) => {
@@ -317,6 +315,8 @@ impl Driver {
             self.cpu_stop_at[seat.index()] = Some(tick);
         } else if direction.is_none() {
             #[cfg(all(test, feature = "cpu-experiments"))]
+            let wait_diagnostic = self.authentic_cost.begin_service_diagnostic(seat);
+            #[cfg(all(test, feature = "cpu-experiments"))]
             if let (Some(receipt), Some(authority)) = (
                 self.current_movement_receipt_for_experiment(seat),
                 self.cpus[index].route_stop_authority_for_experiment(epoch),
@@ -327,6 +327,9 @@ impl Driver {
                     super::wait_witness::WaitWitnessSource::CertifiedRoute,
                 );
             }
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            self.authentic_cost
+                .finish_service_diagnostic(seat, wait_diagnostic);
         }
         Ok(())
     }

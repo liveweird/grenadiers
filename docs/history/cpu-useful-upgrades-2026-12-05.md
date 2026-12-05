@@ -67,7 +67,7 @@ experimental 159, server challenger 99/eight ignored and finite-wait witness sev
 Accepted image: `sha256:4ec5897d659771180769508ea067042e1e0cc8f441a0266f598e929c548bba28`;
 server SHA-256: `c03916e74921b645360b1a64371bd6fff7338ffac63b2e3585ff07ba12ef1ab1`.
 The isolated preview returns JSON status ok/HTTP 200 for both API health and readiness. Eleven
-served assets match v1.3.56. Pinned Trivy 0.74.0 reports zero HIGH/CRITICAL. Independent actual
+served assets match v1.3.56. Pinned Trivy 0.74.0 reports zero fixable HIGH/CRITICAL. Independent actual
 image, executable and scan RootFS checks match. Browser and Kubernetes evidence is reused from
 v1.3.56 because this slice changes offline experimental goals/tests/docs/version and internal
 function visibility, with no frontend, production policy, transport or deployment change; these

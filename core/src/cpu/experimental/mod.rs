@@ -160,6 +160,10 @@ mod duel_tests;
 #[cfg(test)]
 mod foreign_escape_tests;
 #[cfg(test)]
+mod goal_followthrough_tests;
+#[cfg(test)]
+mod goal_score_tests;
+#[cfg(test)]
 mod grace_tests;
 #[cfg(test)]
 mod history_budget_tests;

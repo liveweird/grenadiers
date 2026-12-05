@@ -1,13 +1,14 @@
 use crate::cpu::{Observation, WorkBudget};
 
-use super::NoPlan;
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::rollout::BranchResult;
+use super::{NoPlan, Objective};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Score {
     worst_terminal: u8,
     winning_hypotheses: u8,
+    pickup_prefix_progresses: bool,
     own_demolition: u16,
     own_upgrade: u16,
     worst_committed_progress: i64,
@@ -55,6 +56,8 @@ pub(super) fn score(
     Ok(Score {
         worst_terminal: u8::from(all_win),
         winning_hypotheses: u8::try_from(wins).unwrap_or(u8::MAX),
+        pickup_prefix_progresses: goal.objective == Objective::Pickup
+            && worst_committed_progress > 0,
         own_demolition: branches.iter().map(|branch| branch.own_demolition).sum(),
         own_upgrade: branches
             .iter()
@@ -68,4 +71,18 @@ pub(super) fn score(
         },
         safe_approach: -i32::try_from(worst_distance).unwrap_or(i32::MAX),
     })
+}
+
+#[cfg(test)]
+impl Score {
+    pub(super) const fn components(self) -> (u8, u8, bool, u16, u16, i64) {
+        (
+            self.worst_terminal,
+            self.winning_hypotheses,
+            self.pickup_prefix_progresses,
+            self.own_demolition,
+            self.own_upgrade,
+            self.worst_committed_progress,
+        )
+    }
 }

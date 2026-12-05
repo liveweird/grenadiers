@@ -339,6 +339,7 @@ fn execute_scene(
         }
         match committed.poll_command(state.tick(), decision.command_epoch) {
             ContinuationStatus::Submit(command) => {
+                #[cfg(feature = "cpu-experiments")]
                 let movement = command.movement();
                 assert!(committed.commit_command(command.clone()));
                 #[cfg(feature = "cpu-experiments")]

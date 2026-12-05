@@ -1,6 +1,8 @@
+#[cfg(feature = "cpu-experiments")]
 use crate::cpu::MovementIntent;
 #[cfg(test)]
 use crate::cpu::routing::PlantPresence;
+#[cfg(feature = "cpu-experiments")]
 use crate::game::Tick;
 
 use super::CommittedRoute;

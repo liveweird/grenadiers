@@ -44,11 +44,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker
-    execution, with explicit diagnostic exclusions and lifecycle accounting. Add lab-policy
-    projections, synchronous observation/renewal/service, per-update distributions and memory
-    before defining resource acceptance; these elapsed phases do not establish parity.
-    The next bounded slice is synchronous observation/renewal cost with disjoint diagnostic and
-    native-admission exclusions. Preserve the existing legacy timing fields. Monitor the remaining high strategic-refusal rate
+    execution. The [observation measurement](docs/history/cpu-observation-cost-2026-12-05.md)
+    adds synchronous observation and publication-time renewal with disjoint diagnostic/native-admission
+    exclusions. Add lab-policy projections, per-tick command service (including continuation
+    preparation/commit), per-update distributions and memory before defining resource acceptance;
+    these elapsed phases do not establish parity. The next bounded slice is per-seat command-service
+    cost, separating complete native output/fence/ID-provider boundaries and diagnostics while
+    preserving observation and legacy timing fields. Monitor the remaining high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

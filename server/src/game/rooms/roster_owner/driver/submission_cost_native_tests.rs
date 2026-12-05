@@ -233,6 +233,7 @@ fn empty(seat_two_active: bool) -> AuthenticCostSnapshot {
         seats: Default::default(),
         projection: Default::default(),
         observation: Default::default(),
+        service: Default::default(),
         active: [false, seat_two_active, false, false],
     }
 }

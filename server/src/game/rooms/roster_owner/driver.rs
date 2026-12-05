@@ -2,6 +2,8 @@
 pub(in crate::game::rooms::roster_owner) mod authentic_cost;
 mod cpu;
 mod cpu_output;
+#[path = "driver/cpu_service_scope.rs"]
+mod cpu_service_scope;
 #[path = "driver/lifecycle.rs"]
 mod lifecycle;
 #[cfg(all(test, feature = "cpu-experiments"))]

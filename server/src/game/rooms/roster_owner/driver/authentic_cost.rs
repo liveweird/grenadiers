@@ -1,10 +1,16 @@
 use std::time::Instant;
 
-use grenadiers_core::{cpu::Observation, game::SeatId, room::CpuProfile};
+use grenadiers_core::{cpu::Observation, game::SeatId};
 use serde::Serialize;
 
-use super::Driver;
-use crate::game::rooms::roster_runtime::RosterRuntimeError;
+#[path = "service_cost.rs"]
+mod service_cost;
+use service_cost::ActiveService;
+pub(in crate::game::rooms::roster_owner) use service_cost::PhaseServiceCost;
+pub(super) use service_cost::{NativeServiceKind, ServiceDiagnosticExclusions};
+
+#[path = "authentic_cost_driver.rs"]
+mod driver_api;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +54,7 @@ pub(in crate::game::rooms::roster_owner) struct AuthenticCostSnapshot {
     pub seats: [SeatSubmissionCost; 4],
     pub projection: [PhaseProjectionCost; 4],
     pub observation: [PhaseObservationCost; 4],
+    pub service: [PhaseServiceCost; 4],
     pub active: [bool; 4],
 }
 
@@ -75,8 +82,10 @@ pub(in crate::game::rooms::roster_owner) struct AuthenticCost {
     seats: [SeatSubmissionCost; 4],
     projection: [PhaseProjectionCost; 4],
     observation: [PhaseObservationCost; 4],
+    service: [PhaseServiceCost; 4],
     active: [bool; 4],
     active_observation: Option<ActiveObservation>,
+    active_service: Option<ActiveService>,
     observation_clock: fn() -> Instant,
 }
 
@@ -87,8 +96,10 @@ impl AuthenticCost {
             seats: [SeatSubmissionCost::default(); 4],
             projection: [PhaseProjectionCost::default(); 4],
             observation: [PhaseObservationCost::default(); 4],
+            service: [PhaseServiceCost::default(); 4],
             active: [false; 4],
             active_observation: None,
+            active_service: None,
             observation_clock: Instant::now,
         }
     }
@@ -304,7 +315,9 @@ impl AuthenticCost {
         self.seats = [SeatSubmissionCost::default(); 4];
         self.projection = [PhaseProjectionCost::default(); 4];
         self.observation = [PhaseObservationCost::default(); 4];
+        self.service = [PhaseServiceCost::default(); 4];
         self.active_observation = None;
+        self.active_service = None;
     }
 
     fn disable_without_snapshot(&mut self) {
@@ -313,7 +326,9 @@ impl AuthenticCost {
         self.seats = [SeatSubmissionCost::default(); 4];
         self.projection = [PhaseProjectionCost::default(); 4];
         self.observation = [PhaseObservationCost::default(); 4];
+        self.service = [PhaseServiceCost::default(); 4];
         self.active_observation = None;
+        self.active_service = None;
     }
 
     fn take(&mut self) -> Option<AuthenticCostSnapshot> {
@@ -322,11 +337,13 @@ impl AuthenticCost {
                 seats: self.seats,
                 projection: self.projection,
                 observation: self.observation,
+                service: self.service,
                 active: self.active,
             };
             self.seats = [SeatSubmissionCost::default(); 4];
             self.projection = [PhaseProjectionCost::default(); 4];
             self.observation = [PhaseObservationCost::default(); 4];
+            self.service = [PhaseServiceCost::default(); 4];
             snapshot
         })
     }
@@ -336,54 +353,10 @@ fn nanos(value: u128) -> u64 {
     value.min(u128::from(u64::MAX)) as u64
 }
 
-impl Driver {
-    pub(in crate::game::rooms::roster_owner) fn enable_authentic_cost_for_experiment(
-        &mut self,
-    ) -> Result<(), RosterRuntimeError> {
-        let mut active = [false; 4];
-        for cpu in &self.cpus {
-            let seat = cpu.seat();
-            if !matches!(
-                cpu.profile(),
-                CpuProfile::HARD_V70 | CpuProfile::RECOVERY_V62_STANDARD
-            ) || active[seat.index()]
-            {
-                self.authentic_cost.disable_without_snapshot();
-                return Err(RosterRuntimeError::UnsupportedConfiguration);
-            }
-            active[seat.index()] = true;
-        }
-        if self.cpus.is_empty() {
-            self.authentic_cost.disable_without_snapshot();
-            return Err(RosterRuntimeError::UnsupportedConfiguration);
-        }
-        self.authentic_cost.enable(active);
-        Ok(())
-    }
-
-    pub(in crate::game::rooms::roster_owner) fn take_authentic_cost_for_experiment(
-        &mut self,
-    ) -> Option<AuthenticCostSnapshot> {
-        self.authentic_cost.take()
-    }
-
-    pub(in crate::game::rooms::roster_owner) fn disable_authentic_cost_for_experiment(
-        &mut self,
-    ) -> Option<AuthenticCostSnapshot> {
-        let snapshot = self.authentic_cost.take();
-        self.authentic_cost.disable_without_snapshot();
-        snapshot
-    }
-
-    #[cfg(test)]
-    pub(in crate::game::rooms::roster_owner) fn set_authentic_observation_clock_for_test(
-        &mut self,
-        clock: fn() -> Instant,
-    ) {
-        self.authentic_cost.set_observation_clock_for_test(clock);
-    }
-}
-
 #[cfg(test)]
 #[path = "authentic_cost_observation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "authentic_cost_service_tests.rs"]
+mod service_tests;

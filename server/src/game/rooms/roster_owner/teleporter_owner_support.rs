@@ -5,27 +5,23 @@ use std::{
 
 use grenadiers_core::{
     game::{
-        ActorInit, Arena, CellId, Direction, EnabledItems, EntityId, MobNavigationPolicy,
-        PickupKind, Position, RoundAssignment, SeatId, SimulationSeed, State, StormCloudConfig,
-        Tick, World, fixed_arena,
+        ActorInit, Arena, CellId, Direction, EnabledItems, EntityId, PickupKind, Position,
+        RoundAssignment, SeatId, SimulationSeed, State, Tick, World, fixed_arena,
     },
     protocol::{RoomCode, RoomId},
-    room::{
-        BoardSize, CpuDifficulty, CpuProfile, RespawnLairSettings, RespawnLairTuning,
-        RoomConfiguration, RoomSettings, SeatControl, SpikePitSettings, SpikePitTuning,
-    },
+    room::{BoardSize, CpuDifficulty, CpuProfile, RoomConfiguration, RoomSettings, SeatControl},
 };
 use tokio::{sync::watch, time::Instant};
 
 use super::{RosterOwnerNotice, driver::Driver};
-use crate::{
-    game::rooms::{
-        RandomFill,
-        cpu::{CpuController, CpuPlanner},
-        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime},
-    },
-    round_seed::RoundSeedSource,
+use crate::game::rooms::{
+    RandomFill,
+    cpu::{CpuController, CpuPlanner},
+    roster_runtime::{RosterAction, RosterIdentity},
 };
+
+#[path = "teleporter_owner_runtime_support.rs"]
+mod runtime;
 
 pub(super) const CPU: SeatId = SeatId::Two;
 pub(super) const TELEPORTER: CellId = CellId::new(3, 9);
@@ -275,6 +271,10 @@ pub(super) fn test_driver_with_pickups(
     native: bool,
     pickups: BTreeMap<CellId, PickupKind>,
 ) -> (Driver, CpuPlanner) {
+    let current_protocol = matches!(
+        profile,
+        CpuProfile::HARD_V70 | CpuProfile::RECOVERY_V62_STANDARD
+    );
     let settings = RoomSettings::DEFAULT.with_enabled_items(EnabledItems::ALL);
     let configuration = RoomConfiguration::new(
         &[SeatControl::Human, SeatControl::Cpu],
@@ -282,25 +282,13 @@ pub(super) fn test_driver_with_pickups(
         BoardSize::FifteenByThirteen,
     )
     .unwrap();
-    let mut runtime = RosterRuntime::new_spike_v19_with_navigation(
-        RosterIdentity {
-            id: RoomId::new("0123456789abcdef0123456789abc647").unwrap(),
-            code: RoomCode::new("ABCDEFGH").unwrap(),
-            registry_serial: INSTANCE,
-            configuration,
-        },
-        settings,
-        StormCloudConfig::Disabled,
-        RespawnLairTuning::new(lairs, RespawnLairSettings::DEFAULT),
-        SpikePitTuning::new(false, SpikePitSettings::DEFAULT),
-        RoundSeedSource::with_entropy(|bytes| {
-            bytes.fill(47);
-            Ok(())
-        }),
-        Arc::new(|_| Ok(SimulationSeed::new([47; 32]))),
-        MobNavigationPolicy::TimedEscapeV3,
-    )
-    .unwrap();
+    let identity = RosterIdentity {
+        id: RoomId::new("0123456789abcdef0123456789abc647").unwrap(),
+        code: RoomCode::new("ABCDEFGH").unwrap(),
+        registry_serial: INSTANCE,
+        configuration,
+    };
+    let mut runtime = runtime::runtime(identity, settings, lairs, current_protocol);
     let admission = runtime.prepare_join(SeatId::One).unwrap();
     runtime.commit_admission(admission);
     runtime

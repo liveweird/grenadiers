@@ -17,6 +17,7 @@ pub(super) struct ExperimentOutput {
     enabled: bool,
     next_manual_action: [Option<u32>; 4],
     rejections: [u64; 4],
+    fatal_service_output: [Option<RosterRuntimeError>; 4],
 }
 
 #[cfg(all(test, feature = "cpu-experiments"))]
@@ -26,11 +27,64 @@ impl ExperimentOutput {
             enabled: false,
             next_manual_action: [Some(1); 4],
             rejections: [0; 4],
+            fatal_service_output: [None; 4],
         }
     }
 }
 
 impl Driver {
+    pub(super) fn submit_cpu_service_output(
+        &mut self,
+        seat: SeatId,
+        expected_epoch: u64,
+        action: RosterAction,
+    ) -> Result<Option<RosterNotice>, RosterRuntimeError> {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let started = self.authentic_cost.begin_native_service(seat);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if let Some(error) = self.experiment_output.fatal_service_output[seat.index()].take() {
+            self.authentic_cost.finish_native_service(
+                seat,
+                super::authentic_cost::NativeServiceKind::Output,
+                started,
+            );
+            return Err(error);
+        }
+        let result = self.submit_cpu_output(seat, expected_epoch, action);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost.finish_native_service(
+            seat,
+            super::authentic_cost::NativeServiceKind::Output,
+            started,
+        );
+        result
+    }
+
+    pub(super) fn fence_cpu_service_inputs(&mut self, seat: SeatId) {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let started = self.authentic_cost.begin_native_service(seat);
+        self.fence_seat_inputs(seat);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost.finish_native_service(
+            seat,
+            super::authentic_cost::NativeServiceKind::InputFence,
+            started,
+        );
+    }
+
+    pub(super) fn next_cpu_service_manual_action(&mut self, seat: SeatId) -> Option<u32> {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let started = self.authentic_cost.begin_native_service(seat);
+        let result = self.next_cpu_manual_action(seat);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.authentic_cost.finish_native_service(
+            seat,
+            super::authentic_cost::NativeServiceKind::ManualId,
+            started,
+        );
+        result
+    }
+
     #[cfg(all(test, feature = "cpu-experiments"))]
     pub(in crate::game::rooms::roster_owner) fn enable_human_cpu_output_for_experiment(
         &mut self,
@@ -57,6 +111,17 @@ impl Driver {
         &self,
     ) -> [u64; 4] {
         self.experiment_output.rejections
+    }
+
+    /// Test-only boundary plumbing for fatal short-circuit coverage.
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(in crate::game::rooms::roster_owner) fn inject_fatal_cpu_service_output_for_test(
+        &mut self,
+        seat: SeatId,
+        error: RosterRuntimeError,
+    ) {
+        debug_assert!(fatal(error));
+        self.experiment_output.fatal_service_output[seat.index()] = Some(error);
     }
 
     pub(super) fn submit_cpu_output(

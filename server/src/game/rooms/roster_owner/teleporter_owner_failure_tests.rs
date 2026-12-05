@@ -168,6 +168,37 @@ fn missing_stopped_publications_expire_and_fence_before_fresh_stop_observation()
     assert_eq!(accepted_movement_count(&owner), 1);
 }
 
+#[cfg(feature = "cpu-experiments")]
+#[test]
+fn eligible_rejected_teleporter_stop_counts_fence_and_diagnostics_without_output() {
+    let (mut owner, planner) = test_driver(CpuProfile::HARD_V70, CpuDifficulty::Hard, false, false);
+    owner.enable_authentic_cost_for_experiment().unwrap();
+    let _ = run_until_first_move(&mut owner, &planner);
+    let _ = owner.take_authentic_cost_for_experiment().unwrap();
+
+    let epoch = owner.runtime.lifecycle().round_attempt();
+    owner
+        .runtime
+        .submit_cpu_intent(CPU, epoch, RosterAction::Movement(Some(Direction::East)))
+        .unwrap();
+    owner.continuation_rejections[1] = true;
+    owner.tick(Instant::now()).unwrap();
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
+    let service = snapshot.service[CPU.index()];
+
+    assert_eq!(service.calls, 1);
+    assert_eq!(service.output_calls, 0);
+    assert_eq!(service.input_fence_calls, 1);
+    assert!(service.diagnostic_exclusions >= 2);
+    assert_eq!(
+        service.gross_nanos,
+        service
+            .elapsed_nanos
+            .saturating_add(service.diagnostic_excluded_nanos)
+            .saturating_add(service.native_boundary_excluded_nanos)
+    );
+}
+
 fn run_until_first_move(
     owner: &mut super::driver::Driver,
     planner: &crate::game::rooms::cpu::CpuPlanner,

@@ -179,7 +179,7 @@ fn active_continuation_revalidates_current_hazards_before_fresh_search() {
 }
 
 #[test]
-fn shortened_public_deadline_invalidates_the_previously_safe_suffix() {
+fn shortened_public_deadline_cannot_activate_the_previously_safe_suffix() {
     let basis = observation(12);
     let key = key(&basis);
     let continuation = continuation();
@@ -210,9 +210,10 @@ fn shortened_public_deadline_invalidates_the_previously_safe_suffix() {
     history
         .observe(&observed, &mut WorkBudget::new(1_000))
         .unwrap();
+    assert_eq!(history.continuation(), None);
     let rejected = decide(&observed, &history, Tick(16), &mut WorkBudget::new(65_536));
     assert_eq!(rejected.proposal, Err(super::NoPlan::NoCompletedCandidate));
-    assert_eq!(rejected.continuation, Some(continuation));
+    assert_eq!(rejected.continuation, None);
 }
 
 #[test]

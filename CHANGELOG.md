@@ -10,6 +10,7 @@
 
 - Extend the offline CPU model with origin-aware own-bomb hazards and accepted placement matching, preserving canonical planting commitments and the shared work ceiling. Live Hard70 is unchanged.
 - Renew validated experimental escapes across supported opponent counter-bombs using bounded public birth evidence, preserving the existing four-bomb combined simulation limit and native temporary overlap grace.
+- Preserve experimental escapes through assisted turns using the observed heading, and validate recovery through every admitted hazard's lifetime rather than only the earliest bomb.
 
 ## 1.3.48 — 2026-12-05
 

@@ -110,6 +110,7 @@ impl History {
             .actors
             .len()
             .saturating_add(bomb_count)
+            .saturating_add(parts.flames.len())
             .saturating_add(parts.pickups.len())
             .saturating_add(1);
         if let Err(error) = charge(work, scan) {
@@ -138,6 +139,7 @@ impl History {
             .records
             .len()
             .checked_add(bomb_count)
+            .and_then(|scan| scan.checked_add(parts.flames.len()))
             .and_then(|scan| scan.checked_mul(continuation_slots))
             .ok_or(HistoryError::WorkExhausted);
         if let Err(error) = continuation_scan.and_then(|scan| charge(work, scan)) {
@@ -148,7 +150,13 @@ impl History {
             self.invalidate_continuations();
             return Err(error);
         }
-        self.update_continuation(parts.tick, own.id, &parts.bombs, !parts.flames.is_empty());
+        self.update_continuation(
+            parts.tick,
+            own.id,
+            &parts.bombs,
+            &parts.flames,
+            crate::cpu::rules_config(observation).map(|rules| rules.flame_ticks()),
+        );
         if self.stop_confirmed_at(parts.tick) {
             self.stop_basis = Some(StopBasis {
                 tick: parts.tick,

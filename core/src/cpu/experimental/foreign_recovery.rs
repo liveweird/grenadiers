@@ -14,14 +14,13 @@ use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
 const HOLD_UPDATES: u8 = 3;
 
 #[derive(Clone, Copy)]
-struct HazardAnchor {
-    owner: crate::game::EntityId,
-    cell: crate::game::CellId,
-    range: u16,
-    placed_at: Tick,
-    remaining: u64,
-    flame_tail: u64,
-    retain: bool,
+pub(super) struct HazardAnchor {
+    pub(super) owner: crate::game::EntityId,
+    pub(super) cell: crate::game::CellId,
+    pub(super) range: u16,
+    pub(super) placed_at: Tick,
+    pub(super) retire_at: Tick,
+    pub(super) retain: bool,
 }
 
 pub(super) fn search_observed(
@@ -67,8 +66,7 @@ pub(super) fn search_scenario(
     ] {
         let mut bend = None;
         loop {
-            let continuation =
-                continuation(observation, scene, execution_tick, direction, bend, anchor)?;
+            let continuation = continuation(scene, execution_tick, direction, bend, anchor)?;
             let completed = match complete_candidate(
                 observation,
                 scene,
@@ -115,14 +113,7 @@ pub(super) fn search_scenario(
             .into_iter()
             .flatten()
         {
-            let candidate = continuation(
-                observation,
-                scene,
-                execution_tick,
-                bend.root,
-                Some(bend),
-                anchor,
-            )?;
+            let candidate = continuation(scene, execution_tick, bend.root, Some(bend), anchor)?;
             match complete_candidate(
                 observation,
                 scene,
@@ -245,22 +236,13 @@ fn try_bend(
 }
 
 fn continuation(
-    observation: &Observation,
     scene: &TacticalScene,
     execution_tick: Tick,
     direction: Direction,
     bend: Option<BendProgram>,
     anchor: HazardAnchor,
 ) -> Result<EscapeContinuation, NoPlan> {
-    let retire_at = Tick(
-        observation
-            .parts()
-            .tick
-            .0
-            .checked_add(anchor.remaining)
-            .and_then(|tick| tick.checked_add(anchor.flame_tail))
-            .ok_or(NoPlan::UnsupportedScene)?,
-    );
+    let retire_at = anchor.retire_at;
     let end_at = Tick(retire_at.0.checked_add(1).ok_or(NoPlan::UnsupportedScene)?);
     let (turn, switch_at) = if let Some(bend) = bend {
         (
@@ -293,7 +275,7 @@ fn continuation(
     })
 }
 
-fn hazard_anchor(
+pub(super) fn hazard_anchor(
     observation: &Observation,
     scene: &TacticalScene,
     execution_tick: Tick,
@@ -308,93 +290,81 @@ fn hazard_anchor(
         .ok_or(NoPlan::WorkExhausted)?;
     work.try_take(u32::try_from(scan).map_err(|_| NoPlan::WorkExhausted)?)
         .map_err(|_| NoPlan::WorkExhausted)?;
-    let bomb = bombs
-        .iter()
-        .filter_map(|bomb| match bomb.trigger {
-            ObservedBombTrigger::Timed {
-                remaining_ticks,
-                paused: false,
-            } => Some((remaining_ticks, bomb)),
-            _ => None,
-        })
-        .min_by_key(|(remaining, bomb)| (*remaining, bomb.id))
-        .map(|(_, bomb)| bomb);
-    if let Some(bomb) = bomb {
+    let flame_ticks = crate::cpu::rules_config(observation)
+        .ok_or(NoPlan::UnsupportedScene)?
+        .flame_ticks();
+    let horizon_end = Tick(
+        observation
+            .parts()
+            .tick
+            .0
+            .checked_add(224)
+            .ok_or(NoPlan::UnsupportedScene)?,
+    );
+    let mut retire_at = observation.parts().tick;
+    let mut bomb_anchor = None;
+    for bomb in bombs {
         let ObservedBombTrigger::Timed {
-            remaining_ticks, ..
+            remaining_ticks,
+            paused: false,
         } = bomb.trigger
         else {
-            unreachable!("filtered timed bomb")
+            return Err(NoPlan::UnsupportedScene);
         };
+        retire_at = retire_at.max(Tick(
+            observation
+                .parts()
+                .tick
+                .0
+                .checked_add(u64::from(remaining_ticks))
+                .and_then(|tick| tick.checked_add(flame_ticks))
+                .ok_or(NoPlan::UnsupportedScene)?,
+        ));
+        if bomb_anchor.is_none_or(
+            |(current_remaining, current): (u16, &crate::cpu::ObservedBomb)| {
+                (remaining_ticks, bomb.id) < (current_remaining, current.id)
+            },
+        ) {
+            bomb_anchor = Some((remaining_ticks, bomb));
+        }
+    }
+    let mut flame_anchor = None;
+    for flame in &observation.parts().flames {
+        retire_at = retire_at.max(Tick(
+            observation
+                .parts()
+                .tick
+                .0
+                .checked_add(u64::from(flame.remaining_ticks))
+                .ok_or(NoPlan::UnsupportedScene)?,
+        ));
+        if flame_anchor.is_none_or(|current: &crate::cpu::ObservedFlame| {
+            flame.remaining_ticks >= current.remaining_ticks
+        }) {
+            flame_anchor = Some(flame);
+        }
+    }
+    if retire_at > horizon_end {
+        return Err(NoPlan::UnsupportedScene);
+    }
+    if let Some((_, bomb)) = bomb_anchor {
         Ok(HazardAnchor {
             owner: bomb.owner,
             cell: bomb.cell,
             range: bomb.range,
             placed_at: bomb.placed_at,
-            remaining: u64::from(remaining_ticks),
-            flame_tail: crate::cpu::rules_config(observation)
-                .ok_or(NoPlan::UnsupportedScene)?
-                .flame_ticks(),
+            retire_at,
             retain: true,
         })
     } else {
-        let flame = observation
-            .parts()
-            .flames
-            .iter()
-            .max_by_key(|flame| flame.remaining_ticks)
-            .ok_or(NoPlan::UnsupportedScene)?;
+        let flame = flame_anchor.ok_or(NoPlan::UnsupportedScene)?;
         Ok(HazardAnchor {
             owner: scene.own.id,
             cell: flame.cell,
             range: 0,
             placed_at: execution_tick,
-            remaining: u64::from(flame.remaining_ticks),
-            flame_tail: 0,
+            retire_at,
             retain: false,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::cpu::{ObservedFlame, WorkBudget};
-    use crate::game::{CellId, Tick};
-
-    use super::super::TacticalScene;
-    use super::super::tests::{confirmed_history, observation, rebuild};
-    use super::hazard_anchor;
-    use crate::cpu::experimental::NoPlan;
-
-    #[test]
-    fn hazard_anchor_charges_each_public_hazard_before_selection() {
-        let mut parts = observation(20).into_parts();
-        parts.flames = vec![
-            ObservedFlame {
-                cell: CellId::new(3, 3),
-                remaining_ticks: 10,
-            },
-            ObservedFlame {
-                cell: CellId::new(4, 3),
-                remaining_ticks: 20,
-            },
-        ];
-        let observed = rebuild(parts);
-        let scene = TacticalScene::new(
-            &observed,
-            &confirmed_history(&observed),
-            &mut WorkBudget::new(100),
-        )
-        .unwrap();
-
-        assert!(matches!(
-            hazard_anchor(&observed, &scene, Tick(21), &mut WorkBudget::new(1)),
-            Err(NoPlan::WorkExhausted)
-        ));
-        let mut exact = WorkBudget::new(2);
-        let anchor = hazard_anchor(&observed, &scene, Tick(21), &mut exact).unwrap();
-        assert_eq!(exact.spent(), 2);
-        assert_eq!(anchor.cell, CellId::new(4, 3));
-        assert_eq!(anchor.remaining, 20);
     }
 }

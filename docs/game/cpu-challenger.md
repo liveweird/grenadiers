@@ -281,6 +281,14 @@ the three-update cadence; full motion/hazard checks and later observation revali
 Recovery also validates its declared hazard lifetime beyond a predicted rival death, retaining
 the nominal value separately.
 
+During an assisted turn, movement residual validation follows the publicly observed heading until
+alignment finishes; a requested perpendicular direction does not imply alignment is complete.
+Observed recovery retains its deterministic anchor as provenance and validates through the latest
+retirement of every admitted bomb and visible flame. Normal earlier-anchor disappearance does not
+cancel that candidate while hazards remain. Fresh renewal checks every current hazard against the
+stored lifetime and revalidates the route; a later bound cannot silently extend an old proof.
+Newly planted own-bomb identity and admission matching remain required.
+
 ## Equal-delivery laboratory contract
 
 Keep the original asymmetric queued-Hard70 screen. A separate league uses two human-configured
@@ -323,4 +331,4 @@ Search cost includes decision/history work; authentic reference cost covers work
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated recovery comparisons](../history/cpu-supported-recovery-2026-12-05.md) for retained evidence.
+[dated own-context comparison](../history/cpu-own-contexts-2026-12-05.md) for retained evidence.

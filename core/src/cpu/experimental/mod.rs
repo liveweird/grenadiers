@@ -4,6 +4,7 @@ mod continuation;
 mod continuation_binding;
 mod continuation_history;
 mod damage;
+mod diagnostics;
 mod duel;
 mod foreign_recovery;
 mod grace;
@@ -25,6 +26,10 @@ mod scoring;
 mod search;
 
 pub use continuation::EscapeContinuation;
+pub use diagnostics::{
+    CommandPhase, RenewalDiagnostic, SelectedBombDiagnostic, SelectedProgramDiagnostic,
+    SelectionKind,
+};
 pub use history::{History, HistoryError, OwnAdmission};
 pub(crate) use scene::{SceneError, TacticalScene};
 
@@ -65,6 +70,8 @@ pub struct Diagnostics {
     pub objective: Objective,
     pub objective_target: Option<crate::game::CellId>,
     pub rival_reachable: bool,
+    pub selected: Option<SelectedProgramDiagnostic>,
+    pub renewal: RenewalDiagnostic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +141,8 @@ mod continuation_binding_tests;
 mod continuation_tests;
 #[cfg(test)]
 mod damage_tests;
+#[cfg(test)]
+mod diagnostics_tests;
 #[cfg(test)]
 mod duel_tests;
 #[cfg(test)]

@@ -7,9 +7,9 @@ use crate::game::{BlastKind, CellId, EntityId, Tick};
 use super::navigation::StrategicGoal;
 use super::scene::TacticalScene;
 use super::tests::{confirmed_history, observation, rebuild};
-use super::{Diagnostics, OwnAdmission, decide};
+use super::{Diagnostics, OwnAdmission, RenewalDiagnostic, SelectionKind, decide};
 
-fn occupied() -> crate::cpu::Observation {
+pub(super) fn occupied() -> crate::cpu::Observation {
     let mut parts = observation(12).into_parts();
     let ObservedActor::Visible(rival) = &mut parts.actors[0] else {
         unreachable!()
@@ -68,7 +68,7 @@ fn a_foreign_escape_can_yield_to_a_fully_completed_plant() {
     )
     .unwrap();
     let continuation = recovered.continuation.expect("observed-hazard program");
-    let (proposal, replacement, _) = super::search::search(
+    let (proposal, replacement, diagnostics) = super::search::search(
         &observed,
         &scene,
         Tick(13),
@@ -76,6 +76,11 @@ fn a_foreign_escape_can_yield_to_a_fully_completed_plant() {
         &mut WorkBudget::new(65_536),
     );
     assert_eq!(proposal.unwrap().intent.manual, Some(ManualIntent::Bomb));
+    assert_eq!(diagnostics.renewal, RenewalDiagnostic::Accepted);
+    assert_eq!(
+        diagnostics.selected.unwrap().kind,
+        SelectionKind::FreshTimedPlant
+    );
     let replacement = replacement.expect("replacement plant program");
     assert_eq!(replacement.placed_at, replacement.started_at);
 }
@@ -101,6 +106,19 @@ fn unsupported_existing_own_bombs_keep_movement_recovery() {
         &mut WorkBudget::new(65_536),
     );
     assert!(decision.proposal.unwrap().intent.manual.is_none());
+    let selected = decision
+        .diagnostics
+        .selected
+        .expect("selected observed recovery snapshot");
+    assert_eq!(selected.kind, SelectionKind::ObservedRecovery);
+    assert_eq!(
+        selected.bomb.and_then(|bomb| bomb.confirmed_id),
+        Some(EntityId(40))
+    );
+    assert_eq!(
+        selected.bomb.and_then(|bomb| bomb.requested_detonation),
+        None
+    );
 }
 
 #[test]
@@ -239,6 +257,11 @@ fn joint_search_exhaustion_preserves_an_already_validated_escape() {
     assert_eq!(proposal, Ok(expected));
     assert_eq!(retained, Some(continuation));
     assert!(diagnostics.completed_candidates >= 1);
+    assert_eq!(diagnostics.renewal, RenewalDiagnostic::Accepted);
+    assert_eq!(
+        diagnostics.selected.unwrap().kind,
+        SelectionKind::RetainedEscape
+    );
     assert!(work.spent() <= allowance);
 }
 

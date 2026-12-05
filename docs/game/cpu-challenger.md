@@ -418,6 +418,12 @@ continuation preparation/commit and non-running cancellation. It excludes comple
 input-fence and manual-ID calls plus disjoint diagnostic work. Error paths close the current seat's
 span before propagation; seats skipped by a fatal error get no sample. Counts describe executed
 calls, including errors and missing IDs, rather than accepted game actions.
+`laboratoryProjectionCost` separately records protocol projections destined for Search/Reactive,
+by physical seat and policy identity. It excludes paired views built only for evaluation and
+leaves native projection and decision timers unchanged. Setup is zero; the first update-0
+projection belongs to running. Attempts include failed protocol calls, and success means an
+`Ok` projection, not delivery to a controller. Both eager paired calls retain their original order.
+See [ADR 0047](../decisions/0047-laboratory-projection-cost.md).
 Blocking receive, production threads, empty polls, basis inspection and report aggregation are
 excluded. Disabled/default reports omit these sidecars, and production builds omit the instruments. This is partial elapsed cost, with complete
 compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and

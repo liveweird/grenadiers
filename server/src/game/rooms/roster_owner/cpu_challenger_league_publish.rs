@@ -6,8 +6,8 @@ use grenadiers_core::{
 
 use super::super::super::driver::Driver;
 use super::{
-    LeagueCase, ScheduleRecord, execution_tick, reactive_side::ReactiveSide,
-    search_side::SearchSide, seat_name,
+    LaboratoryProjectionCost, LeagueCase, ScheduleRecord, execution_tick,
+    reactive_side::ReactiveSide, search_side::SearchSide, seat_name,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -53,14 +53,27 @@ pub(super) fn pair(
 pub(super) fn observations(
     driver: &Driver,
     world: WorldId,
+    mut laboratory_projection: Option<&mut LaboratoryProjectionCost>,
 ) -> Result<[grenadiers_core::cpu::Observation; 2], String> {
     let publication = driver
         .last
         .spike_v21_cpu_publication()
         .ok_or_else(|| "league requires v21 CPU publication".to_owned())?;
     let observations = [v21::Seat::One, v21::Seat::Two].map(|seat| {
-        v21::observe_cpu_recipient(publication, seat, world)
-            .map_err(|error| format!("league observation: {error:?}"))
+        let physical_seat = match seat {
+            v21::Seat::One => SeatId::One,
+            v21::Seat::Two => SeatId::Two,
+            v21::Seat::Three => SeatId::Three,
+            v21::Seat::Four => SeatId::Four,
+        };
+        let result = if let Some(cost) = laboratory_projection.as_deref_mut() {
+            cost.measure(physical_seat, || {
+                v21::observe_cpu_recipient(publication, seat, world)
+            })
+        } else {
+            v21::observe_cpu_recipient(publication, seat, world)
+        };
+        result.map_err(|error| format!("league observation: {error:?}"))
     });
     let [one, two] = observations;
     Ok([one?, two?])

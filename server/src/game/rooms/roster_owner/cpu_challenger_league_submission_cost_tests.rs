@@ -26,7 +26,7 @@ fn case(
     }
 }
 
-fn assert_nontiming_parity(enabled: &LeagueReport, disabled: &LeagueReport) {
+pub(super) fn assert_nontiming_parity(enabled: &LeagueReport, disabled: &LeagueReport) {
     fn remove_timing_fields(report: &LeagueReport) -> Value {
         let mut value = serde_json::to_value(report).expect("serialize parity report");
         let root = value.as_object_mut().expect("league report object");
@@ -35,6 +35,7 @@ fn assert_nontiming_parity(enabled: &LeagueReport, disabled: &LeagueReport) {
         root.remove("authenticObservationCost");
         root.remove("authenticServiceCost");
         root.remove("authenticWorkerCost");
+        root.remove("laboratoryProjectionCost");
         root.remove("waitMetricStartCaptureTimeNanos");
         root["queue"]
             .as_object_mut()

@@ -16,21 +16,11 @@ pub(super) fn pair(
     mut search: Option<&mut SearchSide>,
     mut reactive: Option<&mut ReactiveSide>,
     case: LeagueCase,
-    world: WorldId,
     running_update: u64,
     physical_tick: Tick,
     schedule: &mut Vec<ScheduleRecord>,
+    observations: &[grenadiers_core::cpu::Observation; 2],
 ) -> Result<(), String> {
-    let publication = driver
-        .last
-        .spike_v21_cpu_publication()
-        .ok_or_else(|| "league requires v21 CPU publication".to_owned())?;
-    let observations = [v21::Seat::One, v21::Seat::Two].map(|seat| {
-        v21::observe_cpu_recipient(publication, seat, world)
-            .map_err(|error| format!("league observation: {error:?}"))
-    });
-    let [one, two] = observations;
-    let observations = [one?, two?];
     if observations
         .iter()
         .any(|view| view.parts().tick != physical_tick)
@@ -58,4 +48,20 @@ pub(super) fn pair(
         side.apply(driver, decision, running_update, physical_tick)?;
     }
     Ok(())
+}
+
+pub(super) fn observations(
+    driver: &Driver,
+    world: WorldId,
+) -> Result<[grenadiers_core::cpu::Observation; 2], String> {
+    let publication = driver
+        .last
+        .spike_v21_cpu_publication()
+        .ok_or_else(|| "league requires v21 CPU publication".to_owned())?;
+    let observations = [v21::Seat::One, v21::Seat::Two].map(|seat| {
+        v21::observe_cpu_recipient(publication, seat, world)
+            .map_err(|error| format!("league observation: {error:?}"))
+    });
+    let [one, two] = observations;
+    Ok([one?, two?])
 }

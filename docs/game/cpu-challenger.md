@@ -135,8 +135,8 @@ coverage explicit. Require complete terminal coverage before promotion. Report e
 stalls and loops excluding dead/frozen/declared-wait time; proposed/admitted/physically placed
 bombs, complete detonation/survival, visible block contribution and pickups. Keep ambiguous
 chain contribution unattributed: current StepEvent does not establish causal block/kill ownership.
-Evaluator-only alternative-action replay against frozen recorded rival tape gives operational
-avoidable death, not universal survival against a reactive opponent; no privileged shaping.
+Evaluator-only alternative-action replay against frozen recorded rival tape gives bounded rescue
+witnesses, not universal survival against a responsive opponent or intrinsic unavoidability; no privileged shaping.
 Report model support/refusal categories, work/exhaustion, stale delivery and replay mismatches.
 
 Promotion requires ≥5 percentage-point paired league-score gain and map-clustered 95% interval
@@ -166,6 +166,10 @@ Opt-in test commands:
 `cargo test -p grenadiers-server --features cpu-experiments cpu_challenger --lib`.
 Promotion additionally requires broader mechanics, real worker load and human playtesting.
 Rollback before promotion disables the experiment; live Hard70 stays unchanged.
+
+The opt-in [bounded death-intervention probe](cpu-death-interventions.md) preserves manual requests
+and tests movement alternatives in native runtime forks. Its coverage and outcomes remain separate
+from policy inputs, ordinary league reports and promotion acceptance.
 
 The optional [local learning bridge](cpu-learning-bridge.md) defines stepped ordinary inputs,
 fair feature encoding and exact capped observations. It is not enabled in the production image.

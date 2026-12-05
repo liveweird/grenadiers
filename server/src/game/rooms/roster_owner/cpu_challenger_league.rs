@@ -18,6 +18,31 @@ mod input;
 #[cfg(test)]
 #[path = "cpu_challenger_league_input_tests.rs"]
 mod input_tests;
+#[path = "cpu_challenger_league_intervention.rs"]
+mod intervention;
+#[cfg(test)]
+#[path = "cpu_challenger_league_intervention_acceptance_tests.rs"]
+mod intervention_acceptance_tests;
+#[path = "cpu_challenger_league_intervention_capture.rs"]
+mod intervention_capture;
+#[cfg(test)]
+#[path = "cpu_challenger_league_intervention_capture_tests.rs"]
+mod intervention_capture_tests;
+#[path = "cpu_challenger_league_intervention_replay.rs"]
+mod intervention_replay;
+#[cfg(test)]
+#[path = "cpu_challenger_league_intervention_replay_tests.rs"]
+mod intervention_replay_tests;
+#[path = "cpu_challenger_league_intervention_scope.rs"]
+mod intervention_scope;
+#[cfg(test)]
+#[path = "cpu_challenger_league_intervention_tape_tests.rs"]
+mod intervention_tape_tests;
+#[path = "cpu_challenger_league_intervention_tapes.rs"]
+mod intervention_tapes;
+#[cfg(test)]
+#[path = "cpu_challenger_league_intervention_test_support.rs"]
+mod intervention_test_support;
 #[path = "cpu_challenger_league_program.rs"]
 mod program;
 #[path = "cpu_challenger_league_publish.rs"]
@@ -256,6 +281,15 @@ pub(super) struct LeagueReport {
 
 pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, String> {
     runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP), None, true)
+}
+
+fn run_with_death_intervention(
+    case: LeagueCase,
+    update_cap: u64,
+) -> Result<(LeagueReport, intervention::DeathInterventionReport), String> {
+    let (report, capture) =
+        runtime::run_with_intervention_capture(case, update_cap.min(LEAGUE_UPDATE_CAP))?;
+    Ok((report, intervention::evaluate_capture(capture)))
 }
 
 pub(super) fn run_with_diagnostics(

@@ -1,5 +1,5 @@
 use grenadiers_core::{
-    game::{EntityId, MobNavigationPolicy, SeatInput, State, StepReport},
+    game::{EntityId, SeatInput, State, StepReport},
     room::MatchPhase,
 };
 
@@ -28,7 +28,6 @@ impl RosterRuntime {
             || state.running_updates() != current.state.running_updates()
             || state.rules() != current.state.rules()
             || state.rules().room_settings() != Some(self.lifecycle.settings())
-            || state.rules().mob_navigation_policy() != MobNavigationPolicy::TimedEscapeV3
             || state.round_assignment() != current.state.round_assignment()
             || state.player_count() != configuration.player_count()
             || state.actors().len() != configuration.player_count().get()

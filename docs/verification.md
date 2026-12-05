@@ -15,11 +15,12 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.59 release](releases.md#v1359--2026-12-05).
-The [dated submission-cost record](history/cpu-submission-cost-2026-12-05.md) covers native on/off
-parity, the isolated 24-episode probe, independent artifact validation and Linux/runtime/security
-acceptance. Frontend/browser/Kubernetes evidence is explicitly reused for unchanged inputs.
-Submission elapsed costs remain partial; no resource parity or AI promotion is claimed.
+The canonical release record is [v1.3.60 release](releases.md#v1360--2026-12-05).
+The [dated projection-cost record](history/cpu-projection-cost-2026-12-05.md) covers native on/off
+parity, the isolated 24-episode probe, exact publication coverage, independent artifact validation
+and Linux/runtime/security acceptance. Unchanged dependency and frontend/browser/Kubernetes
+checks are explicitly reused. Both elapsed phases remain partial; no resource parity or AI
+promotion is claimed.
 
 ## Historical fragment compatibility
 

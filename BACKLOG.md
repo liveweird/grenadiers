@@ -29,13 +29,18 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [approach-and-turn milestone](docs/history/cpu-approach-turn-2026-12-05.md)
-  improves the recorded map-37 loss to a draw with reference-only report parity; it does not establish
+  The [death-intervention milestone](docs/history/cpu-death-interventions-2026-12-05.md)
+  preserves all non-timing report fields and demonstrates no rescue in the first bounded map-29 probe;
+  it does not establish
   playing-strength promotion. Preserve both frozen reference revisions.
-  - Produce a bounded frozen-input death-intervention witness for the remaining map-29 loss,
-    using ordinary actions and preserving pending manuals, input order and explicit tape-end semantics.
-    A surviving alternative under one frozen tape does not establish reactive avoidability;
-    no demonstrated rescue does not establish inherent unavoidability or self-bomb causality.
+  - Test useful visible basic-upgrade goals before automatically chasing any reachable rival.
+    Reuse existing cap/utility checks, preserve completed winning plants and all safety/work limits,
+    and compare the full development matrix before promotion. The current selector suppresses
+    all pickup/frontier goals whenever the rival is reachable. Treat this as a hypothesis to
+    measure against the pressure deficit.
+  - Keep the remaining map-29 loss unresolved: the first movement-only probe found no rescue.
+    Earlier decisions or other fixed action families remain untested. Do not infer inherent
+    unavoidability, reactive avoidability or self-bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. Monitor the remaining high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.

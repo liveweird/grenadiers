@@ -97,6 +97,23 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.56 — 2026-12-05
+
+Add an opt-in bounded death-intervention evaluator with exact native control replay, movement-only
+alternatives and explicit scope/admission/terminal outcomes. Normal league reports and live Hard70
+remain unchanged. See the [dated acceptance](history/cpu-death-interventions-2026-12-05.md).
+
+- Tested source: `606cae9c2edea940b260d541197559b386d262a5`; final edits update docs only.
+- Image: `sha256:164eca1582faa33a1aa850eb122ef117b8fde7e8cf8616dfce83127e99d6556b`.
+  Server SHA-256: `d16b7f8a16ed7502198bc9726f166ce8bc826fb9db373cb7da63b5829fe1cd20`.
+- Native server debug/release and Linux: challenger 99 passed/eight ignored; focused intervention
+  23 passed/one ignored. Workspace checks, strict lint/repository checks, two native browser cases,
+  JSON API health/readiness, Kubernetes, unchanged assets and zero HIGH/CRITICAL scan findings pass.
+- All 192 ordinary reports match v1.3.55 outside four typed timing fields; complete raw-summary
+  validation passes. No cross-version input-tape byte equality or playing-strength gain is claimed.
+- The selected map-29 control reproduces death at 9007 from checkpoint 8940. Eleven completed
+  movement tapes find no rescue. This does not establish inherent unavoidability or bomb causality.
+
 ## v1.3.55 — 2026-12-05
 
 Add bounded non-plant approach-and-turn candidates to the offline Search experiment after supported

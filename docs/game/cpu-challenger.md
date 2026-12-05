@@ -409,11 +409,16 @@ setup/running projection attempts, successes and failures. `authenticWorkerCost`
 successful nonblocking dequeue and full execution, subtracting diagnostic RNG preparation and
 witness callbacks. It separates setup, running and terminal drain, preserves unknown-origin costs,
 and reports whether all executed jobs are attributed to actual controller seats/profiles.
+`authenticObservationCost` records per-seat setup/running observation and publication-time renewal,
+subtracting disjoint test diagnostics and native input-admission calls. Recipient projection and
+submission remain separate; per-tick command service and service-time continuation preparation
+are outside this observation scope.
 Blocking receive, production threads, empty polls, basis inspection and report aggregation are
 excluded. Disabled/default reports omit these sidecars, and production builds omit the instruments. This is partial elapsed cost, with complete
 compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and
 [ADR 0043](../decisions/0043-authentic-projection-cost.md), and
-[ADR 0044](../decisions/0044-authentic-worker-cost.md).
+[ADR 0044](../decisions/0044-authentic-worker-cost.md), and
+[ADR 0045](../decisions/0045-authentic-observation-cost.md).
 Run the compact opt-in probe with a release test executable and one test thread:
 
 ```sh

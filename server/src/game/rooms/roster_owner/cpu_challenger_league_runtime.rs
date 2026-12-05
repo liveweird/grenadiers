@@ -332,6 +332,8 @@ fn run_internal(
     let rng = fixture::physical_rng_fingerprints(case);
     let authentic_cost =
         super::authentic_cost::reports(setup_authentic_cost, running_authentic_cost);
+    let authentic_observation_cost =
+        super::observation_cost::report(setup_authentic_cost, running_authentic_cost);
     let authentic_worker_cost =
         super::worker_cost::report(setup_worker_cost, running_worker_cost, terminal_worker_cost);
     let report = LeagueReport {
@@ -361,6 +363,7 @@ fn run_internal(
         wait_metric_start_capture_time_nanos,
         authentic_submission_cost: authentic_cost.submission,
         authentic_projection_cost: authentic_cost.projection,
+        authentic_observation_cost,
         authentic_worker_cost,
         spawns,
         schedule,

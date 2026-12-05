@@ -2,8 +2,9 @@ use grenadiers_core::game::SeatId;
 use serde::Serialize;
 
 use super::{
-    AuthenticProjectionCost, AuthenticSubmissionCost, AuthenticWorkerCost, Focal, LeagueCase,
-    QueueMetrics, ReferenceProfile, run_with_authentic_cost,
+    AuthenticObservationCost, AuthenticProjectionCost, AuthenticSubmissionCost,
+    AuthenticWorkerCost, Focal, LeagueCase, QueueMetrics, ReferenceProfile,
+    run_with_authentic_cost,
 };
 
 #[derive(Serialize)]
@@ -19,6 +20,7 @@ struct ProbeEpisode {
     reference: &'static str,
     submission_cost: AuthenticSubmissionCost,
     projection_cost: AuthenticProjectionCost,
+    observation_cost: AuthenticObservationCost,
     worker_cost: AuthenticWorkerCost,
     queue: QueueMetrics,
     shadow_exact: bool,
@@ -46,6 +48,7 @@ struct ProbeSummary {
     replay_exact: bool,
     attempt_balance: bool,
     worker_reconciliation: bool,
+    observation_balance: bool,
     episodes: Vec<ProbeEpisode>,
 }
 
@@ -96,6 +99,34 @@ fn worker_reconciles(cost: &AuthenticWorkerCost, queue: &QueueMetrics) -> bool {
         && dropped == queue.dropped as u64
 }
 
+fn observation_balances(
+    cost: &AuthenticObservationCost,
+    running_updates: u64,
+    terminal: bool,
+) -> bool {
+    let Some(measured_updates) = running_updates.checked_sub(u64::from(terminal)) else {
+        return false;
+    };
+    let expected_running_calls = measured_updates / 3;
+    cost.seats.iter().all(|seat| {
+        seat.setup.calls == 1
+            && seat.running.calls == expected_running_calls
+            && [&seat.setup, &seat.running].iter().all(|phase| {
+                let phase = **phase;
+                phase.gross_nanos
+                    == phase
+                        .diagnostic_excluded_nanos
+                        .saturating_add(phase.native_admission_excluded_nanos)
+                        .saturating_add(phase.elapsed_nanos)
+                    && (phase.calls != 0 || phase == Default::default())
+                    && (phase.diagnostic_exclusions != 0 || phase.diagnostic_excluded_nanos == 0)
+                    && phase.native_admission_exclusions <= phase.calls
+                    && (phase.native_admission_exclusions != 0
+                        || phase.native_admission_excluded_nanos == 0)
+            })
+    })
+}
+
 pub(super) fn run() {
     const UPDATE_CAP: u64 = 1_200;
     let cases = [
@@ -119,6 +150,7 @@ pub(super) fn run() {
     let mut replay_exact = true;
     let mut attempt_balance = true;
     let mut worker_reconciliation = true;
+    let mut observation_balance = true;
     for pass in 0..=5 {
         let measured = pass != 0;
         let reversed = measured && pass % 2 == 0;
@@ -139,6 +171,9 @@ pub(super) fn run() {
                 .expect("probe projection cost");
             assert_projection_balanced(&projection_cost);
             let worker_cost = report.authentic_worker_cost.expect("probe worker cost");
+            let observation_cost = report
+                .authentic_observation_cost
+                .expect("probe observation cost");
             let submission_balanced = cost.seats.iter().all(|seat| {
                 [&seat.setup, &seat.running].iter().all(|lifecycle| {
                     [&lifecycle.ordinary, &lifecycle.refuge]
@@ -153,6 +188,8 @@ pub(super) fn run() {
             });
             attempt_balance &= submission_balanced && projection_balanced;
             worker_reconciliation &= worker_reconciles(&worker_cost, &report.queue);
+            observation_balance &=
+                observation_balances(&observation_cost, report.running_updates, report.terminal);
             episodes.push(ProbeEpisode {
                 measured,
                 pass,
@@ -164,6 +201,7 @@ pub(super) fn run() {
                 reference: cases[index].reference.identity(),
                 submission_cost: cost,
                 projection_cost,
+                observation_cost,
                 worker_cost,
                 queue: report.queue,
                 shadow_exact: report.shadow_exact,
@@ -177,7 +215,7 @@ pub(super) fn run() {
         }
     }
     let summary = ProbeSummary {
-        scope: "authentic-partial-cost-v3",
+        scope: "authentic-partial-cost-v4",
         complete_controller_compute: false,
         resource_acceptance: "pending-threshold",
         memory: "unmeasured",
@@ -190,9 +228,16 @@ pub(super) fn run() {
         replay_exact,
         attempt_balance,
         worker_reconciliation,
+        observation_balance,
         episodes,
     };
-    assert!(shadow_exact && replay_exact && attempt_balance && worker_reconciliation);
+    assert!(
+        shadow_exact
+            && replay_exact
+            && attempt_balance
+            && worker_reconciliation
+            && observation_balance
+    );
     println!(
         "GRENADIERS_CPU_AUTHENTIC_COST_SUMMARY={}",
         serde_json::to_string(&summary).expect("serialize compact probe summary")

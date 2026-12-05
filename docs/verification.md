@@ -15,10 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.61 release](releases.md#v1361--2026-12-05).
-The [dated worker-cost record](history/cpu-worker-cost-2026-12-05.md) covers native behavior,
-independent attribution/cleanup regressions, lifecycle reconciliation, the isolated 24-row probe,
-source/binary validation and Linux/runtime/security acceptance. Unchanged frontend/browser/
+The canonical release record is [v1.3.62 release](releases.md#v1362--2026-12-05).
+The [dated observation-cost record](history/cpu-observation-cost-2026-12-05.md) covers exact diagnostic/
+admission exclusions, actual renewal and omission regressions, the frozen 24-row probe, independent
+source/data validation and Linux/runtime/security acceptance. A yanked dependency is patched with
+the gate preserved; affected checks and measurement are repeated. Unchanged frontend/browser/
 Kubernetes checks are explicitly reused. Complete controller cost, memory and numerical resource
 acceptance remain unclaimed; live Hard70 is unchanged.
 

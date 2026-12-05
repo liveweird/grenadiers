@@ -103,6 +103,21 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.62 — 2026-12-05
+
+Add opt-in synchronous observation/publication-time renewal accounting, with disjoint diagnostic
+and native-admission exclusions. Native PR 397 and its reporting companion form this release.
+The [dated record](history/cpu-observation-cost-2026-12-05.md) retains exact hook/omission tests,
+all 24 frozen episodes, independent recomputation and the accepted image/config/server identities.
+Command service and complete resource acceptance remain outside this slice; no live AI promotion.
+
+- Measured source: `a68e75fda80a34913676c2d49ad71ea47ebb6a3a`; final changes are documentation only.
+- Debug/release affected checks, strict Clippy, repository gate and Linux acceptance pass.
+- Replace yanked pin-project-lite 0.2.17 with compatible 0.2.19; fresh Cargo deny and npm audits pass.
+- Image scan passes zero fixable HIGH/CRITICAL findings; separate full scan retains 17 unfixed
+  findings and zero secrets. Preview JSON health/readiness and all eleven asset hashes pass.
+- Reuse unchanged frontend/browser/Kubernetes evidence as named in the dated record.
+
 ## v1.3.61 — 2026-12-05
 
 Add opt-in queued-worker accounting across setup, running and terminal drain, with actual controller

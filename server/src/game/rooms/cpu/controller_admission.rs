@@ -349,6 +349,8 @@ impl CpuController {
     }
 
     fn reject(&mut self, reason: AdmissionRejection) -> Option<AcceptedPlan> {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         match reason {
             AdmissionRejection::ExpiredOrWrongDecision => {
@@ -365,6 +367,8 @@ impl CpuController {
             AdmissionRejection::DuplicateDecision => self.admission_trace.duplicate_decision += 1,
             AdmissionRejection::RefugeHandoff => self.admission_trace.refuge_handoff += 1,
         }
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.controller_diagnostics.finish(diagnostic);
         #[cfg(not(test))]
         let _ = reason;
         None

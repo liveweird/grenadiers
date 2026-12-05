@@ -228,13 +228,34 @@ pub(super) fn committed_wait_controller() -> (CpuController, grenadiers_core::cp
 #[test]
 fn committed_route_observation_records_all_three_diagnostic_regions() {
     let (mut controller, observation) = committed_wait_controller();
-    controller.begin_observation_diagnostics(true, std::time::Instant::now);
+    controller.begin_controller_diagnostics(true, std::time::Instant::now);
 
     let status = controller.observe_route(&observation);
-    let cost = controller.take_observation_diagnostics();
+    let cost = controller.take_controller_diagnostics();
 
     assert!(status.is_some());
     assert_eq!(cost.exclusions, 3);
+}
+
+#[cfg(feature = "cpu-experiments")]
+#[test]
+fn route_service_records_poll_and_commit_diagnostic_regions() {
+    let fixture = super::refuge_handoff_test_support::queued_refuge();
+    let mut controller = fixture.controller;
+    let tick = fixture.state.tick();
+    controller.begin_controller_diagnostics(true, std::time::Instant::now);
+    let status = controller.poll_route_command(tick, super::refuge_handoff_test_support::EPOCH);
+    let poll_cost = controller.take_controller_diagnostics();
+    assert_eq!(
+        status,
+        Some(grenadiers_core::cpu::survival::RouteStatus::Wait)
+    );
+    assert_eq!(poll_cost.exclusions, 2);
+
+    controller.begin_controller_diagnostics(true, std::time::Instant::now);
+    assert!(!controller.commit_route_command(fixture.last_route_command));
+    let commit_cost = controller.take_controller_diagnostics();
+    assert_eq!(commit_cost.exclusions, 1);
 }
 
 fn detonation_fixture() -> (

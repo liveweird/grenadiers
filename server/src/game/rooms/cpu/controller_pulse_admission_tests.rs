@@ -130,20 +130,27 @@ fn rules_ten_pulse_waits_for_current_publication_then_admits_unchanged_plan() {
 
 #[cfg(feature = "cpu-experiments")]
 #[test]
-fn actual_committed_pulse_authority_update_is_excluded_once() {
+fn ordinary_commit_and_pulse_update_exclude_authority_diagnostics() {
     let (mut controller, basis, intent, _, _) = queued_rules_ten_pulse();
     assert!(controller.poll(Tick(21), 4).is_none());
     let publication = next_publication(&basis);
     assert!(controller.accept_observation(&publication));
     let accepted = controller.poll(Tick(21), 4).unwrap();
+    controller.pulse_terminal_stop_authority =
+        Some(grenadiers_core::cpu::survival::FiniteStopAuthority {
+            first_update: Tick(22),
+            last_update: Tick(30),
+            validated_at: Tick(21),
+        });
+    controller.begin_controller_diagnostics(true, std::time::Instant::now);
     controller.commit(accepted, intent);
-    controller.begin_observation_diagnostics(true, std::time::Instant::now);
+    assert!(controller.pulse_terminal_stop_authority.is_none());
 
     let status = controller.validate_pulse(&publication, Tick(21));
-    let cost = controller.take_observation_diagnostics();
+    let cost = controller.take_controller_diagnostics();
 
     assert!(status.is_some());
-    assert_eq!(cost.exclusions, 1);
+    assert_eq!(cost.exclusions, 2);
 }
 
 #[test]
@@ -185,11 +192,16 @@ fn fresh_changed_pose_rejects_a_deferred_rules_ten_pulse() {
         .unwrap();
     assert!(controller.accept_observation(&changed));
 
+    #[cfg(feature = "cpu-experiments")]
+    controller.begin_controller_diagnostics(true, std::time::Instant::now);
+
     assert!(controller.poll(Tick(21), 4).is_none());
     assert!(!controller.has_pending());
     assert_eq!(controller.memory, memory_before);
     assert_eq!(controller.rng.as_ref().unwrap().draws(), rng_draws_before);
     assert_eq!(controller.admission_trace_for_test().stale_scene, 1);
+    #[cfg(feature = "cpu-experiments")]
+    assert_eq!(controller.take_controller_diagnostics().exclusions, 1);
 }
 
 #[test]

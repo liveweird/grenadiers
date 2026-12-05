@@ -1,15 +1,16 @@
 use grenadiers_core::cpu::routing::CONTINUATION_RENEWAL_ALLOWANCE;
 use grenadiers_core::cpu::survival::{
-    ContinuationCommand, ContinuationPublication, ContinuationStatus, PendingContinuation,
-    PreparedRenewal, continuation_recovery_memory,
+    ContinuationCommand, ContinuationPublication, ContinuationStatus, PreparedRenewal,
+    continuation_recovery_memory,
 };
 use grenadiers_core::cpu::{MovementIntent, Observation, WorkBudget};
 use grenadiers_core::game::Tick;
-use std::sync::mpsc::TryRecvError;
 
-use super::super::worker::WorkerPlan;
+use super::CpuController;
 use super::continuation_types::{ContinuationAuthority, PreparedAdmission};
-use super::{CpuController, Pending};
+
+#[path = "controller_continuation_prepare.rs"]
+mod prepare;
 pub(in crate::game::rooms) enum ContinuationService {
     Idle,
     Controlled,
@@ -88,7 +89,7 @@ impl CpuController {
         {
             Ok(prepared) => {
                 #[cfg(all(test, feature = "cpu-experiments"))]
-                let diagnostic = self.observation_diagnostics.begin();
+                let diagnostic = self.controller_diagnostics.begin();
                 #[cfg(test)]
                 {
                     self.continuation_trace.maximum_renewal_work = self
@@ -97,7 +98,7 @@ impl CpuController {
                         .max(work.spent());
                 }
                 #[cfg(all(test, feature = "cpu-experiments"))]
-                self.observation_diagnostics.finish(diagnostic);
+                self.controller_diagnostics.finish(diagnostic);
                 authority.renewal = Some(prepared);
                 true
             }
@@ -169,12 +170,16 @@ impl CpuController {
                 ContinuationService::Invalidated
             }
             ContinuationStatus::Completed => {
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.controller_diagnostics.begin();
                 #[cfg(test)]
                 {
                     self.continuation_trace
                         .completion_tick
                         .get_or_insert(current_tick);
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.controller_diagnostics.finish(diagnostic);
                 self.continuation = None;
                 ContinuationService::Completed
             }
@@ -190,10 +195,14 @@ impl CpuController {
         &mut self,
         submission: ContinuationSubmission,
     ) -> bool {
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         let movement = submission.command.movement();
         #[cfg(test)]
         let command_tick = submission.command.admission_tick();
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.controller_diagnostics.finish(diagnostic);
         match submission.kind {
             SubmissionKind::Admission(prepared) => {
                 #[cfg(test)]
@@ -209,9 +218,13 @@ impl CpuController {
                 self.clear_escape_origin();
                 self.committed_pulse = None;
                 #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.controller_diagnostics.begin();
+                #[cfg(all(test, feature = "cpu-experiments"))]
                 {
                     self.pulse_terminal_stop_authority = None;
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.controller_diagnostics.finish(diagnostic);
                 self.committed_route = None;
                 self.committed_contact = None;
                 self.committed_route_epoch = None;
@@ -221,11 +234,15 @@ impl CpuController {
                     key: prepared.key,
                     renewal: None,
                 });
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.controller_diagnostics.begin();
                 #[cfg(test)]
                 {
                     self.continuation_trace.admission_tick = Some(admission_tick);
                     self.trace_first_movement(movement, command_tick);
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.controller_diagnostics.finish(diagnostic);
                 true
             }
             SubmissionKind::Renewal(prepared) => {
@@ -234,22 +251,30 @@ impl CpuController {
                         .committed
                         .commit_grant(prepared, submission.command)
                 });
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.controller_diagnostics.begin();
                 #[cfg(test)]
                 if committed {
                     self.continuation_trace.renewal_commits += 1;
                     self.trace_first_movement(movement, command_tick);
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.controller_diagnostics.finish(diagnostic);
                 committed
             }
             SubmissionKind::Command => {
                 let committed = self.continuation.as_mut().is_some_and(|authority| {
                     authority.committed.commit_command(submission.command)
                 });
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.controller_diagnostics.begin();
                 #[cfg(test)]
                 if committed {
                     self.continuation_trace.command_commits += 1;
                     self.trace_first_movement(movement, command_tick);
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.controller_diagnostics.finish(diagnostic);
                 committed
             }
         }
@@ -280,117 +305,5 @@ impl CpuController {
     pub(in crate::game::rooms) fn finish_continuation_fence(&mut self) {
         self.invalidate_continuation();
         self.continuation_fence_required = false;
-    }
-
-    fn prepare_worker_continuation(&mut self, current_tick: Tick, command_epoch: u64) {
-        let Some(pending) = self.pending.as_mut() else {
-            return;
-        };
-        if pending.completed.is_none() {
-            match pending.receiver.try_recv() {
-                Ok(result) => pending.completed = Some(result),
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    self.cancel();
-                    return;
-                }
-            }
-        }
-        if pending
-            .completed
-            .as_ref()
-            .is_some_and(|result| matches!(result.outcome, WorkerPlan::Ordinary { .. }))
-        {
-            pending.continuation = None;
-            return;
-        }
-        if pending.completed.is_none() {
-            return;
-        }
-        let admission_tick = pending.decision.observation_tick.0.checked_add(6).map(Tick);
-        if current_tick < admission_tick.unwrap_or(Tick(0)) {
-            return;
-        }
-        let Some(pending) = self.pending.take() else {
-            return;
-        };
-        if admission_tick != Some(current_tick)
-            || pending.decision.command_epoch != command_epoch
-            || pending
-                .continuation
-                .as_ref()
-                .is_none_or(|clock| clock.revoked || clock.observed.len() != 2)
-        {
-            self.recover_cancelled_continuation();
-            return;
-        }
-        self.prepare_admission(pending, command_epoch);
-    }
-
-    fn prepare_admission(&mut self, pending: Pending, command_epoch: u64) {
-        let Some(result) = pending.completed else {
-            return;
-        };
-        let WorkerPlan::Continuation(certificate) = result.outcome else {
-            return;
-        };
-        if result
-            .escape_origin
-            .as_ref()
-            .zip(self.escape_origin.as_ref())
-            .is_none_or(|(candidate, current)| !candidate.same_origin(current))
-        {
-            self.recover_cancelled_continuation();
-            return;
-        }
-        let Some(clock) = pending.continuation else {
-            self.recover_cancelled_continuation();
-            return;
-        };
-        let Some(key) = self.memory.as_ref().map(|memory| memory.key()) else {
-            return;
-        };
-        let Ok(mut core_pending) =
-            PendingContinuation::new(certificate, pending.decision, key, clock.basis_sequence)
-        else {
-            self.recover_cancelled_continuation();
-            return;
-        };
-        let mut prepared = None;
-        for (sequence, observation) in clock.observed {
-            let mut work = WorkBudget::new(CONTINUATION_RENEWAL_ALLOWANCE);
-            let Ok(publication) = ContinuationPublication::new(
-                pending.decision,
-                key,
-                sequence,
-                observation.parts().tick,
-            ) else {
-                self.recover_cancelled_continuation();
-                return;
-            };
-            match core_pending.observe(&observation, publication, &mut work) {
-                Ok(value) => prepared = value.or(prepared),
-                Err(_) => {
-                    self.recover_cancelled_continuation();
-                    return;
-                }
-            }
-        }
-        let Some(prepared) = prepared else {
-            self.recover_cancelled_continuation();
-            return;
-        };
-        if !self.admit_continuation_decision(pending.decision, command_epoch) {
-            self.recover_cancelled_continuation();
-            return;
-        }
-        self.prepared_continuation = Some(PreparedAdmission {
-            prepared,
-            decision: pending.decision,
-            key,
-        });
-    }
-    fn recover_cancelled_continuation(&mut self) {
-        self.prepared_continuation = None;
     }
 }

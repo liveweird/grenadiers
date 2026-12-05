@@ -188,9 +188,13 @@ impl CpuController {
                 self.clear_escape_origin();
                 self.committed_pulse = None;
                 #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.controller_diagnostics.begin();
+                #[cfg(all(test, feature = "cpu-experiments"))]
                 {
                     self.pulse_terminal_stop_authority = None;
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.controller_diagnostics.finish(diagnostic);
                 self.committed_route = None;
                 self.committed_contact = None;
                 self.committed_route_epoch = None;
@@ -280,7 +284,23 @@ mod tests {
         };
         assert_eq!(submission.admission_tick(), Tick(22));
         assert!(!submission.is_stop());
+        #[cfg(feature = "cpu-experiments")]
+        {
+            controller.pulse_terminal_stop_authority =
+                Some(grenadiers_core::cpu::survival::FiniteStopAuthority {
+                    first_update: Tick(22),
+                    last_update: Tick(30),
+                    validated_at: Tick(21),
+                });
+        }
+        #[cfg(feature = "cpu-experiments")]
+        controller.begin_controller_diagnostics(true, std::time::Instant::now);
         assert!(controller.commit_teleporter(submission));
+        #[cfg(feature = "cpu-experiments")]
+        {
+            assert!(controller.pulse_terminal_stop_authority.is_none());
+            assert_eq!(controller.take_controller_diagnostics().exclusions, 1);
+        }
         controller.on_movement_admitted();
         assert!(controller.teleporter_controlled());
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.63 — 2026-12-05
+
+- Add opt-in per-seat CPU command-service elapsed costs, separating diagnostics and native output, input-fence and manual-ID operations without changing live AI behavior.
+
 ## 1.3.62 — 2026-12-05
 
 - Add opt-in per-seat observation and publication-time route-renewal costs, separating diagnostics and native input admission while preserving live CPU behavior.

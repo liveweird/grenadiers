@@ -103,6 +103,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.59 — 2026-12-05
+
+Add opt-in physical-seat planner-submission elapsed costs. The [dated measurement](history/cpu-submission-cost-2026-12-05.md)
+retains 24 raw episodes, exact shadow/replay and independent source/binary/recomputation checks.
+Submission-only coverage cannot establish total resource cost or AI promotion readiness.
+
+- Tested source: `57ae958620ee777310aff86721d022cfc2a06abf`; subsequent changes are documentation only.
+- Accepted image: `sha256:f5cb0fef7945337446c04067fbc50c0fad24c0cc3f50859ff8f1bf323373eaef`.
+  Server SHA-256: `949f92ef8708bdf480d683c36ea108147926428babc1c72221d881615c6958c4`.
+- Native debug/release: focused 13/one opt-in ignored, challenger 105/ten ignored; existing refuge
+  regressions six. Linux release repeats the affected groups and finite-wait witness seven.
+  Strict default/feature Clippy, rustfmt, repository gate and independent review pass.
+- Fresh Cargo/npm security checks and pinned Trivy's fixable-HIGH/CRITICAL gate pass. The extra
+  full image scan retains 17 unfixed findings/zero secrets. API health/readiness, eleven unchanged
+  assets, exact binary and independent saved-config/layer checks pass.
+- Reuse unchanged v1.3.58 web/E2E tooling and v1.3.56 browser/Kubernetes evidence; these were not
+  rerun. Live Hard70 and retained best Search v1.3.55 are unchanged; no held-out evaluation.
+
 ## v1.3.58 — 2026-12-05
 
 Record an offline committed-pickup alternative and bounded public collection diagnostics. The

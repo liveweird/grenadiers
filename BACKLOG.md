@@ -42,7 +42,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Earlier decisions or other fixed action families remain untested. Do not infer inherent
     unavoidability, reactive avoidability or self-bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
-    selecting a candidate for untouched held-out evaluation. Monitor the remaining high strategic-refusal rate
+    selecting a candidate for untouched held-out evaluation. The [submission-phase measurement](docs/history/cpu-submission-cost-2026-12-05.md)
+    covers clone-through-enqueue only. Add projection, synchronous observation/renewal/service,
+    complete worker accounting, per-update distributions and memory before defining resource
+    acceptance; elapsed submission totals do not establish parity. Monitor the remaining high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

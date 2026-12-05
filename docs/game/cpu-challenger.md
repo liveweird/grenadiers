@@ -397,6 +397,24 @@ work. See [ADR 0037](../decisions/0037-finite-wait-metrics.md).
 Search and reactive cost include decision/history ingestion and planning; authentic cost covers
 worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
+An explicit measurement runner additionally records the authentic submission phase: observation
+clone through validation/channel allocation and enqueue return, including declined attempts.
+The optional `authenticSubmissionCost` sidecar separates setup/running and ordinary/refuge costs
+by physical seat for Hard70/Standard62. Disabled/default reports omit it, and production builds
+omit the instrument. This is partial elapsed cost, with complete-compute coverage false, memory
+unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md).
+Run the compact opt-in probe with a release test executable and one test thread:
+
+```sh
+cargo test -p grenadiers-server --locked --release --features cpu-experiments --lib \
+  game::rooms::roster_owner::cpu_challenger::league::submission_cost_tests::authentic_submission_cost_compact_release_probe \
+  -- --exact --ignored --show-output --test-threads=1
+```
+
+The summary retains one warmup and five alternating measured passes across four declared
+development cases. Freeze the source and executable, retain the raw summary and machine/toolchain
+identity, and run without competing builds. Episode totals are not per-update percentiles or
+complete controller cost.
 Authentic continuation counters remain separate from Search's `searchProgramDiagnostics`.
 Search-only counters classify selected programs, missing selection, actual renewal results and
 command phases. Unknown phase includes decisions without selection. Counts describe decision

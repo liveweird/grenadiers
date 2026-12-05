@@ -201,7 +201,18 @@ impl Driver {
             if urgent[index]
                 && let Some(observation) = observation
             {
-                let _ = self.cpus[index].submit((*observation).clone(), epoch);
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let seat = self.cpus[index].seat();
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let started = self.submission_cost.begin(seat);
+                let _enqueued = self.cpus[index].submit((*observation).clone(), epoch);
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.submission_cost.finish(
+                    seat,
+                    super::super::submission_cost::SubmissionKind::Ordinary,
+                    started,
+                    _enqueued,
+                );
             }
         }
         // Refuge replacement is opportunistic. Every seat's ordinary/urgent
@@ -210,7 +221,19 @@ impl Driver {
             if refuge[index]
                 && let Some(observation) = observation
             {
-                let _ = self.cpus[index].submit_refuge_handoff((*observation).clone(), epoch);
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let seat = self.cpus[index].seat();
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let started = self.submission_cost.begin(seat);
+                let _enqueued =
+                    self.cpus[index].submit_refuge_handoff((*observation).clone(), epoch);
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.submission_cost.finish(
+                    seat,
+                    super::super::submission_cost::SubmissionKind::Refuge,
+                    started,
+                    _enqueued,
+                );
             }
         }
     }

@@ -15,14 +15,14 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.66 release](releases.md#v1366--2026-12-05).
-The [dated per-update record](history/cpu-update-resource-distributions-2026-12-05.md) covers exact
-raw series, nearest-rank summaries, final authority/lifecycle reconciliation, standalone checkpoint
-checks, real terminal coverage and 60 frozen episodes preserving prior untimed behavior.
-Independent source/data reviews and accepted host/Linux/image/security/Compose checks pass.
-Unchanged native/default CPU, dependency, frontend/browser/Kubernetes evidence is explicitly reused.
-Complete controller cost, CPU time, memory and numerical resource acceptance remain unclaimed;
-live Hard70 is unchanged.
+The canonical release record is [v1.3.67 release](releases.md#v1367--2026-12-05).
+The [dated process-memory record](history/cpu-process-memory-2026-12-05.md) covers sixty isolated
+ordinary episodes, exact prior untimed evidence, per-case peak-RSS summaries, Linux parent-pressure
+isolation and independent source/data review. Host/Linux checks pass; unchanged production inputs
+reuse the accepted image/security evidence, with deployed binary/JSON/assets verified.
+Default/native CPU, dependency, frontend/browser/Kubernetes evidence is explicitly reused.
+Controller heap, retained allocations, allocation traffic, complete compute and numerical resource
+acceptance remain unclaimed; live Hard70 is unchanged.
 
 ## Historical fragment compatibility
 

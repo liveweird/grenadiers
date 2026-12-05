@@ -3,6 +3,9 @@
 
 The child owns the complete measured lifetime. Its stdout and stderr go directly
 to ``log_path``; only the small measurement record is retained in Python memory.
+On Linux, this direct primitive's raw peak can include a high-water floor inherited
+from a large parent memory map. Use ``cpu_memory_isolation.capture_isolated_child``
+for comparable episode capture; no baseline is subtracted from either result.
 """
 from __future__ import annotations
 
@@ -179,6 +182,33 @@ def _wait_for_child(pid: int, deadline: float, timeout_seconds: float):
 
 
 def _kill_and_reap(pid: int) -> None:
+    # Establish current ownership immediately before signalling. ECHILD means a
+    # different waiter already reaped this PID, so the numeric PID may be reused.
+    while True:
+        try:
+            waited_pid, _status, _usage = os.wait4(pid, os.WNOHANG)
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            return
+        except OSError as error:
+            if error.errno == errno.ECHILD:
+                return
+            raise ChildCleanupError(
+                "failed to check child process {} before cleanup: {}".format(pid, error),
+                pid,
+            ) from error
+        if waited_pid == pid:
+            return
+        if waited_pid == 0:
+            break
+        raise ChildCleanupError(
+            "cleanup wait4 returned unexpected pid {} for child {}".format(
+                waited_pid, pid
+            ),
+            pid,
+        )
+
     try:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:

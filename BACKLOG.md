@@ -54,10 +54,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     adds decision application, accepted-history recording and lease checks with native/diagnostic
     exclusions, retaining existing decision/history/planning timers. The [per-update distributions](docs/history/cpu-update-resource-distributions-2026-12-05.md)
     retain raw elapsed/event series, exact nearest-rank summaries and separate collection overhead,
-    preserving existing phase scopes and prior untimed behavior. Finish memory measurement before
-    defining resource acceptance; partial elapsed phases do not establish parity. The next bounded
-    slice is an isolated process-memory envelope with explicit harness/reporting coverage; per-seat
-    heap attribution remains unmeasured. Monitor the high strategic-refusal rate
+    preserving existing phase scopes and prior untimed behavior. The [isolated process-memory envelope](docs/history/cpu-process-memory-2026-12-05.md)
+    retains whole-child peak RSS from sixty fresh development episodes, with explicit harness,
+    reporting and possible clean-launcher accounting coverage. Controller heap, per-seat/per-phase
+    allocation, retained storage and allocation traffic remain unmeasured. The next bounded slice
+    is to define the remaining controller-memory and resource-acceptance contract before additional
+    attribution/profiling; elapsed phases and process RSS alone do not establish resource parity.
+    Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

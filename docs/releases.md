@@ -103,6 +103,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.67 — 2026-12-05
+
+Add a fixed-case ordinary-run probe, exact-child RSS collector and committed isolated capture
+runner. Fresh small helpers prevent the outer runner's baseline/report heap contaminating Linux
+child RSS; disclose the clean-helper accounting floor. The [dated record](history/cpu-process-memory-2026-12-05.md)
+retains scope, source/binary/image provenance, raw measurements, checks and limits.
+
+- Measured source: `3501b065a02af7ae650401bd4b9119bce4969699`; final changes are documentation only.
+- Sixty fresh Rust children preserve v1.3.66 untimed evidence. Independent source/data reviews pass;
+  per-case median/min/max describe whole-process peak RSS, with no controller-heap or tail claim.
+- Host debug/release and Linux Rust suites pass. Final Python suites pass 21/7/14 on Darwin/Linux,
+  including exact-child cleanup, retained/released parent-pressure isolation and strict JSON parity.
+- Production inputs remain identical to the accepted pre-isolation image source; reuse its verified
+  image/security checks and confirm Compose binary, JSON endpoints and all eleven assets.
+- Required security gate passes; full scan retains seventeen unfixed HIGH/CRITICAL findings and zero
+  secrets. Unchanged checks are explicitly reused. Live Hard70 and retained best Search are unchanged.
+- Controller heap/allocation attribution, complete compute, numerical acceptance and promotion remain open.
+
 ## v1.3.66 — 2026-12-05
 
 Derive opt-in per-update elapsed/event series from unchanged phase counters, with nearest-rank

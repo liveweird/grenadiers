@@ -15,12 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.58 release](releases.md#v1358--2026-12-05).
-The [dated committed-pickup record](history/cpu-pickup-progress-2026-12-05.md) covers native
-follow-through, independent review, exact reference-only reports and the weaker development
-result. Fresh web/tooling/security checks and the post-lock image are recorded separately from
-reused Linux Rust and browser/Kubernetes evidence. The configured image gate covers fixable
-HIGH/CRITICAL findings; the additional unfiltered report is retained. No AI promotion is claimed.
+The canonical release record is [v1.3.59 release](releases.md#v1359--2026-12-05).
+The [dated submission-cost record](history/cpu-submission-cost-2026-12-05.md) covers native on/off
+parity, the isolated 24-episode probe, independent artifact validation and Linux/runtime/security
+acceptance. Frontend/browser/Kubernetes evidence is explicitly reused for unchanged inputs.
+Submission elapsed costs remain partial; no resource parity or AI promotion is claimed.
 
 ## Historical fragment compatibility
 

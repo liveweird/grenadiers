@@ -85,9 +85,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 
 ## Engineering follow-ups
 
-- [todo] **DEPENDENCIES — API-lint tool advisory.** Resolve the three moderate findings in the
-  Spectral/Rollup/glob chain through a compatible tool update. HIGH/CRITICAL gates are clear after
-  cross-spawn 7.1.2; avoid a forced Spectral downgrade or unverified major override.
+- [blocked] **DEPENDENCIES — API-lint tool advisory.** Await a compatible upstream fix for the
+  three moderate findings in the Spectral/CommonJS/glob chain. The
+  [2026-12-06 assessment](docs/history/api-lint-advisory-2026-12-06.md) confirms latest bundler
+  1.8.0 retains it; npm proposes an unsuitable downgrade. Recheck 2026-12-13 or on an upstream
+  dependency fix. HIGH/CRITICAL gates remain clear; retain the current API rules and avoid a
+  forced downgrade or unverified major override.
 - [new] **Capability rotation and production replay export.** Establish recovery/consumer needs
   before changing authentication or adding durable storage. Current limitations are documented
   in [security](docs/security.md) and [architecture](docs/architecture.md).

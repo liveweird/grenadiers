@@ -1,10 +1,13 @@
 use tokio::time::Instant;
 
 use super::{
-    continuation_owner_support::{CPUS, driver, driver_with_profiles},
+    continuation_owner_support::{CPUS, driver},
     driver::Driver,
 };
 use crate::game::rooms::cpu::CpuPlanner;
+
+#[cfg(feature = "cpu-experiments")]
+use super::continuation_owner_support::driver_with_profiles;
 
 fn admitted() -> (Driver, CpuPlanner) {
     let (mut owner, planner) = driver(false);

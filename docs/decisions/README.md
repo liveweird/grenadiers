@@ -45,6 +45,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0036](0036-search-selection-diagnostics.md) | Selected Search program, chain timing and renewal diagnostics |
 | [0037](0037-finite-wait-metrics.md) | Admission-associated finite waits and conservative stationary metrics |
 | [0038](0038-projected-approach-turn.md) | Bounded projected non-plant approach-and-turn fallback |
+| [0039](0039-bounded-death-interventions.md) | Bounded native movement interventions under frozen opponent inputs |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

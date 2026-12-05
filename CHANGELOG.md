@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.56 — 2026-12-05
+
+- Add opt-in bounded native death-intervention probes with exact control replay and movement alternatives under frozen opponent inputs; keep live AI unchanged.
+
 ## 1.3.55 — 2026-12-05
 
 - Add bounded non-plant approach-and-turn candidates to the offline Search experiment when baseline planning has no completed candidate; retain existing work and survival limits.

@@ -347,6 +347,17 @@ impl AuthenticCost {
             snapshot
         })
     }
+
+    fn snapshot(&self) -> Option<AuthenticCostSnapshot> {
+        (self.enabled && self.active_observation.is_none() && self.active_service.is_none())
+            .then_some(AuthenticCostSnapshot {
+                seats: self.seats,
+                projection: self.projection,
+                observation: self.observation,
+                service: self.service,
+                active: self.active,
+            })
+    }
 }
 
 fn nanos(value: u128) -> u64 {
@@ -356,6 +367,10 @@ fn nanos(value: u128) -> u64 {
 #[cfg(test)]
 #[path = "authentic_cost_observation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "authentic_cost_snapshot_tests.rs"]
+mod snapshot_tests;
 
 #[cfg(test)]
 #[path = "authentic_cost_service_tests.rs"]

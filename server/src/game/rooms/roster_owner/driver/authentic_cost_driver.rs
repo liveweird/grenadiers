@@ -36,6 +36,12 @@ impl Driver {
         self.authentic_cost.take()
     }
 
+    pub(in crate::game::rooms::roster_owner) fn snapshot_authentic_cost_for_experiment(
+        &self,
+    ) -> Option<AuthenticCostSnapshot> {
+        self.authentic_cost.snapshot()
+    }
+
     pub(in crate::game::rooms::roster_owner) fn disable_authentic_cost_for_experiment(
         &mut self,
     ) -> Option<AuthenticCostSnapshot> {

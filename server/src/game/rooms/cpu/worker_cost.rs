@@ -110,6 +110,16 @@ impl WorkerCostLedger {
             },
         )
     }
+
+    fn snapshot(&self) -> Option<WorkerCostSnapshot> {
+        let complete = self
+            .snapshot
+            .seats
+            .iter()
+            .chain(std::iter::once(&self.snapshot.unattributed))
+            .all(|cost| cost.dequeue.jobs == cost.execution.jobs);
+        complete.then_some(self.snapshot)
+    }
 }
 
 pub(super) struct DequeueProbe<'a> {
@@ -275,6 +285,17 @@ impl PlannerInner {
             .map(WorkerCostLedger::take)
     }
 
+    pub(super) fn snapshot_worker_cost(&self) -> Option<WorkerCostSnapshot> {
+        // This rejects a visible partial bucket, but cannot prove that a worker
+        // is not between dequeue and execution. Callers must snapshot only at
+        // the zero-worker harness's quiescent, sole-thread pump boundaries.
+        self.worker_cost
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .and_then(WorkerCostLedger::snapshot)
+    }
+
     pub(super) fn disable_worker_cost(&self) -> Option<WorkerCostSnapshot> {
         self.worker_cost
             .lock()
@@ -328,3 +349,7 @@ fn worker_cost_now() -> u64 {
     let nanos = ORIGIN.get_or_init(Instant::now).elapsed().as_nanos();
     u64::try_from(nanos).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+#[path = "worker_snapshot_cost_tests.rs"]
+mod snapshot_tests;

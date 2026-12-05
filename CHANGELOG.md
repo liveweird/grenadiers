@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.66 — 2026-12-05
+
+- Record per-update AI resource series and nearest-rank distributions, preserving existing phase scopes and separating collection overhead.
+
 ## 1.3.65 — 2026-12-05
 
 - Measure laboratory decision application and movement-lease service separately from native game actions, preserving existing decision timers and policy behavior.

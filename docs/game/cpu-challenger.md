@@ -459,8 +459,9 @@ cargo test -p grenadiers-server --locked --release --features cpu-experiments --
 
 The summary retains one warmup and five alternating measured passes across four declared
 development cases. Freeze the source and executable, retain the raw summary and machine/toolchain
-identity, and run without competing builds. Episode totals are not per-update percentiles or
-complete controller cost.
+identity, and run without competing builds. The private summary uses `authentic-partial-cost-v6`
+and includes `updateCost` raw series and per-update percentiles. Existing episode totals do not
+become per-update percentiles; neither view establishes complete controller cost.
 Authentic continuation counters remain separate from Search's `searchProgramDiagnostics`.
 Search-only counters classify selected programs, missing selection, actual renewal results and
 command phases. Unknown phase includes decisions without selection. Counts describe decision

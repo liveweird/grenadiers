@@ -176,13 +176,22 @@ initial bounded motion/history snapshot and its explicit experimental limits.
 ## Optional joint tactical model
 
 The model admits two living actors with ordinary mechanics and supported basic upgrades. On a
-fresh board, eight movement/plant roots share one work allowance. Plant roots model one joint
+fresh board, eight baseline movement/plant roots share one work allowance. Plant roots model one joint
 bomb timeline, Continue/Counter rival hypotheses and both movement priorities through the full
 180-update fuse and 30-update flame lifetime. A rival response is a declared hypothesis, not a
 prediction of private inputs. Supported existing own and foreign hazards admit joint planting; other
 occupied scenes retain movement recovery.
 
 Reachable visible pickups, destructible-block approaches and rivals provide strategic targets.
+If supported baseline planning has no completed returnable candidate, a bounded non-plant
+approach-and-turn pass considers the nearest admissible junction within three forward cells.
+Cadence-rounded turns, including immediate assisted turns, share the existing work allowance;
+at most sixteen variants are generated. Only three ordinary movement updates are admitted,
+then planning runs again. Every required branch must progress during that prefix and remain
+safe through the modeled hazard tail. No bomb anchor or retained-wait exemption is created.
+Successful baseline choices, unsupported refusals and failed active renewals retain their paths.
+See [ADR 0038](../decisions/0038-projected-approach-turn.md).
+
 Candidate ranking favors actual progress during the three updates being committed before
 imagined late progress; an attractive distant endpoint cannot excuse an ineffective first chunk.
 Only fully completed branches are scored. Exhaustion retains the best completed candidate;

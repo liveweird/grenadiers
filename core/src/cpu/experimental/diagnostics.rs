@@ -105,6 +105,23 @@ impl SelectedProgramDiagnostic {
                 None,
                 None,
             ),
+            OwnProgram::BentMove(bend) => (
+                SelectionKind::ProjectedMove,
+                Some(bend.root),
+                Some(bend.turn),
+                proposal
+                    .execution_tick
+                    .0
+                    .checked_add(u64::from(bend.switch_offset))
+                    .map(Tick),
+                proposal
+                    .execution_tick
+                    .0
+                    .checked_add(u64::from(bend.end_offset))
+                    .map(Tick),
+                None,
+                None,
+            ),
             OwnProgram::Plant(direction) => (
                 SelectionKind::FreshTimedPlant,
                 Some(direction),
@@ -154,7 +171,13 @@ impl SelectedProgramDiagnostic {
             end_at,
             retire_at,
             bomb,
-            command_phase: root.map(|_| CommandPhase::Root),
+            command_phase: root.map(|_| {
+                if matches!(program, OwnProgram::BentMove(bend) if bend.switch_offset == 0) {
+                    CommandPhase::Turn
+                } else {
+                    CommandPhase::Root
+                }
+            }),
         }
     }
 

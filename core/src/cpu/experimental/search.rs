@@ -1,32 +1,16 @@
-use crate::cpu::{BombKnowledge, Intent, ManualIntent, Observation, WorkBudget};
+use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
 use crate::game::{Direction, Tick};
 
-use super::continuation_binding::bind_plant_continuation;
 use super::diagnostics::requested_detonation;
-use super::long_escape::long_straight_program;
+use super::evaluation::{Completed, evaluate_root};
 use super::navigation::{StrategicGoal, TerrainCache};
-use super::pair::MovementOrder;
-use super::program::{
-    BendProgram, OwnProgram, RivalProgram, bend_program, retreat_direction, root_direction,
-};
-use super::recovery::{search_continuation, stationary_program_progresses};
-use super::rollout::rollout_branch;
+use super::program::{OwnProgram, retreat_direction};
+use super::recovery::search_continuation;
 use super::scenario_build::{ScenarioCache, build_owned_scenario};
 use super::scene::TacticalScene;
-use super::scoring::{Score, score};
 use super::{
     Diagnostics, EscapeContinuation, NoPlan, Proposal, RenewalDiagnostic, SelectedProgramDiagnostic,
 };
-
-const HOLD_UPDATES: u8 = 3;
-
-#[derive(Clone, Copy)]
-pub(super) struct Completed {
-    pub(super) score: Score,
-    pub(super) proposal: Proposal,
-    pub(super) continuation: Option<EscapeContinuation>,
-    pub(super) selected: SelectedProgramDiagnostic,
-}
 
 pub(super) fn search(
     observation: &Observation,
@@ -56,11 +40,15 @@ pub(super) fn search(
         };
         if proposal.is_ok()
             && continuation.placed_at < continuation.started_at
+            && let (mut cache, mut terrain) = (ScenarioCache::default(), TerrainCache::default())
             && let Ok(completed) = search_inner(
                 observation,
                 scene,
                 execution_tick,
                 false,
+                false,
+                &mut cache,
+                &mut terrain,
                 work,
                 &mut diagnostics,
             )
@@ -77,11 +65,16 @@ pub(super) fn search(
         diagnostics.work_spent = work.spent() - before;
         return (proposal, Some(continuation), diagnostics);
     }
+    let mut cache = ScenarioCache::default();
+    let mut terrain = TerrainCache::default();
     let result = search_inner(
         observation,
         scene,
         execution_tick,
         true,
+        true,
+        &mut cache,
+        &mut terrain,
         work,
         &mut diagnostics,
     );
@@ -95,11 +88,15 @@ pub(super) fn search(
     (proposal, continuation, diagnostics)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_inner(
     observation: &Observation,
     scene: &TacticalScene,
     execution_tick: Tick,
     allow_recovery: bool,
+    allow_approach_turn: bool,
+    cache: &mut ScenarioCache,
+    terrain: &mut TerrainCache,
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Completed, NoPlan> {
@@ -164,8 +161,6 @@ fn search_inner(
     }
     let mut best = None;
     let mut exhausted = false;
-    let mut cache = ScenarioCache::default();
-    let mut terrain = TerrainCache::default();
     for program in programs {
         match evaluate_root(
             observation,
@@ -175,8 +170,8 @@ fn search_inner(
             program,
             retreat,
             goal,
-            &mut cache,
-            &mut terrain,
+            cache,
+            terrain,
             work,
             diagnostics,
         ) {
@@ -207,191 +202,43 @@ fn search_inner(
         if let Some(fallback) = fallback {
             return Ok(fallback);
         }
-        return Err(if exhausted {
-            NoPlan::WorkExhausted
+        if exhausted {
+            return Err(NoPlan::WorkExhausted);
+        }
+        return if allow_approach_turn {
+            super::approach_turn::search_programs(
+                observation,
+                scene,
+                &empty,
+                execution_tick,
+                retreat,
+                goal,
+                cache,
+                terrain,
+                work,
+                diagnostics,
+            )
         } else {
-            NoPlan::NoCompletedCandidate
-        });
+            Err(NoPlan::NoCompletedCandidate)
+        };
     }
     match best {
         Some(completed) => Ok(completed),
         None if exhausted => Err(NoPlan::WorkExhausted),
-        None => Err(NoPlan::NoCompletedCandidate),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn evaluate_root(
-    observation: &Observation,
-    scene: &TacticalScene,
-    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
-    execution_tick: Tick,
-    program: OwnProgram,
-    retreat: Direction,
-    goal: StrategicGoal,
-    cache: &mut ScenarioCache,
-    terrain: &mut TerrainCache,
-    work: &mut WorkBudget,
-    diagnostics: &mut Diagnostics,
-) -> Result<Option<Completed>, NoPlan> {
-    let straight = evaluate(
-        observation,
-        scene,
-        empty,
-        execution_tick,
-        program,
-        retreat,
-        goal,
-        cache,
-        terrain,
-        work,
-        diagnostics,
-    )?;
-    if straight.is_some() {
-        return Ok(straight);
-    }
-    let OwnProgram::Plant(root) = program else {
-        return Ok(None);
-    };
-    if let Some(bend) = bend_program(observation, scene, root, work)?
-        && let Some(completed) = evaluate(
+        None if allow_approach_turn => super::approach_turn::search_programs(
             observation,
             scene,
-            empty,
+            &empty,
             execution_tick,
-            OwnProgram::BentPlant(bend),
             retreat,
             goal,
             cache,
             terrain,
             work,
             diagnostics,
-        )?
-    {
-        return Ok(Some(completed));
+        ),
+        None => Err(NoPlan::NoCompletedCandidate),
     }
-    let Some(long) = long_straight_program(observation, scene, root, work)? else {
-        return Ok(None);
-    };
-    evaluate(
-        observation,
-        scene,
-        empty,
-        execution_tick,
-        OwnProgram::BentPlant(long),
-        retreat,
-        goal,
-        cache,
-        terrain,
-        work,
-        diagnostics,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn evaluate(
-    observation: &Observation,
-    scene: &TacticalScene,
-    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
-    execution_tick: Tick,
-    program: OwnProgram,
-    retreat: Direction,
-    goal: StrategicGoal,
-    cache: &mut ScenarioCache,
-    terrain: &mut TerrainCache,
-    work: &mut WorkBudget,
-    diagnostics: &mut Diagnostics,
-) -> Result<Option<Completed>, NoPlan> {
-    let program = match program {
-        // A zero-length second leg reuses the canonical plant commitment and stop tail.
-        OwnProgram::Plant(root) if has_observed_hazards(observation) => {
-            OwnProgram::BentPlant(BendProgram {
-                root,
-                turn: root,
-                switch_offset: 60,
-                end_offset: 60,
-            })
-        }
-        other => other,
-    };
-    if has_observed_hazards(observation)
-        && !stationary_program_progresses(
-            observation,
-            scene,
-            empty,
-            program,
-            execution_tick,
-            work,
-            diagnostics,
-        )?
-    {
-        return Ok(None);
-    }
-    let rivals = RivalProgram::hypotheses(has_observed_hazards(observation));
-    let mut branches = Vec::with_capacity(rivals.len() * 2);
-    for &rival in rivals {
-        for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
-            let Some(result) = rollout_branch(
-                observation,
-                scene,
-                empty,
-                execution_tick,
-                program,
-                rival,
-                retreat,
-                order,
-                true,
-                goal.target,
-                cache,
-                work,
-                diagnostics,
-            )?
-            else {
-                return Ok(None);
-            };
-            branches.push(result);
-        }
-    }
-    let score = score(&branches, observation, goal, terrain, work)?;
-    let direction = root_direction(program);
-    let mut intent = Intent::moving(direction);
-    if matches!(program, OwnProgram::Plant(_) | OwnProgram::BentPlant(_)) {
-        intent = intent.with_manual(ManualIntent::Bomb);
-    }
-    let continuation = match program {
-        OwnProgram::BentPlant(bend) => {
-            match bind_plant_continuation(
-                observation,
-                branches.as_slice(),
-                scene,
-                execution_tick,
-                bend,
-            )? {
-                Some(continuation) => Some(continuation),
-                None => return Ok(None),
-            }
-        }
-        OwnProgram::Move(_) | OwnProgram::Plant(_) => None,
-    };
-    let proposal = Proposal {
-        intent,
-        hold_ticks: HOLD_UPDATES,
-        execution_tick,
-    };
-    let selected = SelectedProgramDiagnostic::fresh_for(
-        observation,
-        proposal,
-        program,
-        &branches,
-        continuation,
-        scene.own.id,
-    )?;
-    Ok(Some(Completed {
-        score,
-        proposal,
-        continuation,
-        selected,
-    }))
 }
 
 fn has_observed_hazards(observation: &Observation) -> bool {

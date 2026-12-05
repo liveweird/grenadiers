@@ -334,6 +334,8 @@ fn run_internal(
         super::authentic_cost::reports(setup_authentic_cost, running_authentic_cost);
     let authentic_observation_cost =
         super::observation_cost::report(setup_authentic_cost, running_authentic_cost);
+    let authentic_service_cost =
+        super::service_cost::report(setup_authentic_cost, running_authentic_cost);
     let authentic_worker_cost =
         super::worker_cost::report(setup_worker_cost, running_worker_cost, terminal_worker_cost);
     let report = LeagueReport {
@@ -364,6 +366,7 @@ fn run_internal(
         authentic_submission_cost: authentic_cost.submission,
         authentic_projection_cost: authentic_cost.projection,
         authentic_observation_cost,
+        authentic_service_cost,
         authentic_worker_cost,
         spawns,
         schedule,

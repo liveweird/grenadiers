@@ -2,9 +2,9 @@ use grenadiers_core::game::SeatId;
 use serde::Serialize;
 
 use super::{
-    AuthenticObservationCost, AuthenticProjectionCost, AuthenticSubmissionCost,
-    AuthenticWorkerCost, Focal, LeagueCase, QueueMetrics, ReferenceProfile,
-    run_with_authentic_cost,
+    AuthenticObservationCost, AuthenticProjectionCost, AuthenticServiceCost,
+    AuthenticSubmissionCost, AuthenticWorkerCost, Focal, LeagueCase, QueueMetrics,
+    ReferenceProfile, run_with_authentic_cost,
 };
 
 #[derive(Serialize)]
@@ -21,6 +21,7 @@ struct ProbeEpisode {
     submission_cost: AuthenticSubmissionCost,
     projection_cost: AuthenticProjectionCost,
     observation_cost: AuthenticObservationCost,
+    service_cost: AuthenticServiceCost,
     worker_cost: AuthenticWorkerCost,
     queue: QueueMetrics,
     shadow_exact: bool,
@@ -49,6 +50,7 @@ struct ProbeSummary {
     attempt_balance: bool,
     worker_reconciliation: bool,
     observation_balance: bool,
+    service_balance: bool,
     episodes: Vec<ProbeEpisode>,
 }
 
@@ -151,6 +153,7 @@ pub(super) fn run() {
     let mut attempt_balance = true;
     let mut worker_reconciliation = true;
     let mut observation_balance = true;
+    let mut service_balance = true;
     for pass in 0..=5 {
         let measured = pass != 0;
         let reversed = measured && pass % 2 == 0;
@@ -174,6 +177,13 @@ pub(super) fn run() {
             let observation_cost = report
                 .authentic_observation_cost
                 .expect("probe observation cost");
+            let service_cost = report.authentic_service_cost.expect("probe service cost");
+            service_balance &= service_cost.seats.iter().all(|seat| {
+                super::service_cost::balanced(&seat.setup)
+                    && super::service_cost::balanced(&seat.running)
+                    && seat.setup.calls == 0
+                    && seat.running.calls == report.running_updates
+            });
             let submission_balanced = cost.seats.iter().all(|seat| {
                 [&seat.setup, &seat.running].iter().all(|lifecycle| {
                     [&lifecycle.ordinary, &lifecycle.refuge]
@@ -202,6 +212,7 @@ pub(super) fn run() {
                 submission_cost: cost,
                 projection_cost,
                 observation_cost,
+                service_cost,
                 worker_cost,
                 queue: report.queue,
                 shadow_exact: report.shadow_exact,
@@ -215,7 +226,7 @@ pub(super) fn run() {
         }
     }
     let summary = ProbeSummary {
-        scope: "authentic-partial-cost-v4",
+        scope: "authentic-partial-cost-v5",
         complete_controller_compute: false,
         resource_acceptance: "pending-threshold",
         memory: "unmeasured",
@@ -229,6 +240,7 @@ pub(super) fn run() {
         attempt_balance,
         worker_reconciliation,
         observation_balance,
+        service_balance,
         episodes,
     };
     assert!(
@@ -237,6 +249,7 @@ pub(super) fn run() {
             && attempt_balance
             && worker_reconciliation
             && observation_balance
+            && service_balance
     );
     println!(
         "GRENADIERS_CPU_AUTHENTIC_COST_SUMMARY={}",

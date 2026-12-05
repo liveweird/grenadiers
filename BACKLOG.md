@@ -29,14 +29,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [offline model/recovery milestone](docs/history/cpu-supported-recovery-2026-12-05.md)
-  passes engineering acceptance but not promotion gates; map 37 remains a tactical limitation.
-  - Finish origin-aware own-bomb contexts, including [fresh escape renewal across supported
-    counter-bomb births](docs/decisions/0032-cpu-renewal-contexts.md). Preserve initial two-bomb
-    admission, the existing four-bomb combined simulation limit, exact public/own-origin proof,
-    permanent grace loss on exit and the 65,536-unit ceiling. The reproduced refusal/death must
-    become a physically surviving closed-loop regression before release.
-  - Then add longer, chain-aware escapes for the map-37 counter-bomb shielding tactic. The
+  The [own-context and recovery milestone](docs/history/cpu-own-contexts-2026-12-05.md)
+  passes its defined engineering checks but not playing-strength promotion gates.
+  - Add longer, chain-aware escapes for the map-37 counter-bomb shielding tactic. The
     real-engine oracle passes; retain canonical requested fuses and replace the conservative
     early-chain refusal only with agreed branch evidence and fresh observed revalidation.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics

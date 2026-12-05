@@ -41,6 +41,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0032](0032-cpu-renewal-contexts.md) | Fresh escape renewal and public bomb-birth evidence |
 | [0033](0033-cpu-chain-aware-escapes.md) | Bounded longer escapes and explicit chain-time binding |
 | [0034](0034-reactive-league-opponent.md) | Independent reactive opponent and compatible league expansion |
+| [0035](0035-reactive-opponent-resilience.md) | Reproduce refusal failures and freeze a distinct reactive revision |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

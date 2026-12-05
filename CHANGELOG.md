@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.52 — 2026-12-05
+
+- Prevent the optional reactive opponent from stalling at cramped spawns when a safe bomb escape is not yet available. Preserve complete planting escapes under a distinct frozen v2 identity.
+
 ## 1.3.51 — 2026-12-05
 
 - Add three-opponent offline league infrastructure, shared ordinary input admission, frozen source/binary identity and per-reference reporting. Preserve the first reactive policy's high-refusal result as negative evidence; live Hard70 is unchanged.

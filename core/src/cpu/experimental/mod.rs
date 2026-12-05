@@ -136,6 +136,8 @@ mod history_budget_tests;
 #[cfg(test)]
 mod joint_forecast_tests;
 #[cfg(test)]
+mod map37_counterplay_tests;
+#[cfg(test)]
 mod model_differential_tests;
 #[cfg(test)]
 mod motion_budget_tests;

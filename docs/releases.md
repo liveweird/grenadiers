@@ -103,6 +103,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.60 — 2026-12-05
+
+Add opt-in authentic recipient-projection costs alongside submission accounting. The
+[dated measurement](history/cpu-projection-cost-2026-12-05.md) retains 24 raw episodes, exact
+native publication coverage, shadow/replay and independent artifact recomputation. Paired lab
+views are excluded; complete resource acceptance and AI promotion remain unclaimed.
+
+- Tested source: `fcc429ec0a1c33d475441a874578db735d88a462`; final changes are documentation only.
+- Accepted image: `sha256:b4d7bcfb537ec51a1dbd0a3f2d20dabff3de0b32098f3183befc72970133a812`.
+  Server SHA-256: `d7fe366978cd16c48656431dc6d29c19e6976cf79ddb010abf7b16937f9cb32d`.
+- Native debug/release: cost 16/one opt-in ignored, challenger 105/ten ignored; refuge seven.
+  Linux repeats affected groups plus seven finite-wait witnesses. Strict default/feature Clippy,
+  rustfmt, repository gate and independent code/data review pass.
+- API JSON health/readiness, eleven assets and independent binary/config/layer checks pass.
+  Pinned Trivy's fixable-HIGH/CRITICAL gate passes; the full scan retains 17 unfixed/zero secrets.
+- Reuse unchanged dependency-graph v1.3.59 audits, v1.3.58 web/E2E tooling and v1.3.56
+  browser/Kubernetes evidence. Live Hard70 and retained best Search v1.3.55 are unchanged.
+
 ## v1.3.59 — 2026-12-05
 
 Add opt-in physical-seat planner-submission elapsed costs. The [dated measurement](history/cpu-submission-cost-2026-12-05.md)

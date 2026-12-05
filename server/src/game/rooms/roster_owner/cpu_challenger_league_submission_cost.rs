@@ -1,8 +1,8 @@
 use serde::Serialize;
 
 use super::seat_name;
-use crate::game::rooms::roster_owner::driver::submission_cost::{
-    SeatSubmissionCost, SubmissionSnapshot,
+use crate::game::rooms::roster_owner::driver::authentic_cost::{
+    AuthenticCostSnapshot, PhaseProjectionCost, SeatSubmissionCost,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -23,15 +23,41 @@ pub(in crate::game::rooms::roster_owner::cpu_challenger) struct AuthenticSubmiss
     pub seats: Vec<AuthenticSeatSubmissionCost>,
 }
 
-pub(super) fn report(
-    setup: Option<SubmissionSnapshot>,
-    running: Option<SubmissionSnapshot>,
-) -> Option<AuthenticSubmissionCost> {
-    let (setup, running) = (setup?, running?);
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::game::rooms::roster_owner::cpu_challenger) struct AuthenticSeatProjectionCost {
+    pub seat: &'static str,
+    pub setup: PhaseProjectionCost,
+    pub running: PhaseProjectionCost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::game::rooms::roster_owner::cpu_challenger) struct AuthenticProjectionCost {
+    pub scope: &'static str,
+    pub complete_controller_compute: bool,
+    pub resource_acceptance: &'static str,
+    pub memory: &'static str,
+    pub seats: Vec<AuthenticSeatProjectionCost>,
+}
+
+#[derive(Default)]
+pub(super) struct AuthenticCostReports {
+    pub submission: Option<AuthenticSubmissionCost>,
+    pub projection: Option<AuthenticProjectionCost>,
+}
+
+pub(super) fn reports(
+    setup: Option<AuthenticCostSnapshot>,
+    running: Option<AuthenticCostSnapshot>,
+) -> AuthenticCostReports {
+    let (Some(setup), Some(running)) = (setup, running) else {
+        return AuthenticCostReports::default();
+    };
     if setup.active != running.active {
-        return None;
+        return AuthenticCostReports::default();
     }
-    let seats = grenadiers_core::game::SeatId::ALL
+    let submission_seats = grenadiers_core::game::SeatId::ALL
         .into_iter()
         .filter(|seat| setup.active[seat.index()])
         .map(|seat| AuthenticSeatSubmissionCost {
@@ -40,11 +66,32 @@ pub(super) fn report(
             running: running.seats[seat.index()],
         })
         .collect::<Vec<_>>();
-    (!seats.is_empty()).then_some(AuthenticSubmissionCost {
-        scope: "authentic-submission-v1",
-        complete_controller_compute: false,
-        resource_acceptance: "pending-threshold",
-        memory: "unmeasured",
-        seats,
-    })
+    if submission_seats.is_empty() {
+        return AuthenticCostReports::default();
+    }
+    let projection_seats = grenadiers_core::game::SeatId::ALL
+        .into_iter()
+        .filter(|seat| setup.active[seat.index()])
+        .map(|seat| AuthenticSeatProjectionCost {
+            seat: seat_name(seat),
+            setup: setup.projection[seat.index()],
+            running: running.projection[seat.index()],
+        })
+        .collect();
+    AuthenticCostReports {
+        submission: Some(AuthenticSubmissionCost {
+            scope: "authentic-submission-v1",
+            complete_controller_compute: false,
+            resource_acceptance: "pending-threshold",
+            memory: "unmeasured",
+            seats: submission_seats,
+        }),
+        projection: Some(AuthenticProjectionCost {
+            scope: "authentic-projection-v1",
+            complete_controller_compute: false,
+            resource_acceptance: "pending-threshold",
+            memory: "unmeasured",
+            seats: projection_seats,
+        }),
+    }
 }

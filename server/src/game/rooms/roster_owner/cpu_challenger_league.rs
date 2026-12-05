@@ -4,6 +4,11 @@ use grenadiers_core::{
 };
 use serde::Serialize;
 
+#[path = "cpu_challenger_league_submission_cost.rs"]
+mod authentic_cost;
+#[cfg(test)]
+#[path = "cpu_challenger_league_submission_cost_tests.rs"]
+mod authentic_cost_tests;
 #[path = "cpu_challenger_league_cases.rs"]
 mod cases;
 #[path = "cpu_challenger_league_diagnostics.rs"]
@@ -56,11 +61,6 @@ mod reactive_side;
 mod runtime;
 #[path = "cpu_challenger_league_search.rs"]
 mod search_side;
-#[path = "cpu_challenger_league_submission_cost.rs"]
-mod submission_cost;
-#[cfg(test)]
-#[path = "cpu_challenger_league_submission_cost_tests.rs"]
-mod submission_cost_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_tests.rs"]
 mod tests;
@@ -75,7 +75,7 @@ mod wait_metrics_runtime_tests;
 #[path = "cpu_challenger_league_wait_metrics_tests.rs"]
 mod wait_metrics_tests;
 
-pub(super) use submission_cost::AuthenticSubmissionCost;
+pub(super) use authentic_cost::{AuthenticProjectionCost, AuthenticSubmissionCost};
 
 pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
 
@@ -271,6 +271,8 @@ pub(super) struct LeagueReport {
     pub wait_metric_start_capture_time_nanos: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentic_submission_cost: Option<AuthenticSubmissionCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authentic_projection_cost: Option<AuthenticProjectionCost>,
     pub spawns: [SpawnRecord; 2],
     pub schedule: Vec<ScheduleRecord>,
     pub sides: [SideMetrics; 2],
@@ -295,11 +297,11 @@ pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, Str
     runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP), None, true)
 }
 
-pub(super) fn run_with_submission_cost(
+pub(super) fn run_with_authentic_cost(
     case: LeagueCase,
     update_cap: u64,
 ) -> Result<LeagueReport, String> {
-    runtime::run_with_submission_cost(case, update_cap.min(LEAGUE_UPDATE_CAP))
+    runtime::run_with_authentic_cost(case, update_cap.min(LEAGUE_UPDATE_CAP))
 }
 
 fn run_with_death_intervention(

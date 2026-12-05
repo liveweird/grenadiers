@@ -3,10 +3,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    AuthenticSubmissionCost, Focal, LeagueCase, LeagueReport, ReferenceProfile,
-    run_with_submission_cost,
+    AuthenticProjectionCost, AuthenticSubmissionCost, Focal, LeagueCase, LeagueReport,
+    ReferenceProfile, run_with_authentic_cost,
 };
-use crate::game::rooms::roster_owner::driver::submission_cost::SubmissionSnapshot;
+use crate::game::rooms::roster_owner::driver::authentic_cost::AuthenticCostSnapshot;
 
 fn case(
     label: &'static str,
@@ -31,6 +31,7 @@ fn assert_nontiming_parity(enabled: &LeagueReport, disabled: &LeagueReport) {
         let mut value = serde_json::to_value(report).expect("serialize parity report");
         let root = value.as_object_mut().expect("league report object");
         root.remove("authenticSubmissionCost");
+        root.remove("authenticProjectionCost");
         root.remove("waitMetricStartCaptureTimeNanos");
         root["queue"]
             .as_object_mut()
@@ -69,8 +70,20 @@ fn assert_balanced(cost: &AuthenticSubmissionCost) {
     }
 }
 
+fn assert_projection_balanced(cost: &AuthenticProjectionCost) {
+    assert_eq!(cost.scope, "authentic-projection-v1");
+    assert!(!cost.complete_controller_compute);
+    assert_eq!(cost.resource_acceptance, "pending-threshold");
+    assert_eq!(cost.memory, "unmeasured");
+    for seat in &cost.seats {
+        for phase in [&seat.setup, &seat.running] {
+            assert_eq!(phase.attempts, phase.succeeded + phase.failed);
+        }
+    }
+}
+
 fn enabled_and_disabled(case: LeagueCase) -> (LeagueReport, LeagueReport) {
-    let enabled = run_with_submission_cost(case, 240).expect("submission-cost league");
+    let enabled = run_with_authentic_cost(case, 240).expect("authentic-cost league");
     let disabled = super::run(case, 240).expect("ordinary league");
     assert_nontiming_parity(&enabled, &disabled);
     (enabled, disabled)
@@ -78,16 +91,21 @@ fn enabled_and_disabled(case: LeagueCase) -> (LeagueReport, LeagueReport) {
 
 #[test]
 fn mismatched_lifecycle_seat_coverage_disables_the_addon() {
-    let setup = SubmissionSnapshot {
+    let setup = AuthenticCostSnapshot {
         active: [true, false, false, false],
-        ..SubmissionSnapshot::default()
+        ..AuthenticCostSnapshot::default()
     };
-    let running = SubmissionSnapshot {
+    let running = AuthenticCostSnapshot {
         active: [false, true, false, false],
-        ..SubmissionSnapshot::default()
+        ..AuthenticCostSnapshot::default()
     };
 
-    assert!(super::submission_cost::report(Some(setup), Some(running)).is_none());
+    let reports = super::authentic_cost::reports(Some(setup), Some(running));
+    assert!(reports.submission.is_none());
+    assert!(reports.projection.is_none());
+    let missing = super::authentic_cost::reports(None, Some(running));
+    assert!(missing.submission.is_none());
+    assert!(missing.projection.is_none());
 }
 
 #[test]
@@ -100,13 +118,27 @@ fn hard70_standard62_reports_two_physical_seats_in_order_and_both_lifecycles() {
     ));
 
     assert!(disabled.authentic_submission_cost.is_none());
+    assert!(disabled.authentic_projection_cost.is_none());
     let cost = enabled
         .authentic_submission_cost
         .as_ref()
         .expect("two authentic seats");
     assert_balanced(cost);
+    let projection = enabled
+        .authentic_projection_cost
+        .as_ref()
+        .expect("two authentic projection seats");
+    assert_projection_balanced(projection);
     assert_eq!(
         cost.seats.iter().map(|seat| seat.seat).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert_eq!(
+        projection
+            .seats
+            .iter()
+            .map(|seat| seat.seat)
+            .collect::<Vec<_>>(),
         ["one", "two"]
     );
     let setup_attempts = cost
@@ -121,6 +153,12 @@ fn hard70_standard62_reports_two_physical_seats_in_order_and_both_lifecycles() {
         .sum::<u64>();
     assert_eq!(setup_attempts, 0);
     assert!(running_attempts > 0);
+    assert!(projection.seats.iter().all(|seat| {
+        seat.setup.attempts > 0
+            && seat.running.attempts > 0
+            && seat.setup.attempts == seat.setup.succeeded + seat.setup.failed
+            && seat.running.attempts == seat.running.succeeded + seat.running.failed
+    }));
     assert!(enabled.shadow_exact && enabled.replay_exact);
 }
 
@@ -139,6 +177,13 @@ fn search_hard70_attributes_only_the_physical_reference_seat() {
     assert_balanced(cost);
     assert_eq!(cost.seats.len(), 1);
     assert_eq!(cost.seats[0].seat, "two");
+    let projection = enabled
+        .authentic_projection_cost
+        .as_ref()
+        .expect("authentic reference projection cost");
+    assert_projection_balanced(projection);
+    assert_eq!(projection.seats.len(), 1);
+    assert_eq!(projection.seats[0].seat, "two");
 }
 
 #[test]
@@ -156,6 +201,13 @@ fn hard70_reactive_attributes_only_the_physical_focal_seat() {
     assert_balanced(cost);
     assert_eq!(cost.seats.len(), 1);
     assert_eq!(cost.seats[0].seat, "one");
+    let projection = enabled
+        .authentic_projection_cost
+        .as_ref()
+        .expect("authentic focal projection cost");
+    assert_projection_balanced(projection);
+    assert_eq!(projection.seats.len(), 1);
+    assert_eq!(projection.seats[0].seat, "one");
 }
 
 #[test]
@@ -167,9 +219,12 @@ fn search_reactive_omits_the_inapplicable_addon() {
         ReferenceProfile::AggressiveReactive,
     ));
     assert!(enabled.authentic_submission_cost.is_none());
+    assert!(enabled.authentic_projection_cost.is_none());
     assert!(disabled.authentic_submission_cost.is_none());
+    assert!(disabled.authentic_projection_cost.is_none());
     let json = serde_json::to_value(enabled).expect("serialize inapplicable report");
     assert!(json.get("authenticSubmissionCost").is_none());
+    assert!(json.get("authenticProjectionCost").is_none());
 }
 
 #[derive(Serialize)]
@@ -183,10 +238,13 @@ struct ProbeEpisode {
     focal_seat: &'static str,
     focal: &'static str,
     reference: &'static str,
-    cost: AuthenticSubmissionCost,
+    submission_cost: AuthenticSubmissionCost,
+    projection_cost: AuthenticProjectionCost,
     shadow_exact: bool,
     replay_exact: bool,
     physical_subset_fingerprint: String,
+    running_updates: u64,
+    terminal: bool,
 }
 
 #[derive(Serialize)]
@@ -208,8 +266,8 @@ struct ProbeSummary {
 }
 
 #[test]
-#[ignore = "opt-in compact release submission-cost probe; run alone with one test thread"]
-fn authentic_submission_cost_compact_release_probe() {
+#[ignore = "opt-in compact release authentic-cost probe; run alone with one test thread"]
+fn authentic_cost_compact_release_probe() {
     const UPDATE_CAP: u64 = 1_200;
     let cases = [
         (11, 101, SeatId::One),
@@ -218,7 +276,7 @@ fn authentic_submission_cost_compact_release_probe() {
         (31, 101, SeatId::Two),
     ]
     .map(|(arena_seed, simulation_seed, focal_seat)| LeagueCase {
-        label: "development-authentic-submission-cost",
+        label: "development-authentic-partial-cost",
         arena_seed,
         simulation_seed,
         focal_seed: 47,
@@ -240,19 +298,29 @@ fn authentic_submission_cost_compact_release_probe() {
             } else {
                 order
             };
-            let report = run_with_submission_cost(cases[index], UPDATE_CAP)
-                .expect("submission-cost episode");
+            let report =
+                run_with_authentic_cost(cases[index], UPDATE_CAP).expect("authentic-cost episode");
             shadow_exact &= report.shadow_exact;
             replay_exact &= report.replay_exact;
             let cost = report.authentic_submission_cost.expect("probe cost");
             assert_balanced(&cost);
-            attempt_balance &= cost.seats.iter().all(|seat| {
+            let projection_cost = report
+                .authentic_projection_cost
+                .expect("probe projection cost");
+            assert_projection_balanced(&projection_cost);
+            let submission_balanced = cost.seats.iter().all(|seat| {
                 [&seat.setup, &seat.running].iter().all(|lifecycle| {
                     [&lifecycle.ordinary, &lifecycle.refuge]
                         .iter()
                         .all(|phase| phase.attempts == phase.enqueued + phase.declined)
                 })
             });
+            let projection_balanced = projection_cost.seats.iter().all(|seat| {
+                [&seat.setup, &seat.running]
+                    .iter()
+                    .all(|phase| phase.attempts == phase.succeeded + phase.failed)
+            });
+            attempt_balance &= submission_balanced && projection_balanced;
             episodes.push(ProbeEpisode {
                 measured,
                 pass,
@@ -262,15 +330,18 @@ fn authentic_submission_cost_compact_release_probe() {
                 focal_seat: super::seat_name(cases[index].focal_seat),
                 focal: cases[index].focal.identity(),
                 reference: cases[index].reference.identity(),
-                cost,
+                submission_cost: cost,
+                projection_cost,
                 shadow_exact: report.shadow_exact,
                 replay_exact: report.replay_exact,
                 physical_subset_fingerprint: report.physical_subset_fingerprint,
+                running_updates: report.running_updates,
+                terminal: report.terminal,
             });
         }
     }
     let summary = ProbeSummary {
-        scope: "authentic-submission-v1",
+        scope: "authentic-partial-cost-v2",
         complete_controller_compute: false,
         resource_acceptance: "pending-threshold",
         memory: "unmeasured",
@@ -286,7 +357,7 @@ fn authentic_submission_cost_compact_release_probe() {
     };
     assert!(shadow_exact && replay_exact && attempt_balance);
     println!(
-        "GRENADIERS_CPU_SUBMISSION_COST_SUMMARY={}",
+        "GRENADIERS_CPU_AUTHENTIC_COST_SUMMARY={}",
         serde_json::to_string(&summary).expect("serialize compact probe summary")
     );
 }

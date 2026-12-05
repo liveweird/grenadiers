@@ -231,8 +231,8 @@ current upgraded range. All old and hypothetical bombs share one chain/shielding
 E0 follows movement against old occupancy, old-flame swept damage, pre-pickup/pre-explosion
 placement eligibility, joint newborn endpoint damage and pickups. Dead/full/occupied rival
 Counter attempts place nothing while retaining their movement hypothesis. Eligible same-cell
-requests veto both. Terminal results stop in that update. Occupied rollouts visit every update,
-including deadlines within the fresh-board shortcuts; demolition value subtracts the foreign-only
+requests veto both. Nominal terminal value and endpoints stop in that update. Occupied rollouts
+visit every update, including deadlines within the fresh-board shortcuts; demolition value subtracts the foreign-only
 baseline and never claims causal ownership.
 
 Occupied plant roots retain a cadence-aligned 60-update movement program and a stop tail through
@@ -242,6 +242,13 @@ complete under both movement priorities. Prefix-only stationary checks cannot pr
 escape will remain unblocked. Owned programs may deliberately wait behind cover when both model
 orders also predict no immediate progress; intentional Stop remains valid. Only complete work is
 scored within the original shared ceiling, and the validated recovery survives partial attempts.
+
+A predicted rival death cannot certify an unfinished own-bomb escape. For a new own plant,
+retain the nominal terminal value separately and continue the committed own escape against the
+same hazard timeline through detonation and flame expiry. The modeled dead rival stays stationary
+and no longer blocks movement. Own death rejects the candidate; budget exhaustion cannot turn an
+unfinished safety check into a win. This counterfactual safety check also applies to an E0 predicted
+win and does not change the real engine's same-update terminal behavior.
 
 ## Equal-delivery laboratory contract
 

@@ -146,15 +146,31 @@ pub(super) fn rollout_branch(
     } else {
         0
     };
+    let own_detonation = own_bomb
+        .map(|bomb| {
+            scenario
+                .placement_detonation(bomb.owner, bomb.cell, work)
+                .map_err(map_forecast)?
+                .ok_or(NoPlan::UnsupportedScene)
+        })
+        .transpose()?;
+    let own_safety_end = own_detonation
+        .map(|detonation| {
+            let flame_ticks = crate::cpu::rules_config(observation)
+                .ok_or(NoPlan::UnsupportedScene)?
+                .flame_ticks();
+            detonation
+                .0
+                .checked_add(flame_ticks)
+                .map(Tick)
+                .ok_or(NoPlan::UnsupportedScene)
+        })
+        .transpose()?;
     if matches!(own_program, OwnProgram::BentPlant(_)) {
         let Some(own_bomb) = own_bomb else {
             return Ok(None);
         };
-        if scenario
-            .placement_detonation(own_bomb.owner, own_bomb.cell, work)
-            .map_err(map_forecast)?
-            != Some(own_bomb.detonates_at)
-        {
+        if own_detonation != Some(own_bomb.detonates_at) {
             return Ok(None);
         }
     }
@@ -174,8 +190,11 @@ pub(super) fn rollout_branch(
     if !duel.own_alive {
         return Ok(None);
     }
+    // Rival death is only a hypothesis. Keep its terminal value separate
+    // from the remaining own-bomb escape, charged to the same budget.
+    let mut nominal_win = None;
     if !duel.rival_alive {
-        return Ok(Some(BranchResult {
+        let result = BranchResult {
             win: true,
             own_demolition,
             own_upgrade: duel.own_upgrades,
@@ -185,7 +204,11 @@ pub(super) fn rollout_branch(
             own_committed_endpoint,
             own_endpoint: duel.own.position,
             rival_endpoint: duel.rival.position,
-        }));
+        };
+        if own_safety_end.is_none_or(|end| execution_tick >= end) {
+            return Ok(Some(result));
+        }
+        nominal_win = Some(result);
     }
     let mut offset = 1;
     let settle = settle_offset(own_program, rival_program);
@@ -221,12 +244,15 @@ pub(super) fn rollout_branch(
         if matches!(own_program, OwnProgram::BentPlant(bend) if offset <= u64::from(bend.end_offset))
         {
             own_speed_changed_during_escape |= duel.own_speed != scene.own.speed;
+            if let Some(result) = &mut nominal_win {
+                result.own_speed_changed_during_escape = own_speed_changed_during_escape;
+            }
         }
         if offset <= 2 {
             own_committed_endpoint = duel.own.position;
         }
-        if !duel.rival_alive {
-            return Ok(Some(BranchResult {
+        if !duel.rival_alive && nominal_win.is_none() {
+            nominal_win = Some(BranchResult {
                 win: true,
                 own_demolition,
                 own_upgrade: duel.own_upgrades,
@@ -236,10 +262,13 @@ pub(super) fn rollout_branch(
                 own_committed_endpoint,
                 own_endpoint: duel.own.position,
                 rival_endpoint: duel.rival.position,
-            }));
+            });
+        }
+        if nominal_win.is_some() && own_safety_end.is_none_or(|end| tick >= end) {
+            return Ok(nominal_win);
         }
         if offset == END_OFFSET {
-            return Ok(Some(BranchResult {
+            return Ok(nominal_win.or(Some(BranchResult {
                 win: false,
                 own_demolition,
                 own_upgrade: duel.own_upgrades,
@@ -249,7 +278,7 @@ pub(super) fn rollout_branch(
                 own_committed_endpoint,
                 own_endpoint: duel.own.position,
                 rival_endpoint: duel.rival.position,
-            }));
+            })));
         }
         let next = if occupied(observation) {
             offset + 1

@@ -75,6 +75,24 @@ fn selected_map_43_loss_emits_bounded_actual_trace() {
 }
 
 #[test]
+#[ignore = "opt-in selected premature-win diagnostic"]
+fn selected_map_17_emits_bounded_actual_trace() {
+    let case = LeagueCase {
+        arena_seed: 17,
+        ..losing_case()
+    };
+    let report = run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, 80)
+        .expect("selected map-17 diagnostic league case");
+
+    assert!(report.shadow_exact && report.replay_exact);
+    assert!(report.terminal && report.round_result.is_some());
+    println!(
+        "GRENADIERS_CPU_LEAGUE_DIAGNOSTIC={}",
+        serde_json::to_string(&report).expect("serialize selected map-17 diagnostic")
+    );
+}
+
+#[test]
 #[ignore = "opt-in rotated actual losing-case diagnostic"]
 fn selected_map_43_rotated_loss_emits_bounded_actual_trace() {
     let report = run_with_diagnostics(rotated_losing_case(), super::LEAGUE_UPDATE_CAP, 80)

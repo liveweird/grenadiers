@@ -150,6 +150,8 @@ mod occupied_search_tests;
 #[cfg(test)]
 mod origin_history_tests;
 #[cfg(test)]
+mod own_bomb_safety_tests;
+#[cfg(test)]
 mod program_tests;
 #[cfg(test)]
 mod recovery_tests;

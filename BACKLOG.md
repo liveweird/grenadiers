@@ -29,14 +29,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [expanded league milestone](docs/history/cpu-reactive-league-2026-12-05.md)
-  passes its engineering checks but exposes a high-refusal reactive reference; it does not
-  establish useful aggressive-opponent coverage or playing-strength promotion.
-  - Diagnose the first reactive policy's refusal failure and freeze a distinct v2 identity
-    before its comparison. Keep the v1 source/binary/report intact. Then complete
+  The [reactive-reference milestone](docs/history/cpu-reactive-resilience-2026-12-05.md)
+  passes its engineering checks and materially increases reference activity; it does not
+  establish playing-strength promotion. Preserve both frozen reference revisions.
+  - Complete Search's selected-plant, expected-chain, renewal and phase diagnostics, then
     non-exempt stall/avoidable-death metrics and isolated resource measurement before candidate
-    freeze and untouched held-out evaluation.
-    Include Search's chosen plant, expected chain, renewal and phase diagnostics; authentic-only
+    freeze and untouched held-out evaluation. Monitor the remaining high strategic-refusal rate
+    against Search using the new reason counters; changes require a distinct frozen identity.
+    Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game
     map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,
     input/privacy boundaries and honest hypothesis/support coverage.

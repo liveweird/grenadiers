@@ -97,6 +97,25 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.52 — 2026-12-05
+
+Fix the optional reactive reference's cramped-spawn refusal under a distinct frozen v2 identity.
+Separate frontier progress from safe escape refuges, recover from rejected public observations,
+and record truthful refusal reasons. Live Hard70 is unchanged. See the
+[dated resilience acceptance](history/cpu-reactive-resilience-2026-12-05.md).
+
+- Tested source: `cde54568877df184f3b8590614b42bf2f8f6f4d6`; subsequent edits update docs only.
+- Image: `sha256:99df1e678c0d742b15bd82b8600a044a6bc72d9320b8b5ac869e5c35de05def5`.
+  Server SHA-256: `c0deb4018d4e00b2765bf12f20a1dc0ff45009578717ddf57c8c47a40a24ea46`.
+- Native server feature debug/release and Linux: 59 passed, 7 opt-in ignored each. Strict
+  feature lint, formatting, repository/source-size, Python regressions and independent review
+  pass. Native multiplayer 2/2, isolated Kubernetes, eleven unchanged assets and pinned scan
+  with zero HIGH/CRITICAL findings pass. Reuse unchanged core/frontend/external-dependency evidence.
+- All 192 episodes pass exact replay, shadow, privacy and schedule checks; original-128 recorded
+  fields match v1.3.50 except wall-clock values. Reactive references place 716 bombs versus
+  v1's 44; overall refusals fall from 99.168% to 52.176%, with substantial strategic refusal
+  still present against Search. Development results do not authorize promotion.
+
 ## v1.3.51 — 2026-12-05
 
 Add shared ordinary input admission, a frozen third laboratory opponent and per-reference

@@ -103,6 +103,21 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.63 — 2026-12-05
+
+Add opt-in per-seat command-service accounting, separating diagnostics and complete native output,
+input-fence and manual-ID calls. Controller PR 399, Driver PR 400 and the report companion form one
+release. The [dated record](history/cpu-service-cost-2026-12-05.md) retains exact boundary/error tests,
+all 24 frozen episodes, independent recomputation and accepted image/config/server identities.
+Observation scopes stay unchanged; complete resource acceptance and live AI promotion remain outside.
+
+- Measured source: `dd1b1e9a696d57ab7b9508125d92227730d3fb3a`; final changes are documentation only.
+- Affected debug/release groups, strict Clippy, repository and Linux checks pass. Both native
+  packages pass standalone validation; refreshed archive mtimes prevent stale executable reuse.
+- Fresh dependency gates pass. Image scan passes zero fixable HIGH/CRITICAL findings; the separate
+  full scan retains 17 unfixed findings and zero secrets. Preview JSON endpoints/all eleven assets pass.
+- Reuse unchanged frontend/browser/Kubernetes evidence as named in the dated record.
+
 ## v1.3.62 — 2026-12-05
 
 Add opt-in synchronous observation/publication-time renewal accounting, with disjoint diagnostic

@@ -339,7 +339,14 @@ fn execute_scene(
         }
         match committed.poll_command(state.tick(), decision.command_epoch) {
             ContinuationStatus::Submit(command) => {
+                let movement = command.movement();
                 assert!(committed.commit_command(command.clone()));
+                #[cfg(feature = "cpu-experiments")]
+                if movement == MovementIntent::Stop {
+                    let authority = committed.finite_stop_authority().unwrap();
+                    assert_eq!(authority.first_update, Tick(state.tick().0 + 1));
+                    assert_eq!(authority.last_update, Tick(state.tick().0 + 1));
+                }
                 next = command;
             }
             ContinuationStatus::RenewalRequired => {

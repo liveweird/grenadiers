@@ -66,15 +66,35 @@ impl Driver {
         action: RosterAction,
     ) -> Result<Option<RosterNotice>, RosterRuntimeError> {
         #[cfg(all(test, feature = "cpu-experiments"))]
+        let accepted_movement = match action {
+            RosterAction::Movement(Some(direction)) => {
+                Some(grenadiers_core::cpu::MovementIntent::Direction(direction))
+            }
+            RosterAction::Movement(None) => Some(grenadiers_core::cpu::MovementIntent::Stop),
+            _ => None,
+        };
+        #[cfg(all(test, feature = "cpu-experiments"))]
         if self.experiment_output.enabled {
             let result = self.runtime.action(seat, expected_epoch, action);
             if result.is_err() {
                 self.experiment_output.rejections[seat.index()] =
                     self.experiment_output.rejections[seat.index()].saturating_add(1);
             }
+            if result.is_ok()
+                && let Some(movement) = accepted_movement
+            {
+                let _ = self.register_accepted_movement_for_experiment(seat, movement);
+            }
             return result;
         }
-        self.runtime.submit_cpu_intent(seat, expected_epoch, action)
+        let result = self.runtime.submit_cpu_intent(seat, expected_epoch, action);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if result.is_ok()
+            && let Some(movement) = accepted_movement
+        {
+            let _ = self.register_accepted_movement_for_experiment(seat, movement);
+        }
+        result
     }
 
     pub(super) fn next_cpu_manual_action(&mut self, seat: SeatId) -> Option<u32> {

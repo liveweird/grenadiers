@@ -69,34 +69,6 @@ pub(super) struct CommittedPlant {
 }
 
 impl CommittedRoute {
-    /// True only after Core admitted the typed topology-bound contact plant.
-    #[must_use]
-    pub fn has_contact_authority(&self) -> bool {
-        self.plant
-            .as_ref()
-            .is_some_and(|plant| plant.contact.is_some())
-    }
-
-    /// True only for admitted authority that relies on the opt-in proof that
-    /// every possible mob birth origin remains blocked.
-    #[must_use]
-    pub fn has_blocked_birth_contact_authority(&self) -> bool {
-        self.plant
-            .as_ref()
-            .and_then(|plant| plant.contact.as_ref())
-            .is_some_and(|proof| proof.requires_blocked_birth_support())
-    }
-
-    #[must_use]
-    pub fn requires_reactive_support(&self) -> bool {
-        self.reactive.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn plant_presence_for_test(&self) -> Option<PlantPresence> {
-        self.plant.as_ref().map(|plant| plant.presence)
-    }
-
     pub fn admit(
         certificate: RouteCertificate,
         basis: Observation,
@@ -396,3 +368,6 @@ impl CommittedRoute {
         RouteStatus::Completed
     }
 }
+
+#[path = "route_execution_authority.rs"]
+mod authority;

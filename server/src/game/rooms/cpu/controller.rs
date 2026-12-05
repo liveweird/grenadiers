@@ -1,8 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc::sync_channel,
-};
+use std::sync::{Arc, atomic::AtomicBool, mpsc::sync_channel};
 
 use grenadiers_core::cpu::forecast::ObservedHazardMemory;
 use grenadiers_core::cpu::survival::{CommittedPulse, CommittedRoute, PlantEscapeOrigin};
@@ -41,6 +37,8 @@ pub(in crate::game::rooms) struct CpuController {
     stop_admission: Option<StopAdmission>,
     settled_stop_tick: Option<Tick>,
     committed_pulse: Option<CommittedPulse>,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pulse_terminal_stop_authority: Option<grenadiers_core::cpu::survival::FiniteStopAuthority>,
     committed_route: Option<CommittedRoute>,
     committed_contact: Option<grenadiers_core::cpu::MobContactLease>,
     committed_route_epoch: Option<u64>,
@@ -90,6 +88,8 @@ impl CpuController {
             stop_admission: None,
             settled_stop_tick: None,
             committed_pulse: None,
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            pulse_terminal_stop_authority: None,
             committed_route: None,
             committed_contact: None,
             committed_route_epoch: None,
@@ -225,6 +225,10 @@ impl CpuController {
             && accepted.intent.manual == Some(grenadiers_core::cpu::ManualIntent::Bomb)
             && manual_admitted;
         self.committed_pulse = accepted.committed_pulse;
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        {
+            self.pulse_terminal_stop_authority = None;
+        }
         if accepted.escape_origin
             && actual_intent.movement != grenadiers_core::cpu::MovementIntent::Stop
             && self.committed_pulse.is_none()
@@ -265,40 +269,11 @@ impl CpuController {
     pub(in crate::game::rooms) const fn is_escaping(&self) -> bool {
         self.escaping
     }
-
-    pub(in crate::game::rooms) fn cancel(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            pending.live.store(false, Ordering::Release);
-        }
-        self.invalidate_continuation();
-        self.committed_teleporter = None;
-    }
-
-    pub(in crate::game::rooms) const fn has_pending(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    pub(in crate::game::rooms) fn clear_escape_origin(&mut self) {
-        self.escape_origin = None;
-        self.escape_origin_epoch = None;
-    }
-
-    pub(in crate::game::rooms) fn validate_escape_epoch(&mut self, command_epoch: u64) {
-        self.validate_easy68_epoch(command_epoch);
-        if self.escape_origin.is_some() && self.escape_origin_epoch != Some(command_epoch) {
-            self.clear_escape_origin();
-            self.cancel();
-        }
-    }
-}
-
-impl Drop for CpuController {
-    fn drop(&mut self) {
-        self.cancel();
-    }
 }
 #[path = "controller_debug.rs"]
 mod debug;
+#[path = "controller_lifecycle.rs"]
+mod lifecycle;
 #[path = "controller_observation.rs"]
 mod observation;
 #[path = "controller_route.rs"]
@@ -311,6 +286,9 @@ pub(in crate::game::rooms) mod admission;
 mod intent;
 #[path = "controller_pulse.rs"]
 mod pulse;
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "controller_wait_authority.rs"]
+mod wait_authority;
 
 #[path = "controller_cadence.rs"]
 mod cadence;

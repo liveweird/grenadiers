@@ -239,31 +239,8 @@ fn every_start_lane_and_stop_deadline_are_exact() {
     );
 }
 
-#[test]
-fn exact_stop_confirmation_allows_the_second_leg_without_a_worker() {
-    let (basis, route) = multi_leg_route();
-    let lane = route.lane(Tick(1)).unwrap().clone();
-    let first_movement = first_movement(&route);
-    let mut committed =
-        CommittedRoute::admit(route, basis.clone(), &basis, Tick(0), first_movement).unwrap();
-    let stop_update = lane.stop_update(0).unwrap();
-    let RouteStatus::Submit(stop) = committed.poll_command(Tick(stop_update.0 - 1), None) else {
-        panic!("expected Stop")
-    };
-    assert!(committed.commit_command(stop));
-    let (position, heading) = lane.pose_at(stop_update).unwrap();
-    assert_eq!(
-        committed.observe(&later(&basis, stop_update.0, position, heading)),
-        RouteStatus::Wait
-    );
-    let RouteStatus::Submit(next) =
-        committed.poll_command(Tick(lane.ready_update(0).unwrap().0 - 1), Some(stop_update))
-    else {
-        panic!("expected second leg")
-    };
-    assert_ne!(next.movement(), MovementIntent::Stop);
-    assert!(committed.commit_command(next));
-}
+#[path = "route_wait_authority_tests.rs"]
+mod wait_authority_tests;
 
 #[test]
 fn route_rejects_bomb_range_change_at_admission_and_midroute() {

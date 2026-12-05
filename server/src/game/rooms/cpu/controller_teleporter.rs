@@ -187,6 +187,10 @@ impl CpuController {
                 self.rng = Some(rng);
                 self.clear_escape_origin();
                 self.committed_pulse = None;
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                {
+                    self.pulse_terminal_stop_authority = None;
+                }
                 self.committed_route = None;
                 self.committed_contact = None;
                 self.committed_route_epoch = None;

@@ -78,6 +78,10 @@ impl CpuController {
             .and(self.committed_route_epoch.or(self.escape_origin_epoch));
         self.committed_contact = None;
         self.committed_pulse = None;
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        {
+            self.pulse_terminal_stop_authority = None;
+        }
         self.invalidate_route();
         self.escaping = false;
         self.stop_admission = None;
@@ -142,6 +146,15 @@ mod tests {
             deferred_until: None,
         };
         controller.memory = Some(UtilityMemory::new(key).with_strategic_intent(strategic));
+        #[cfg(feature = "cpu-experiments")]
+        {
+            controller.pulse_terminal_stop_authority =
+                Some(grenadiers_core::cpu::survival::FiniteStopAuthority {
+                    first_update: Tick(30),
+                    last_update: Tick(40),
+                    validated_at: Tick(29),
+                });
+        }
         assert!(controller.has_committed_route());
         assert!(controller.settled_stop_tick.is_some());
 
@@ -155,6 +168,12 @@ mod tests {
             Some(strategic)
         );
         assert!(controller.settled_stop_tick.is_none());
+        #[cfg(feature = "cpu-experiments")]
+        assert!(
+            controller
+                .pulse_terminal_stop_authority_for_experiment()
+                .is_none()
+        );
         assert_eq!(controller.poll_route_command(Tick(53), 4), None);
     }
 

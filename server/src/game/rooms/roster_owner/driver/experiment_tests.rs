@@ -155,6 +155,9 @@ fn hard70_native_and_human_output_have_the_same_physical_input_tape() {
     );
 }
 
+#[path = "wait_witness_tests.rs"]
+mod wait_witness_tests;
+
 fn running_driver(
     controls: &[SeatControl],
     difficulty: Option<CpuDifficulty>,

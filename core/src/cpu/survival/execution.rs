@@ -23,6 +23,31 @@ pub struct CommittedPulse {
 }
 
 impl CommittedPulse {
+    #[cfg(feature = "cpu-experiments")]
+    #[must_use]
+    pub fn terminal_stop_authority(
+        &self,
+        validated_at: Tick,
+    ) -> Option<super::FiniteStopAuthority> {
+        if self.lease.movement() == MovementIntent::Stop {
+            return None;
+        }
+        let first_update = Tick(
+            self.first_execution
+                .0
+                .checked_add(u64::from(self.lease.hold_ticks()))?,
+        );
+        if validated_at.0.checked_add(1)? != first_update.0 {
+            return None;
+        }
+        super::finite_wait::bounded_authority(
+            first_update,
+            self.lease.safe_until(),
+            self.lease.safe_until(),
+            validated_at,
+        )
+    }
+
     pub fn admit(
         lease: PulseLease,
         basis: Observation,

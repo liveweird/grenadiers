@@ -49,6 +49,9 @@ isolated from competing heavy workloads. Retain each running command's
 session ID and log; resume it when execution yields instead of launching another copy.
 Do not rebuild shared-target executables while partition workers still launch them; keep Cargo
 ownership exclusive until those partitions finish, or use a separate target directory.
+In worktrees, reuse the primary checkout's build cache with an absolute `CARGO_TARGET_DIR`.
+Relative `target/...` paths create duplicate caches inside each worktree. Keep check logs in the
+primary checkout's `target/` as well, so removing a completed worktree preserves its evidence.
 
 Quiet output alone does not establish a hang. Before interrupting a check, inspect elapsed time,
 process CPU and a known passing run; Vitest coverage can remain quiet until its worker completes.

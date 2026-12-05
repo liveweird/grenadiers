@@ -1,7 +1,22 @@
 use grenadiers_core::room::CpuProfile;
 
 use super::CpuController;
+#[cfg(feature = "cpu-experiments")]
+use super::refuge_handoff_test_support::{CPU, queued_refuge_with_worker_cost};
 use super::refuge_handoff_test_support::{EPOCH, queued_refuge, queued_refuge_for};
+
+#[cfg(feature = "cpu-experiments")]
+#[test]
+fn refuge_controller_submission_attributes_worker_cost_to_actual_seat_and_profile() {
+    let fixture = queued_refuge_with_worker_cost(CpuProfile::HARD_V70);
+    let report = fixture.planner.pump_for_test(1);
+    let snapshot = fixture.planner.take_worker_cost_for_experiment();
+    let snapshot = snapshot.unwrap();
+    assert_eq!(report.dequeued, 1);
+    assert_eq!(snapshot.profiles[CPU.index()], Some(CpuProfile::HARD_V70));
+    assert_eq!(snapshot.seats[CPU.index()].execution.jobs, 1);
+    assert_eq!(snapshot.unattributed.execution.jobs, 0);
+}
 
 #[test]
 fn archived_hard_profile_cannot_enter_otherwise_eligible_refuge_replacement_flow() {

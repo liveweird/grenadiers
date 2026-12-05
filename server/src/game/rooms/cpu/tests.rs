@@ -103,49 +103,6 @@ pub(super) fn observation_for(cpu_seat: SeatId) -> Observation {
     .unwrap()
 }
 
-fn job(live: Arc<AtomicBool>) -> (PlanJob, Receiver<PlanResult>) {
-    let (sender, receiver) = sync_channel(1);
-    let observation = observation();
-    let mut hazard_memory = ObservedHazardMemory::new(key());
-    hazard_memory.observe(&observation).unwrap();
-    (
-        PlanJob {
-            policy: grenadiers_core::room::CpuPolicy::UtilityV5,
-            settled_stop_tick: observation.parts().tick,
-            observation,
-            memory: UtilityMemory::new(key()),
-            hazard_memory,
-            rng: CpuRng::from_seed(key(), [4; 32]),
-            escape_origin: None,
-            refuge_handoff: None,
-            live,
-            result: sender,
-        },
-        receiver,
-    )
-}
-fn respawn_job(live: Arc<AtomicBool>) -> (PlanJob, Receiver<PlanResult>) {
-    let observation = respawn_observation();
-    let mut hazards = ObservedHazardMemory::new(key());
-    hazards.observe(&observation).unwrap();
-    let (result, receiver) = sync_channel(1);
-    (
-        PlanJob {
-            policy: grenadiers_core::room::CpuPolicy::UtilityV22,
-            settled_stop_tick: observation.parts().tick,
-            observation,
-            memory: UtilityMemory::new(key()),
-            hazard_memory: hazards,
-            rng: CpuRng::from_seed(key(), [21; 32]),
-            escape_origin: None,
-            refuge_handoff: None,
-            live,
-            result,
-        },
-        receiver,
-    )
-}
-
 pub(super) fn respawn_observation() -> Observation {
     let base = observation();
     let mut parts = base.into_parts();
@@ -193,29 +150,10 @@ pub(super) fn spike_observation() -> Observation {
     .unwrap()
 }
 
-pub(super) fn spike_job(
-    policy: grenadiers_core::room::CpuPolicy,
-) -> (PlanJob, Receiver<PlanResult>) {
-    let observation = spike_observation();
-    let mut hazards = ObservedHazardMemory::new(key());
-    hazards.observe(&observation).unwrap();
-    let (result, receiver) = sync_channel(1);
-    (
-        PlanJob {
-            policy,
-            settled_stop_tick: observation.parts().tick,
-            observation,
-            memory: UtilityMemory::new(key()),
-            hazard_memory: hazards,
-            rng: CpuRng::from_seed(key(), [26; 32]),
-            escape_origin: None,
-            refuge_handoff: None,
-            live: Arc::new(AtomicBool::new(true)),
-            result,
-        },
-        receiver,
-    )
-}
+#[path = "worker_test_jobs.rs"]
+mod worker_test_jobs;
+use worker_test_jobs::respawn_job;
+pub(super) use worker_test_jobs::{job, spike_job};
 
 #[test]
 fn bounded_worker_dispatches_rules_nine_only_through_the_respawn_planner() {

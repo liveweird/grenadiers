@@ -238,3 +238,30 @@ fn seat_four_accepts_both_v17_levels_and_rejects_two_and_three_results() {
         assert_eq!(controller.rng_draws(), 0);
     }
 }
+
+#[cfg(feature = "cpu-experiments")]
+#[test]
+fn ordinary_controller_submission_attributes_worker_cost_to_actual_seat_and_profile() {
+    let planner = CpuPlanner::without_workers();
+    let profiles = [None, Some(CpuProfile::RECOVERY_V62_STANDARD), None, None];
+    planner.enable_worker_cost_for_experiment(profiles).unwrap();
+    let mut controller = controller(
+        planner.clone(),
+        SeatId::Two,
+        CpuProfile::RECOVERY_V62_STANDARD,
+    );
+    let observed = crate::game::rooms::cpu::worker_teleporter_tests::teleporter_observation();
+    let accepted = controller.accept_observation(&observed);
+    assert!(accepted);
+    controller.settled_stop_tick = Some(observed.parts().tick);
+    let submitted = controller.submit(observed, 4);
+    assert!(submitted);
+    let report = planner.pump_for_test(1);
+    assert_eq!(report.dequeued, 1);
+
+    let snapshot = planner.take_worker_cost_for_experiment();
+    let snapshot = snapshot.unwrap();
+    assert_eq!(snapshot.profiles, profiles);
+    assert_eq!(snapshot.seats[SeatId::Two.index()].execution.jobs, 1);
+    assert_eq!(snapshot.unattributed.execution.jobs, 0);
+}

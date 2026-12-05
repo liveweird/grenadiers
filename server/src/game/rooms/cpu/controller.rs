@@ -18,6 +18,8 @@ pub(in crate::game::rooms) use self::easy68_cadence::Easy68CadenceMetrics;
 pub(in crate::game::rooms) use self::teleporter::TeleporterService;
 pub(in crate::game::rooms) use self::types::AcceptedPlan;
 use self::types::{Pending, StopAdmission};
+#[cfg(all(test, feature = "cpu-experiments"))]
+use super::worker::WorkerOrigin;
 use super::worker::{CpuPlanner, PlanJob};
 pub(in crate::game::rooms) struct CpuController {
     planner: CpuPlanner,
@@ -162,6 +164,11 @@ impl CpuController {
         let (sender, receiver) = sync_channel(1);
         let live = Arc::new(AtomicBool::new(true));
         let job = PlanJob {
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            origin: Some(WorkerOrigin {
+                seat: self.cpu_seat,
+                profile: self.profile,
+            }),
             policy: self.profile.policy,
             observation,
             memory: *self.memory.as_ref().expect("world memory initialized"),

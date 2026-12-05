@@ -6,30 +6,22 @@ impl CpuPlanner {
         limit: usize,
         mut inspect: impl FnMut(PlannedResultWitness<'_>),
     ) -> PumpReport {
-        assert!(
-            self.inner
-                .workers
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_empty(),
-            "only a zero-worker planner may be pumped"
-        );
+        self.assert_zero_workers();
         let mut report = PumpReport::default();
         for _ in 0..limit.min(QUEUE_CAPACITY) {
-            let job = self
-                .inner
-                ._receiver
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .try_recv();
-            let job = match job {
-                Ok(job) => job,
-                Err(
-                    std::sync::mpsc::TryRecvError::Empty
-                    | std::sync::mpsc::TryRecvError::Disconnected,
-                ) => break,
+            let Some(job) = self.try_dequeue_for_test() else {
+                break;
             };
-            record(&mut report, execute_job(job, true, Some(&mut inspect)));
+            record(
+                &mut report,
+                execute_job(
+                    job,
+                    true,
+                    Some(&mut inspect),
+                    #[cfg(all(test, feature = "cpu-experiments"))]
+                    Some(&self.inner.worker_cost),
+                ),
+            );
         }
         report
     }

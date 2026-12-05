@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.61 — 2026-12-05
+
+- Add opt-in worker-job elapsed accounting for cancellation, planning failure and delivery, separating diagnostic exclusions and successful dequeue costs while preserving live controller behavior.
+
 ## 1.3.60 — 2026-12-05
 
 - Add opt-in authentic recipient-projection elapsed costs alongside submission accounting, excluding paired evaluator views and preserving live AI behavior.

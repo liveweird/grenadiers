@@ -50,6 +50,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0041](0041-pickup-commitment-progress.md) | Rank committed pickup progress before speculative demolition benefits |
 | [0042](0042-authentic-submission-cost.md) | Partial authentic submission elapsed cost with explicit scope |
 | [0043](0043-authentic-projection-cost.md) | Separate native controller recipient-projection costs |
+| [0044](0044-authentic-worker-cost.md) | Separate worker execution, dequeue and diagnostic costs |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

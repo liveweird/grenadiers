@@ -375,4 +375,4 @@ boundary refusal. Their counters must sum to total refusals and are omitted from
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Sidecar copying and formatting are excluded from controller timing;
 core DTO construction remains part of the timed decision. See the
-[dated reactive-reference comparison](../history/cpu-reactive-resilience-2026-12-05.md) for retained evidence.
+[dated Search-diagnostics acceptance](../history/cpu-search-diagnostics-2026-12-05.md) for retained evidence.

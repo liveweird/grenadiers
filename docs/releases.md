@@ -97,6 +97,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.53 — 2026-12-05
+
+Expose selected Search programs, partial bomb facts, expected timing and renewal/command-phase
+diagnostics. Add bounded detailed records, Search-only counters and schema 3 validation. Model
+metadata remains separate from physical outcomes; live Hard70 is unchanged. See the
+[dated diagnostics acceptance](history/cpu-search-diagnostics-2026-12-05.md).
+
+- Tested source: `bd909146523c182684be851e2051518ad99c0c04`; final edits update docs only.
+- Image: `sha256:e5c1352675cb21b48356a26171ac42b33aa0fe29673892d5d80765091a64f72b`.
+  Server SHA-256: `aef7fa347ef5d22f18059e33daaddc4fd3e2e43c266398f3fd7db5814414fb3d`.
+- Native debug/release and Linux: core experimental 132 passed each, server 64 passed with
+  7 opt-in ignored each. Strict workspace feature lint, formatting, repository/source-size,
+  Python contracts and independent review pass. Native multiplayer 2/2, isolated Kubernetes,
+  eleven unchanged assets and pinned scan with zero HIGH/CRITICAL findings pass.
+- All 192 reports match frozen v1.3.52 after projecting only the new Search counters and two
+  wall-clock fields. Work, RNG, action counts, schedules and physics fingerprints match;
+  this is report equivalence, not cross-version input-tape byte equality or promotion.
+
 ## v1.3.52 — 2026-12-05
 
 Fix the optional reactive reference's cramped-spawn refusal under a distinct frozen v2 identity.

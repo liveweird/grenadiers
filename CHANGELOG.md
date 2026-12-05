@@ -4,7 +4,8 @@
 
 ## 1.3.58 — 2026-12-05
 
-- Align offline Search pickup choices with safe progress during the next three committed updates, preserving winning candidates and required escapes. Add bounded pickup/collection traces for diagnosis; live Hard70 remains unchanged.
+- Align offline Search pickup choices with safe progress during the next three committed updates, preserving winning candidates and required escapes. Add bounded pickup/collection traces; record the weaker overall development result and retain the prior best and live Hard70.
+- Patch the web/test tooling's Windows command-spawning dependency to cross-spawn 7.1.2.
 
 ## 1.3.57 — 2026-12-05
 

@@ -18,6 +18,12 @@ readiness and the served artifact after deployment. Repeat affected checks when 
 do not require separate full push, PR, master and tag runs or elaborate new proof packages for
 each feature. Historical release records retain their original evidence and requirements.
 
+The configured image vulnerability gate is zero **fixable** HIGH/CRITICAL findings, matching
+`.github/workflows/ci.yml`: pinned Trivy with `--scanners vuln --severity HIGH,CRITICAL
+--ignore-unfixed --exit-code 1`. A filtered zero is not a claim that the full scan has no
+findings. Record unfiltered findings separately when collected; do not silently change the
+gate or introduce advisory exceptions to make a release pass.
+
 ## Version ownership
 
 Use Git tags `vMAJOR.MINOR.PATCH` for the combined server/web product. Cargo workspace package
@@ -97,6 +103,29 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.58 — 2026-12-05
+
+Record an offline committed-pickup alternative and bounded public collection diagnostics. The
+[dated experiment](history/cpu-pickup-progress-2026-12-05.md) proves native follow-through but
+records weaker overall development results: 6/86/4 versus retained best v1.3.55's 10/84/2.
+Live Hard70 is unchanged; no promotion or held-out evaluation.
+
+- Measured Rust source: `827d2cfdd6073984cfc2176aace22482e989b782`. Artifact source after the
+  compatible cross-spawn security patch: `2cae4473a4fa972777972e99b5ae2e70dac296aa`; final edits are docs only.
+- Accepted image: `sha256:5282f8f44035881000ed21d6aeff60083c0a3df4c8f937d73ed423d56f6303e9`.
+  Server SHA-256: `9ff0fb7d0ba9979ced21f0957c8b3787773c7a20408eedad0cb56fb54a948c93`.
+- Native core experimental debug/release 166 each; server challenger 100/nine ignored each.
+  Strict default and feature lint, fmt and repository checks pass. Linux runs core 166,
+  challenger 100/nine ignored and witness seven; reuse this Linux Rust evidence after the
+  npm-only patch. Fresh web gate passes 7,473 tests/95.37% line coverage and all floors;
+  E2E tooling, Cargo deny and npm HIGH/CRITICAL gates pass. Three moderate API-lint findings remain.
+- Final JSON API preview, eleven unchanged assets and independent image/binary/config/scan
+  identity pass. Pinned Trivy passes zero fixable HIGH/CRITICAL; an extra unfiltered scan retains
+  17 findings without fixes and zero secrets. No gate was weakened.
+- All 192 reports validate and the complete summary recomputes; all 96 reference-only reports
+  match retained best outside four typed timing fields. Reuse v1.3.56 browser/Kubernetes evidence
+  for unchanged client/default-policy/transport/deployment behavior; those tests were not rerun.
+
 ## v1.3.57 — 2026-12-05
 
 Record an offline useful-upgrade goal alternative with shared utility/cap checks, deterministic
@@ -110,7 +139,7 @@ Search 8/86/2 W/D/L versus the retained best's 10/84/2, with pickups 174→172. 
 - Native core experimental debug/release 159 each; server challenger 99/eight ignored each.
   Strict workspace feature lint, default workspace, fmt and repository checks pass. Linux runs
   core 159, challenger 99/eight ignored and witness seven. JSON preview health/readiness,
-  eleven unchanged assets, actual image/binary/scan identity and zero HIGH/CRITICAL findings pass.
+  eleven unchanged assets, actual image/binary/scan identity and zero fixable HIGH/CRITICAL findings pass.
 - Reuse v1.3.56 browser/Kubernetes coverage for unchanged frontend/default policy/transport and
   deployment inputs; those tests were not rerun for v1.3.57.
 - All 192 reports validate; all 96 reference-only reports match outside four typed timing fields.

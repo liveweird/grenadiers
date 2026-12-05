@@ -29,15 +29,16 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [useful-upgrade experiment](docs/history/cpu-useful-upgrades-2026-12-05.md) did not improve
-  development results. Retain v1.3.55's frozen Search source/binary as the best measured variant;
-  v1.3.57 remains a recorded alternative, with no live promotion. Preserve both frozen references.
-  - Diagnose goal progress and interruptions before further pressure tuning. Unconditional useful
-    pickup priority collected no more upgrades and lost wins; objective selection alone does not
-    establish that a completed action actually advances that objective. Use public decisions and
-    native trajectories, preserve completed winning plants and existing safety/work limits, and
-    measure against the retained best rather than treating the latest experiment as an improvement.
-  - Keep the remaining map-29 loss unresolved: the first movement-only probe found no rescue.
+  The [committed-pickup experiment](docs/history/cpu-pickup-progress-2026-12-05.md) proves a native
+  follow-through improvement but is weaker overall: 6/86/4 versus retained best v1.3.55's 10/84/2.
+  Keep v1.3.55's frozen source/binary as the best measured Search; preserve v1.3.57/v1.3.58 as
+  recorded alternatives, with no live promotion.
+  - Use the bounded pickup/collection traces for further strategic diagnosis. More collected
+    upgrades did not preserve combat conversion against the reactive opponent; neither objective
+    selection nor a positive movement prefix establishes stronger play. Preserve winning
+    candidates, admitted escapes and safety/work limits. Compare future variants with the retained
+    best, and require more than collection counts before selecting a candidate.
+  - Keep the retained best's map-29 loss unresolved: the first movement-only probe found no rescue.
     Earlier decisions or other fixed action families remain untested. Do not infer inherent
     unavoidability, reactive avoidability or self-bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
@@ -58,6 +59,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 
 ## Engineering follow-ups
 
+- [todo] **DEPENDENCIES — API-lint tool advisory.** Resolve the three moderate findings in the
+  Spectral/Rollup/glob chain through a compatible tool update. HIGH/CRITICAL gates are clear after
+  cross-spawn 7.1.2; avoid a forced Spectral downgrade or unverified major override.
 - [new] **Capability rotation and production replay export.** Establish recovery/consumer needs
   before changing authentication or adding durable storage. Current limitations are documented
   in [security](docs/security.md) and [architecture](docs/architecture.md).

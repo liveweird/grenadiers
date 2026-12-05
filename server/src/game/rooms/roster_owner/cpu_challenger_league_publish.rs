@@ -1,0 +1,61 @@
+use grenadiers_core::{
+    cpu::WorldId,
+    game::{SeatId, Tick},
+    protocol::v21,
+};
+
+use super::super::super::driver::Driver;
+use super::{
+    LeagueCase, ScheduleRecord, execution_tick, reactive_side::ReactiveSide,
+    search_side::SearchSide, seat_name,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pair(
+    driver: &mut Driver,
+    mut search: Option<&mut SearchSide>,
+    mut reactive: Option<&mut ReactiveSide>,
+    case: LeagueCase,
+    world: WorldId,
+    running_update: u64,
+    physical_tick: Tick,
+    schedule: &mut Vec<ScheduleRecord>,
+) -> Result<(), String> {
+    let publication = driver
+        .last
+        .spike_v21_cpu_publication()
+        .ok_or_else(|| "league requires v21 CPU publication".to_owned())?;
+    let observations = [v21::Seat::One, v21::Seat::Two].map(|seat| {
+        v21::observe_cpu_recipient(publication, seat, world)
+            .map_err(|error| format!("league observation: {error:?}"))
+    });
+    let [one, two] = observations;
+    let observations = [one?, two?];
+    if observations
+        .iter()
+        .any(|view| view.parts().tick != physical_tick)
+    {
+        return Err("league paired publication clock mismatch".to_owned());
+    }
+    for seat in [SeatId::One, SeatId::Two] {
+        schedule.push(ScheduleRecord {
+            seat: seat_name(seat),
+            publication_tick: physical_tick.0,
+            observed_tick: observations[seat.index()].parts().tick.0,
+            earliest_mailbox_tick: execution_tick(physical_tick)?.0,
+        });
+    }
+    let search_decision = search
+        .as_mut()
+        .map(|side| side.decide(&observations[case.focal_seat.index()]));
+    let reactive_decision = reactive
+        .as_mut()
+        .map(|side| side.decide(&observations[case.reference_seat().index()]));
+    if let (Some(side), Some(decision)) = (search, search_decision) {
+        side.apply(driver, decision, running_update, physical_tick)?;
+    }
+    if let (Some(side), Some(decision)) = (reactive, reactive_decision) {
+        side.apply(driver, decision, running_update, physical_tick)?;
+    }
+    Ok(())
+}

@@ -1,28 +1,23 @@
 use std::{sync::Arc, time::Duration};
 
-use grenadiers_core::{
-    cpu::WorldId,
-    game::{SeatId, StepEventKind, Tick},
-    protocol::v21,
-};
+use grenadiers_core::{cpu::WorldId, game::SeatId};
 use tokio::{sync::watch, time::Instant};
 
 use super::super::super::super::{
     RandomFill,
     cpu::{CpuController, CpuPlanner, PumpReport},
     replay_v43,
-    roster_runtime::{EvaluationOperation, RosterAction},
 };
 use super::super::super::{
     RosterOwnerNotice, driver::Driver, live_cpu_evaluation_recording::EvaluationRecording,
 };
 use super::{
-    Focal, LeagueCase, LeagueReport, RouteTimingRecord, ScheduleRecord, SideMetrics, SpawnRecord,
-    execution_tick, search_side::SearchSide, seat_name,
+    Focal, LeagueCase, LeagueReport, RouteTimingRecord, SideMetrics, SpawnRecord,
+    reactive_side::ReactiveSide, search_side::SearchSide, seat_name,
 };
 
 #[path = "cpu_challenger_league_fixture.rs"]
-mod fixture;
+pub(super) mod fixture;
 
 pub(super) fn run(
     case: LeagueCase,
@@ -46,13 +41,16 @@ pub(super) fn run(
         .map_err(|error| format!("initial league publication: {error:?}"))?;
     let room_instance = runtime.identity().registry_serial;
     let planner = CpuPlanner::without_workers();
-    let mut controllers = vec![CpuController::new(
-        planner.clone(),
-        case.reference_seat(),
-        room_instance,
-        [case.reference_seed; 32],
-        case.reference.profile(),
-    )];
+    let mut controllers = Vec::new();
+    if let Some(profile) = case.reference.authentic_profile() {
+        controllers.push(CpuController::new(
+            planner.clone(),
+            case.reference_seat(),
+            room_instance,
+            [case.reference_seed; 32],
+            profile,
+        ));
+    }
     if case.focal == Focal::Hard70 {
         controllers.push(CpuController::new(
             planner.clone(),
@@ -77,9 +75,11 @@ pub(super) fn run(
         random_fill,
         controllers,
     );
-    driver
-        .enable_human_cpu_output_for_experiment()
-        .map_err(|error| format!("enable league driver output: {error:?}"))?;
+    if !driver.cpus.is_empty() {
+        driver
+            .enable_human_cpu_output_for_experiment()
+            .map_err(|error| format!("enable league driver output: {error:?}"))?;
+    }
     driver.publish(notice);
 
     let initial = driver
@@ -101,11 +101,13 @@ pub(super) fn run(
     };
     let mut search =
         (case.focal == Focal::Search).then(|| SearchSide::new(case.focal_seat, diagnostic_limit));
+    let mut reactive = (case.reference == super::ReferenceProfile::AggressiveReactive)
+        .then(|| ReactiveSide::new(case.reference_seat()));
     let mut sides = [SideMetrics::default(), SideMetrics::default()];
     let mut previous = spawns.map(|spawn| (spawn.x, spawn.y));
     let mut schedule = Vec::new();
     let mut queue = PumpReport::default();
-    let mut action_counts = ActionCounts::default();
+    let mut action_counts = super::trace::ActionCounts::default();
     let mut trajectory_hash = fixture::TRAJECTORY_HASH_OFFSET;
     let mut continuation_timing = [fixture::FirstContinuationTiming::default(); 4];
 
@@ -117,9 +119,10 @@ pub(super) fn run(
         let running_update = state.running_updates();
         let physical_tick = state.tick();
         if running_update.is_multiple_of(3) {
-            publish_pair(
+            super::publish::pair(
                 &mut driver,
                 search.as_mut(),
+                reactive.as_mut(),
                 case,
                 world,
                 running_update,
@@ -130,7 +133,10 @@ pub(super) fn run(
         if let Some(search) = search.as_mut() {
             search.service_lease(&mut driver, running_update, physical_tick)?;
         }
-        drain_trace(
+        if let Some(reactive) = reactive.as_mut() {
+            reactive.service_lease(&mut driver, running_update, physical_tick)?;
+        }
+        super::trace::drain(
             &mut driver,
             &mut shadow,
             case,
@@ -142,7 +148,7 @@ pub(super) fn run(
             .tick(Instant::now())
             .map_err(|error| format!("league driver tick: {error:?}"))?;
         fixture::observe_continuations(&driver.cpus, &mut continuation_timing);
-        drain_trace(
+        super::trace::drain(
             &mut driver,
             &mut shadow,
             case,
@@ -150,7 +156,7 @@ pub(super) fn run(
             &mut action_counts,
         )?;
         fixture::pump_queue(&planner, &mut queue, &mut sides);
-        observe_step(&driver, search.as_mut(), &mut sides, &mut previous)?;
+        super::trace::observe_step(&driver, search.as_mut(), &mut sides, &mut previous)?;
         fixture::hash_physical_state(
             &mut trajectory_hash,
             driver.runtime.state_for_test().unwrap(),
@@ -166,6 +172,9 @@ pub(super) fn run(
     } else {
         None
     };
+    if let Some(reactive) = reactive {
+        reactive.finish(&mut sides[case.reference_seat().index()]);
+    }
     for controller in &driver.cpus {
         let metrics = &mut sides[controller.seat().index()];
         metrics.rng_draws = controller.rng_draws();
@@ -224,9 +233,9 @@ pub(super) fn run(
         controller_rng_fingerprints: rng,
         observation_interval_updates: 3,
         shared_mailbox_delay_updates: 1,
-        reference_delays_are_intrinsic: true,
-        controller_cost_attribution: "search is decision-local; authentic reference planning is per-seat worker execution",
-        controller_cost_coverage: "reference excludes queue wait and synchronous renewal work; continuation ticks are first-lifecycle and counters cumulative",
+        reference_delays_are_intrinsic: case.reference.authentic_profile().is_some(),
+        controller_cost_attribution: cost_attribution(case),
+        controller_cost_coverage: cost_coverage(case),
         non_exempt_stall_metrics_available: false,
         spawns,
         schedule,
@@ -248,149 +257,29 @@ pub(super) fn run(
     })
 }
 
+fn cost_attribution(case: LeagueCase) -> &'static str {
+    if case.reference.authentic_profile().is_some() {
+        "search is decision-local; authentic reference planning is per-seat worker execution"
+    } else if case.focal == Focal::Hard70 {
+        "reactive ingestion and planning are decision-local; authentic focal planning is per-seat worker execution"
+    } else {
+        "search and reactive ingestion and planning are decision-local"
+    }
+}
+
+fn cost_coverage(case: LeagueCase) -> &'static str {
+    if case.reference.authentic_profile().is_some() {
+        "reference excludes queue wait and synchronous renewal work; continuation ticks are first-lifecycle and counters cumulative"
+    } else if case.focal == Focal::Hard70 {
+        "reactive work and time include ingestion and planning; focal excludes queue wait and synchronous renewal work"
+    } else {
+        "laboratory policy ingestion, planning work and decision time are cumulative"
+    }
+}
+
 fn validate_case(case: LeagueCase) -> Result<(), String> {
     if !matches!(case.focal_seat, SeatId::One | SeatId::Two) {
         return Err("league focal seat must be one or two".to_owned());
-    }
-    Ok(())
-}
-
-fn publish_pair(
-    driver: &mut Driver,
-    search: Option<&mut SearchSide>,
-    case: LeagueCase,
-    world: WorldId,
-    running_update: u64,
-    physical_tick: Tick,
-    schedule: &mut Vec<ScheduleRecord>,
-) -> Result<(), String> {
-    let publication = driver
-        .last
-        .spike_v21_cpu_publication()
-        .ok_or_else(|| "league requires v21 CPU publication".to_owned())?;
-    let observations = [v21::Seat::One, v21::Seat::Two].map(|seat| {
-        v21::observe_cpu_recipient(publication, seat, world)
-            .map_err(|error| format!("league observation: {error:?}"))
-    });
-    let [one, two] = observations;
-    let observations = [one?, two?];
-    if observations
-        .iter()
-        .any(|view| view.parts().tick != physical_tick)
-    {
-        return Err("league paired publication clock mismatch".to_owned());
-    }
-    for seat in [SeatId::One, SeatId::Two] {
-        schedule.push(ScheduleRecord {
-            seat: seat_name(seat),
-            publication_tick: physical_tick.0,
-            observed_tick: observations[seat.index()].parts().tick.0,
-            earliest_mailbox_tick: execution_tick(physical_tick)?.0,
-        });
-    }
-    if let Some(search) = search {
-        let decision = search.decide(&observations[case.focal_seat.index()]);
-        search.apply(driver, decision, running_update, physical_tick)?;
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct ActionCounts {
-    human: u64,
-    cpu: u64,
-}
-
-fn drain_trace(
-    driver: &mut Driver,
-    shadow: &mut impl EvaluationRecording,
-    case: LeagueCase,
-    sides: &mut [SideMetrics; 2],
-    counts: &mut ActionCounts,
-) -> Result<(), String> {
-    for operation in driver
-        .runtime
-        .drain_evaluation_trace_for_test()
-        .map_err(|error| format!("league trace failed: {error:?}"))?
-    {
-        match operation {
-            EvaluationOperation::HumanAction {
-                seat,
-                epoch,
-                action,
-            } => {
-                counts.human += 1;
-                if case.focal == Focal::Hard70 || seat == case.reference_seat() {
-                    sides[seat.index()].movement_admitted +=
-                        u64::from(matches!(action, RosterAction::Movement(_)));
-                    sides[seat.index()].bombs_admitted +=
-                        u64::from(matches!(action, RosterAction::Bomb(_)));
-                }
-                shadow.human_action(seat, epoch, fixture::replay_action(action)?)?;
-            }
-            EvaluationOperation::CpuAction {
-                seat,
-                epoch,
-                action,
-            } => {
-                counts.cpu += 1;
-                shadow.cpu_action(seat, epoch, fixture::replay_action(action)?)?;
-            }
-            EvaluationOperation::InputFence(seat) => shadow.input_fence(seat),
-            EvaluationOperation::Settle { tick, departures } => {
-                if shadow.runtime().lifecycle().tick() != tick {
-                    return Err("league shadow settle clock mismatch".to_owned());
-                }
-                shadow.settle(departures)?;
-            }
-            EvaluationOperation::PublicationFlush => shadow.publish_flush()?,
-        }
-    }
-    Ok(())
-}
-
-fn observe_step(
-    driver: &Driver,
-    search: Option<&mut SearchSide>,
-    sides: &mut [SideMetrics; 2],
-    previous: &mut [(i32, i32); 2],
-) -> Result<(), String> {
-    let state = driver.runtime.state_for_test().unwrap();
-    let (_, report) = driver
-        .runtime
-        .last_step_trace_for_test()
-        .ok_or_else(|| "league step trace missing".to_owned())?;
-    if let Some(search) = search {
-        search.observe_evaluator(state, &report.events);
-    }
-    for seat in [SeatId::One, SeatId::Two] {
-        let actor = &state.actors()[seat.index()];
-        if actor.alive() {
-            sides[seat.index()].alive_updates += 1;
-            let position = actor.position();
-            sides[seat.index()].raw_stationary_updates +=
-                u64::from(previous[seat.index()] == (position.x, position.y));
-            previous[seat.index()] = (position.x, position.y);
-        }
-    }
-    for event in &report.events {
-        for seat in [SeatId::One, SeatId::Two] {
-            let actor_id = state.actors()[seat.index()].id();
-            match event.kind {
-                StepEventKind::BombPlaced(bomb) if bomb.owner == actor_id => {
-                    sides[seat.index()].bombs_placed += 1;
-                }
-                StepEventKind::BombDetonated(bomb) if bomb.owner == actor_id => {
-                    sides[seat.index()].bombs_detonated += 1;
-                    sides[seat.index()].alive_at_detonation +=
-                        u64::from(state.actors()[seat.index()].alive());
-                }
-                StepEventKind::PickupCollected { seat: owner, .. } if owner == seat => {
-                    sides[seat.index()].pickups += 1;
-                }
-                _ => {}
-            }
-        }
     }
     Ok(())
 }

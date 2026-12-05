@@ -353,12 +353,23 @@ broader mechanics and human acceptance before promotion.
 Run the opt-in release comparison with
 `python3 scripts/measure-cpu-league.py --release --output target/cpu-league.json`.
 The wrapper requires committed source, freezes a content-addressed executable and verifies source
-hashes before and after the run. Schema 3 records frozen reactive policy files, build inputs and
+hashes before and after the run. Schema 4 records frozen reactive policy files, build inputs and
 per-opponent paired outcomes alongside the combined comparison. `measure-cpu-search.py` retains
 the earlier asymmetric capability screen; its results
 must not be treated as equal-delivery league evidence.
 
 Current laboratory fields disclose raw stationary updates separately from non-exempt stalls.
+`finiteWaitMetrics` classifies only controllable updates: documented finite Stop waits, known
+directional commands, or unknown waits. Witnesses require actual Stop admission and committed
+authority, with finite scope/epoch/receipt bounds and revocation on replacement or fencing.
+Start-of-update eligibility uses native next-update freeze semantics and includes a death-ending
+update when the actor was alive and unfrozen. Dead/frozen counts remain separate.
+Unwitnessed Stops are unknown, not exemptions or avoidable stalls. Existing raw stationary
+semantics stay unchanged, and the broader stall-availability/promotion gate remains incomplete.
+Summaries sum counts, take maximum span fields across episodes, and report a null unknown fraction
+when no controllable denominator exists. Shared start-capture time is counted once per report;
+per-seat time covers lookup/classification, excluding tracker overhead and controller/runtime
+work. See [ADR 0037](../decisions/0037-finite-wait-metrics.md).
 Search and reactive cost include decision/history ingestion and planning; authentic cost covers
 worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.

@@ -25,6 +25,7 @@ fn human_action_boundary_binds_read_only_history_to_its_seat() {
 #[test]
 fn boundary_records_rejected_manual_without_claiming_a_bomb_and_expires_the_lease() {
     let mut driver = driver();
+    driver.enable_wait_witnesses_for_experiment();
     let notice = driver.runtime.settle_boundary([None; 4]).unwrap();
     if let Some(notice) = notice {
         driver.publish(notice);
@@ -66,6 +67,17 @@ fn boundary_records_rejected_manual_without_claiming_a_bomb_and_expires_the_leas
 
     assert!(first.movement_accepted && first.bomb_accepted);
     assert!(second.movement_accepted && !second.bomb_accepted);
+    assert!(first.movement_receipt.is_some());
+    assert!(second.movement_receipt.is_some());
+    let lease_stop = driver
+        .current_movement_receipt_for_experiment(SeatId::One)
+        .expect("accepted lease Stop receipt");
+    assert_eq!(lease_stop.movement, MovementIntent::Stop);
+    assert!(
+        driver
+            .current_wait_witness_for_experiment(SeatId::One, physical_tick)
+            .is_none()
+    );
     assert_eq!(metrics.rejected_actions, 1);
     assert_eq!(metrics.lease_stops, 1);
     let admissions = boundary.history().admissions();

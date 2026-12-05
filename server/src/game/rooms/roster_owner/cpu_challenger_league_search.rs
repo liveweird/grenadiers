@@ -1,9 +1,16 @@
 use grenadiers_core::{
-    cpu::Observation,
+    cpu::{
+        MovementIntent, Observation,
+        experimental::{CommandPhase, Diagnostics, RenewalDiagnostic, SelectionKind},
+        survival::FiniteStopAuthority,
+    },
     game::{SeatId, Tick},
 };
 
-use super::super::super::driver::Driver;
+use super::super::super::driver::{
+    Driver,
+    wait_witness::{MovementReceipt, WaitWitnessSource},
+};
 use super::super::{ChallengerController, ControllerDecision, search::SearchController};
 use super::{
     SideMetrics, diagnostics::Collector, input::HumanActionBoundary,
@@ -87,6 +94,20 @@ impl SearchSide {
             observed_tick,
             &mut self.metrics,
         )?;
+        if let Some(receipt) = acceptance.movement_receipt
+            && let Some(authority) = retained_wait_authority(
+                decision,
+                self.controller.last_core_diagnostics_for_test(),
+                receipt,
+                observed_tick,
+            )
+        {
+            let _ = driver.annotate_wait_witness_for_experiment(
+                receipt,
+                authority,
+                WaitWitnessSource::SearchRetainedTail,
+            );
+        }
         if let Some(diagnostics) = &mut self.diagnostics {
             diagnostics.acceptance(acceptance.movement_accepted, acceptance.bomb_accepted);
         }
@@ -112,4 +133,39 @@ impl SearchSide {
         self.boundary
             .service_lease(driver, running_update, physical_tick, &mut self.metrics)
     }
+}
+
+pub(super) fn retained_wait_authority(
+    decision: ControllerDecision,
+    diagnostics: Option<Diagnostics>,
+    receipt: MovementReceipt,
+    validated_at: Tick,
+) -> Option<FiniteStopAuthority> {
+    let ControllerDecision::Proposal(proposal) = decision else {
+        return None;
+    };
+    let diagnostics = diagnostics?;
+    let selected = diagnostics.selected?;
+    if diagnostics.renewal != RenewalDiagnostic::Accepted
+        || selected.kind != SelectionKind::RetainedEscape
+        || selected.command_phase != Some(CommandPhase::StopTail)
+        || selected.movement != MovementIntent::Stop
+        || proposal.intent.movement != MovementIntent::Stop
+        || receipt.movement != MovementIntent::Stop
+        || selected.execution_tick.0 != receipt.admission_tick.0.checked_add(1)?
+    {
+        return None;
+    }
+    let hold_last = selected
+        .execution_tick
+        .0
+        .checked_add(u64::from(proposal.hold_updates).checked_sub(1)?)
+        .map(Tick)?;
+    let retire_last = selected.retire_at?.0.checked_sub(1).map(Tick)?;
+    let last_update = hold_last.min(retire_last);
+    (selected.execution_tick <= last_update).then_some(FiniteStopAuthority {
+        first_update: selected.execution_tick,
+        last_update,
+        validated_at,
+    })
 }

@@ -33,6 +33,14 @@ mod search_side;
 mod tests;
 #[path = "cpu_challenger_league_trace.rs"]
 mod trace;
+#[path = "cpu_challenger_league_wait_metrics.rs"]
+mod wait_metrics;
+#[cfg(test)]
+#[path = "cpu_challenger_league_wait_metrics_runtime_tests.rs"]
+mod wait_metrics_runtime_tests;
+#[cfg(test)]
+#[path = "cpu_challenger_league_wait_metrics_tests.rs"]
+mod wait_metrics_tests;
 
 pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
 
@@ -127,6 +135,8 @@ pub(super) struct SideMetrics {
     pub decisions: u64,
     pub alive_updates: u64,
     pub raw_stationary_updates: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finite_wait_metrics: Option<wait_metrics::FiniteWaitMetrics>,
     pub bombs_placed: u64,
     pub bombs_detonated: u64,
     pub alive_at_detonation: u64,
@@ -219,6 +229,11 @@ pub(super) struct LeagueReport {
     pub controller_cost_attribution: &'static str,
     pub controller_cost_coverage: &'static str,
     pub non_exempt_stall_metrics_available: bool,
+    pub finite_wait_metrics_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_metric_cost_coverage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_metric_start_capture_time_nanos: Option<u64>,
     pub spawns: [SpawnRecord; 2],
     pub schedule: Vec<ScheduleRecord>,
     pub sides: [SideMetrics; 2],
@@ -240,7 +255,7 @@ pub(super) struct LeagueReport {
 }
 
 pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, String> {
-    runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP), None)
+    runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP), None, true)
 }
 
 pub(super) fn run_with_diagnostics(
@@ -252,6 +267,7 @@ pub(super) fn run_with_diagnostics(
         case,
         update_cap.min(LEAGUE_UPDATE_CAP),
         Some(decision_limit.clamp(1, 80)),
+        true,
     )
 }
 

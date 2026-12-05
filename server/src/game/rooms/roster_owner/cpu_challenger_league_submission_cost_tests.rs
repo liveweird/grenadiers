@@ -35,6 +35,7 @@ pub(super) fn assert_nontiming_parity(enabled: &LeagueReport, disabled: &LeagueR
         root.remove("authenticObservationCost");
         root.remove("authenticServiceCost");
         root.remove("authenticWorkerCost");
+        root.remove("laboratoryControlCost");
         root.remove("laboratoryProjectionCost");
         root.remove("waitMetricStartCaptureTimeNanos");
         root["queue"]

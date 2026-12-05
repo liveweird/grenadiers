@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.65 — 2026-12-05
+
+- Measure laboratory decision application and movement-lease service separately from native game actions, preserving existing decision timers and policy behavior.
+
 ## 1.3.64 — 2026-12-05
 
 - Measure laboratory Search/Reactive recipient projections separately from evaluator-only views, preserving policy behavior and existing timing scopes.

@@ -159,10 +159,12 @@ fn run_internal(
         (case.focal == Focal::Search).then(|| SearchSide::new(case.focal_seat, diagnostic_limit));
     let mut reactive = (case.reference == super::ReferenceProfile::AggressiveReactive)
         .then(|| ReactiveSide::new(case.reference_seat()));
-    let identities = fixture::physical_identities(case);
-    let mut laboratory_projection_cost = authentic_cost_enabled
-        .then(|| super::LaboratoryProjectionCost::new(case, search.is_some(), reactive.is_some()))
-        .flatten();
+    let mut laboratory_costs = super::control_report::LaboratoryCostRouting::new(
+        authentic_cost_enabled,
+        case,
+        search.is_some(),
+        reactive.is_some(),
+    );
     let mut sides = [SideMetrics::default(), SideMetrics::default()];
     let mut previous = spawns.map(|spawn| (spawn.x, spawn.y));
     let mut schedule = Vec::new();
@@ -199,7 +201,7 @@ fn run_internal(
         let physical_tick = state.tick();
         if running_update.is_multiple_of(3) {
             let observations =
-                super::publish::observations(&driver, world, laboratory_projection_cost.as_mut())?;
+                super::publish::observations(&driver, world, laboratory_costs.projection.as_mut())?;
             if let Some(capture) = capture.as_mut() {
                 capture.begin_publication_slot(
                     &driver.runtime,
@@ -215,14 +217,16 @@ fn run_internal(
                 physical_tick,
                 &mut schedule,
                 &observations,
+                laboratory_costs.control.as_mut(),
             )?;
         }
-        if let Some(search) = search.as_mut() {
-            search.service_lease(&mut driver, running_update, physical_tick)?;
-        }
-        if let Some(reactive) = reactive.as_mut() {
-            reactive.service_lease(&mut driver, running_update, physical_tick)?;
-        }
+        laboratory_costs.service_leases(
+            &mut driver,
+            search.as_mut(),
+            reactive.as_mut(),
+            running_update,
+            physical_tick,
+        )?;
         super::trace::drain(
             &mut driver,
             &mut shadow,
@@ -354,7 +358,7 @@ fn run_internal(
         focal_seat: seat_name(case.focal_seat),
         reference_seat: seat_name(case.reference_seat()),
         reference_identity: case.reference.identity(),
-        controller_identities: identities,
+        controller_identities: fixture::physical_identities(case),
         controller_rng_fingerprints: rng,
         observation_interval_updates: 3,
         shared_mailbox_delay_updates: 1,
@@ -372,7 +376,8 @@ fn run_internal(
         authentic_observation_cost,
         authentic_service_cost,
         authentic_worker_cost,
-        laboratory_projection_cost,
+        laboratory_projection_cost: laboratory_costs.projection,
+        laboratory_control_cost: laboratory_costs.control,
         spawns,
         schedule,
         sides,

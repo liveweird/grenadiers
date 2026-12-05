@@ -424,6 +424,15 @@ leaves native projection and decision timers unchanged. Setup is zero; the first
 projection belongs to running. Attempts include failed protocol calls, and success means an
 `Ok` projection, not delivery to a controller. Both eager paired calls retain their original order.
 See [ADR 0047](../decisions/0047-laboratory-projection-cost.md).
+`laboratoryControlCost` records decision application and each executed movement-lease check by
+physical seat/policy. It includes local ID generation, accepted-history recording, validation,
+lease updates and ordinary counters; complete native action/publication calls and diagnostic
+movement-receipt registration are excluded. Helpers share their caller's span, and errors close
+that span before propagation. Setup is zero; update-zero and the death-ending update are running.
+The corresponding `sides` row's `controllerTimeNanos` remains the decision/history/planning measure,
+including its original internal diagnostics; it is neither copied nor subtracted. Outer program,
+refusal, witness-annotation and evaluator diagnostics remain outside the new spans.
+See [ADR 0048](../decisions/0048-laboratory-control-cost.md).
 Blocking receive, production threads, empty polls, basis inspection and report aggregation are
 excluded. Disabled/default reports omit these sidecars, and production builds omit the instruments. This is partial elapsed cost, with complete
 compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and

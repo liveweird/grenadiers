@@ -7,7 +7,7 @@ use super::super::super::driver::Driver;
 use super::super::{
     ChallengerController, ControllerDecision, ControllerRefusal, reactive::ReactiveController,
 };
-use super::{ControllerRefusalReasons, SideMetrics, input::HumanActionBoundary};
+use super::{ControllerRefusalReasons, PhaseControlCost, SideMetrics, input::HumanActionBoundary};
 
 pub(super) struct ReactiveSide {
     controller: ReactiveController,
@@ -48,12 +48,17 @@ impl ReactiveSide {
         decision
     }
 
+    pub(super) fn seat(&self) -> SeatId {
+        self.boundary.history().seat()
+    }
+
     pub(super) fn apply(
         &mut self,
         driver: &mut Driver,
         decision: ControllerDecision,
         sampled_running_update: u64,
         observed_tick: Tick,
+        control_cost: Option<&mut PhaseControlCost>,
     ) -> Result<(), String> {
         self.boundary.apply(
             driver,
@@ -61,6 +66,7 @@ impl ReactiveSide {
             sampled_running_update,
             observed_tick,
             &mut self.metrics,
+            control_cost,
         )?;
         Ok(())
     }
@@ -70,9 +76,15 @@ impl ReactiveSide {
         driver: &mut Driver,
         running_update: u64,
         physical_tick: Tick,
+        control_cost: Option<&mut PhaseControlCost>,
     ) -> Result<(), String> {
-        self.boundary
-            .service_lease(driver, running_update, physical_tick, &mut self.metrics)
+        self.boundary.service_lease(
+            driver,
+            running_update,
+            physical_tick,
+            &mut self.metrics,
+            control_cost,
+        )
     }
 
     pub(super) fn finish(mut self, target: &mut SideMetrics) {

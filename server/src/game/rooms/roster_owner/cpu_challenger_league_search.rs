@@ -13,7 +13,7 @@ use super::super::super::driver::{
 };
 use super::super::{ChallengerController, ControllerDecision, search::SearchController};
 use super::{
-    SideMetrics, diagnostics::Collector, input::HumanActionBoundary,
+    PhaseControlCost, SideMetrics, diagnostics::Collector, input::HumanActionBoundary,
     program::SearchProgramDiagnostics,
 };
 
@@ -61,6 +61,10 @@ impl SearchSide {
         decision
     }
 
+    pub(super) fn seat(&self) -> SeatId {
+        self.boundary.history().seat()
+    }
+
     pub(super) fn finish(
         mut self,
         target: &mut SideMetrics,
@@ -86,6 +90,7 @@ impl SearchSide {
         decision: ControllerDecision,
         sampled_running_update: u64,
         observed_tick: Tick,
+        control_cost: Option<&mut PhaseControlCost>,
     ) -> Result<(), String> {
         let acceptance = self.boundary.apply(
             driver,
@@ -93,6 +98,7 @@ impl SearchSide {
             sampled_running_update,
             observed_tick,
             &mut self.metrics,
+            control_cost,
         )?;
         if let Some(receipt) = acceptance.movement_receipt
             && let Some(authority) = retained_wait_authority(
@@ -129,9 +135,15 @@ impl SearchSide {
         driver: &mut Driver,
         running_update: u64,
         physical_tick: Tick,
+        control_cost: Option<&mut PhaseControlCost>,
     ) -> Result<(), String> {
-        self.boundary
-            .service_lease(driver, running_update, physical_tick, &mut self.metrics)
+        self.boundary.service_lease(
+            driver,
+            running_update,
+            physical_tick,
+            &mut self.metrics,
+            control_cost,
+        )
     }
 }
 

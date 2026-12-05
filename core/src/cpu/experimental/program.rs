@@ -10,6 +10,7 @@ use super::scene::TacticalScene;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OwnProgram {
     Move(Direction),
+    BentMove(BendProgram),
     Plant(Direction),
     BentPlant(BendProgram),
 }
@@ -46,15 +47,27 @@ pub(super) fn own_intent(
     offset: u64,
     reengage: Option<Direction>,
 ) -> MovementIntent {
-    if matches!(program, OwnProgram::BentPlant(bend) if offset >= u64::from(bend.end_offset)) {
+    if matches!(program, OwnProgram::BentMove(bend) | OwnProgram::BentPlant(bend) if offset >= u64::from(bend.end_offset))
+    {
         return MovementIntent::Stop;
     }
     let root = match program {
         OwnProgram::Move(direction) if offset < 12 => Some(direction),
         OwnProgram::Plant(direction) if offset < 60 => Some(direction),
-        OwnProgram::BentPlant(bend) if offset < u64::from(bend.switch_offset) => Some(bend.root),
-        OwnProgram::BentPlant(bend) if offset < u64::from(bend.end_offset) => Some(bend.turn),
-        OwnProgram::Move(_) | OwnProgram::Plant(_) | OwnProgram::BentPlant(_) => None,
+        OwnProgram::BentMove(bend) | OwnProgram::BentPlant(bend)
+            if offset < u64::from(bend.switch_offset) =>
+        {
+            Some(bend.root)
+        }
+        OwnProgram::BentMove(bend) | OwnProgram::BentPlant(bend)
+            if offset < u64::from(bend.end_offset) =>
+        {
+            Some(bend.turn)
+        }
+        OwnProgram::Move(_)
+        | OwnProgram::BentMove(_)
+        | OwnProgram::Plant(_)
+        | OwnProgram::BentPlant(_) => None,
     };
     root.or_else(|| (210..222).contains(&offset).then_some(reengage).flatten())
         .map_or(MovementIntent::Stop, MovementIntent::Direction)
@@ -63,7 +76,7 @@ pub(super) fn own_intent(
 pub(super) const fn root_direction(program: OwnProgram) -> Direction {
     match program {
         OwnProgram::Move(direction) | OwnProgram::Plant(direction) => direction,
-        OwnProgram::BentPlant(bend) => bend.root,
+        OwnProgram::BentMove(bend) | OwnProgram::BentPlant(bend) => bend.root,
     }
 }
 

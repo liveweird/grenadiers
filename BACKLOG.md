@@ -29,16 +29,15 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [finite-wait milestone](docs/history/cpu-finite-waits-2026-12-05.md)
-  passes its engineering checks with projected report parity; it does not establish
+  The [approach-and-turn milestone](docs/history/cpu-approach-turn-2026-12-05.md)
+  improves the recorded map-37 loss to a draw with reference-only report parity; it does not establish
   playing-strength promotion. Preserve both frozen reference revisions.
-  - Test bounded non-plant approach-then-turn Search candidates against the
-    [map-37 representability finding](docs/history/cpu-map37-escape-2026-12-05.md), retaining
-    existing survival/admission checks and work limits. Physical tape success alone does not
-    prove robust avoidability or justify promotion.
-  - Complete ineffective-cycle measurement, bounded death-intervention witnesses and isolated
-    resource measurement before candidate
-    freeze and untouched held-out evaluation. Monitor the remaining high strategic-refusal rate
+  - Produce a bounded frozen-input death-intervention witness for the remaining map-29 loss,
+    using ordinary actions and preserving pending manuals, input order and explicit tape-end semantics.
+    A surviving alternative under one frozen tape does not establish reactive avoidability;
+    no demonstrated rescue does not establish inherent unavoidability or self-bomb causality.
+  - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
+    selecting a candidate for untouched held-out evaluation. Monitor the remaining high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

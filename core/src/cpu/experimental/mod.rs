@@ -1,11 +1,13 @@
 //! Offline-only bounded challenger over fair CPU observations.
 
+mod approach_turn;
 mod continuation;
 mod continuation_binding;
 mod continuation_history;
 mod damage;
 mod diagnostics;
 mod duel;
+mod evaluation;
 mod foreign_recovery;
 mod grace;
 mod hazard;
@@ -129,6 +131,16 @@ pub fn decide(
     }
 }
 
+#[cfg(test)]
+mod approach_turn_acceptance_tests;
+#[cfg(test)]
+mod approach_turn_admission_tests;
+#[cfg(test)]
+mod approach_turn_closed_loop_tests;
+#[cfg(test)]
+mod approach_turn_rollout_tests;
+#[cfg(test)]
+mod approach_turn_tests;
 #[cfg(test)]
 mod bend_motion_tests;
 #[cfg(test)]

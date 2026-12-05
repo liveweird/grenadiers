@@ -1,6 +1,7 @@
 use crate::cpu::{BombKnowledge, Intent, Observation, ObservedBombTrigger, WorkBudget};
 use crate::game::{Direction, Tick};
 
+use super::evaluation::Completed;
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
 use super::program::{BendProgram, RivalProgram, alignment_programs, bend_program};
@@ -9,7 +10,6 @@ use super::recovery::{
 };
 use super::scene::TacticalScene;
 use super::scoring::score;
-use super::search::Completed;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
 const HOLD_UPDATES: u8 = 3;
 

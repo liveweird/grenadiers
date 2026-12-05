@@ -15,8 +15,8 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.54 release](releases.md#v1354--2026-12-05).
-The [dated finite-wait record](history/cpu-finite-waits-2026-12-05.md) covers independent
+The canonical release record is [v1.3.55 release](releases.md#v1355--2026-12-05).
+The [dated approach-and-turn record](history/cpu-approach-turn-2026-12-05.md) covers independent
 source/result review, clean-source feature tests, exact replay reports, Linux and the locally
 accepted image. Unchanged frontend, dependency and default-policy evidence is reused.
 

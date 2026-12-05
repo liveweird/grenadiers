@@ -182,6 +182,7 @@ pub(super) fn rollout_branch(
         return Ok(None);
     }
     let mut nominal_win = None;
+    let validate_full_horizon = matches!(own_program, OwnProgram::BentMove(_));
     if !duel.rival_alive {
         let result = BranchResult {
             win: true,
@@ -195,7 +196,7 @@ pub(super) fn rollout_branch(
             own_endpoint: duel.own.position,
             rival_endpoint: duel.rival.position,
         };
-        if own_safety_end.is_none_or(|end| execution_tick >= end) {
+        if !validate_full_horizon && own_safety_end.is_none_or(|end| execution_tick >= end) {
             return Ok(Some(result));
         }
         nominal_win = Some(result);
@@ -258,7 +259,10 @@ pub(super) fn rollout_branch(
                 rival_endpoint: duel.rival.position,
             });
         }
-        if nominal_win.is_some() && own_safety_end.is_none_or(|end| tick >= end) {
+        if !validate_full_horizon
+            && nominal_win.is_some()
+            && own_safety_end.is_none_or(|end| tick >= end)
+        {
             return Ok(nominal_win);
         }
         if offset == END_OFFSET {
@@ -308,7 +312,16 @@ fn map_forecast(error: ForecastFailure) -> NoPlan {
 
 const fn settle_offset(own: OwnProgram, rival: RivalProgram) -> u64 {
     match (own, rival) {
+        (OwnProgram::BentMove(bend), RivalProgram::Stationary) => bend.end_offset as u64,
         (_, RivalProgram::Stationary) => 60,
+        (OwnProgram::BentMove(bend), RivalProgram::Continue) => bend.end_offset as u64,
+        (OwnProgram::BentMove(bend), RivalProgram::Counter) => {
+            if bend.end_offset as u64 > 61 {
+                bend.end_offset as u64
+            } else {
+                61
+            }
+        }
         (OwnProgram::Plant(_), RivalProgram::Counter) => 61,
         (OwnProgram::Plant(_), RivalProgram::Continue)
         | (OwnProgram::BentPlant(_), RivalProgram::Continue)

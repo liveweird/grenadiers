@@ -11,6 +11,13 @@ mod authentic_cost;
 mod authentic_cost_tests;
 #[path = "cpu_challenger_league_cases.rs"]
 mod cases;
+#[path = "cpu_challenger_league_control_cost.rs"]
+mod control_cost;
+#[cfg(test)]
+#[path = "cpu_challenger_league_control_cost_tests.rs"]
+mod control_cost_tests;
+#[path = "cpu_challenger_league_control_report.rs"]
+mod control_report;
 #[cfg(test)]
 #[path = "cpu_challenger_league_cost_probe.rs"]
 mod cost_probe;
@@ -54,6 +61,9 @@ mod intervention_tapes;
 #[cfg(test)]
 #[path = "cpu_challenger_league_intervention_test_support.rs"]
 mod intervention_test_support;
+#[cfg(test)]
+#[path = "cpu_challenger_league_control_integration_tests.rs"]
+mod laboratory_control_cost_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_projection_cost_tests.rs"]
 mod laboratory_projection_cost_tests;
@@ -101,6 +111,8 @@ mod worker_cost;
 mod worker_cost_tests;
 
 pub(super) use authentic_cost::{AuthenticProjectionCost, AuthenticSubmissionCost};
+pub(super) use control_cost::PhaseControlCost;
+pub(super) use control_report::LaboratoryControlCost;
 pub(super) use observation_cost::AuthenticObservationCost;
 pub(super) use projection_cost::LaboratoryProjectionCost;
 pub(super) use service_cost::AuthenticServiceCost;
@@ -310,6 +322,8 @@ pub(super) struct LeagueReport {
     pub authentic_worker_cost: Option<AuthenticWorkerCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub laboratory_projection_cost: Option<LaboratoryProjectionCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laboratory_control_cost: Option<LaboratoryControlCost>,
     pub spawns: [SpawnRecord; 2],
     pub schedule: Vec<ScheduleRecord>,
     pub sides: [SideMetrics; 2],

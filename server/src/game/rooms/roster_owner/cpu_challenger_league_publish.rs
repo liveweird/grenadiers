@@ -6,7 +6,7 @@ use grenadiers_core::{
 
 use super::super::super::driver::Driver;
 use super::{
-    LaboratoryProjectionCost, LeagueCase, ScheduleRecord, execution_tick,
+    LaboratoryControlCost, LaboratoryProjectionCost, LeagueCase, ScheduleRecord, execution_tick,
     reactive_side::ReactiveSide, search_side::SearchSide, seat_name,
 };
 
@@ -20,6 +20,7 @@ pub(super) fn pair(
     physical_tick: Tick,
     schedule: &mut Vec<ScheduleRecord>,
     observations: &[grenadiers_core::cpu::Observation; 2],
+    mut control_cost: Option<&mut LaboratoryControlCost>,
 ) -> Result<(), String> {
     if observations
         .iter()
@@ -42,10 +43,16 @@ pub(super) fn pair(
         .as_mut()
         .map(|side| side.decide(&observations[case.reference_seat().index()]));
     if let (Some(side), Some(decision)) = (search, search_decision) {
-        side.apply(driver, decision, running_update, physical_tick)?;
+        let phase = control_cost
+            .as_mut()
+            .and_then(|cost| cost.apply_mut(side.seat()));
+        side.apply(driver, decision, running_update, physical_tick, phase)?;
     }
     if let (Some(side), Some(decision)) = (reactive, reactive_decision) {
-        side.apply(driver, decision, running_update, physical_tick)?;
+        let phase = control_cost
+            .as_mut()
+            .and_then(|cost| cost.apply_mut(side.seat()));
+        side.apply(driver, decision, running_update, physical_tick, phase)?;
     }
     Ok(())
 }

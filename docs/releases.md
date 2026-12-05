@@ -103,6 +103,21 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.65 — 2026-12-05
+
+Add opt-in physical-seat/policy accounting for laboratory decision application and lease checks,
+separating native actions/publications and diagnostic witness registration. Reuse existing decision
+timers without copying or retiming them. The [dated record](history/cpu-laboratory-control-cost-2026-12-05.md)
+retains boundaries, source/executable/image identities, frozen results and limits.
+
+- Measured source: `5f71a78da8747a9f3656310da5dd8f66b58b6fb9`; final changes are documentation only.
+- Affected debug/release suites, strict Clippy, repository and Linux checks pass; independent source
+  and data reviews accept boundary/error/cadence/parity coverage and the frozen results.
+- All 36 prior laboratory untimed reports and 24 native parity episodes match v1.3.64.
+- Production/preview/Compose and required image security gate pass; the full scan retains seventeen
+  unfixed HIGH/CRITICAL findings and zero secrets. Unchanged checks are explicitly reused.
+- Live Hard70 and retained best Search v1.3.55 remain unchanged; full resource acceptance is unclaimed.
+
 ## v1.3.64 — 2026-12-05
 
 Add opt-in physical-seat/policy recipient-projection accounting for Search/Reactive, excluding

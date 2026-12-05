@@ -48,10 +48,24 @@ fn boundary_records_rejected_manual_without_claiming_a_bomb_and_expires_the_leas
     });
 
     let first = boundary
-        .apply(&mut driver, proposal, sampled, observed_tick, &mut metrics)
+        .apply(
+            &mut driver,
+            proposal,
+            sampled,
+            observed_tick,
+            &mut metrics,
+            None,
+        )
         .unwrap();
     let second = boundary
-        .apply(&mut driver, proposal, sampled, observed_tick, &mut metrics)
+        .apply(
+            &mut driver,
+            proposal,
+            sampled,
+            observed_tick,
+            &mut metrics,
+            None,
+        )
         .unwrap();
     let notice = driver.runtime.settle_boundary([None; 4]).unwrap();
     if let Some(notice) = notice {
@@ -62,7 +76,13 @@ fn boundary_records_rejected_manual_without_claiming_a_bomb_and_expires_the_leas
         (state.running_updates(), state.tick())
     };
     boundary
-        .service_lease(&mut driver, running_updates, physical_tick, &mut metrics)
+        .service_lease(
+            &mut driver,
+            running_updates,
+            physical_tick,
+            &mut metrics,
+            None,
+        )
         .unwrap();
 
     assert!(first.movement_accepted && first.bomb_accepted);

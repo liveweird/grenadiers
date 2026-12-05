@@ -50,10 +50,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     adds per-seat polling, continuation preparation/commit and command bookkeeping, separating
     native output/fence/ID-provider operations and diagnostics. The [laboratory projection measurement](docs/history/cpu-laboratory-projection-cost-2026-12-05.md)
     adds Search/Reactive destination projections while excluding evaluator-only companion views.
-    Finish laboratory decision/history/lease coverage, per-update distributions and memory before
-    defining resource acceptance; these elapsed phases do not establish parity. The next bounded
-    slice is the remaining laboratory control-path accounting, preserving existing decision timers
-    and separating diagnostic/native operations. Monitor the remaining high strategic-refusal rate
+    The [laboratory control measurement](docs/history/cpu-laboratory-control-cost-2026-12-05.md)
+    adds decision application, accepted-history recording and lease checks with native/diagnostic
+    exclusions, retaining existing decision/history/planning timers. Finish per-update distributions
+    and memory before defining resource acceptance; these elapsed phases do not establish parity.
+    The next bounded slice is per-update resource distributions with explicit phase coverage,
+    preserving all current scopes and separating instrumentation overhead. Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

@@ -106,6 +106,11 @@ mod wait_metrics_runtime_tests;
 mod wait_metrics_tests;
 #[path = "cpu_challenger_league_worker_cost.rs"]
 mod worker_cost;
+#[path = "cpu_challenger_league_update_series.rs"]
+mod update_series;
+#[cfg(test)]
+#[path = "cpu_challenger_league_update_series_tests.rs"]
+mod update_series_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_worker_cost_tests.rs"]
 mod worker_cost_tests;

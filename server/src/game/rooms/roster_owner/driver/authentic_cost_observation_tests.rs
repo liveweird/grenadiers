@@ -45,18 +45,18 @@ fn observation_scope_reconciles_exact_gross_diagnostic_native_and_elapsed_cost()
 fn disabled_and_inactive_observation_scopes_do_not_call_any_clock() {
     let mut ledger = AuthenticCost::new();
     let calls = Cell::new(0);
-    let mut clock = || {
+    let clock = || {
         calls.set(calls.get() + 1);
         std::time::Instant::now()
     };
 
-    ledger.begin_observation_with(SeatId::One, &mut clock);
-    let native = ledger.begin_native_admission_with(SeatId::One, &mut clock);
-    ledger.finish_native_admission_with(SeatId::One, native, &mut clock);
-    ledger.finish_observation_with(ObservationExclusions::default(), &mut clock);
+    ledger.begin_observation_with(SeatId::One, clock);
+    let native = ledger.begin_native_admission_with(SeatId::One, clock);
+    ledger.finish_native_admission_with(SeatId::One, native, clock);
+    ledger.finish_observation_with(ObservationExclusions::default(), clock);
     ledger.enable([false, true, false, false]);
-    ledger.begin_observation_with(SeatId::One, &mut clock);
-    ledger.finish_observation_with(ObservationExclusions::default(), &mut clock);
+    ledger.begin_observation_with(SeatId::One, clock);
+    ledger.finish_observation_with(ObservationExclusions::default(), clock);
 
     assert_eq!(calls.get(), 0);
     let snapshot = ledger.take().unwrap();

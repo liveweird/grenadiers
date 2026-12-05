@@ -25,6 +25,8 @@ pub(super) struct RefugeFixture {
     pub controller: CpuController,
     pub planner: CpuPlanner,
     pub state: State,
+    #[cfg(feature = "cpu-experiments")]
+    pub last_route_command: grenadiers_core::cpu::survival::RouteCommand,
     settings: RoomSettings,
 }
 
@@ -116,6 +118,8 @@ fn queued_refuge_inner(
     state
         .step(&input(movement_direction(actual.movement), true))
         .unwrap();
+    #[cfg(feature = "cpu-experiments")]
+    let mut last_route_command = None;
     loop {
         let observation = observe(&state, settings, profile);
         assert!(controller.accept_observation(&observation));
@@ -126,6 +130,10 @@ fn queued_refuge_inner(
         match controller.poll_route_command(state.tick(), EPOCH) {
             Some(grenadiers_core::cpu::survival::RouteStatus::Submit(command)) => {
                 assert!(controller.commit_route_command(command));
+                #[cfg(feature = "cpu-experiments")]
+                {
+                    last_route_command = Some(command);
+                }
                 if command.movement() == grenadiers_core::cpu::MovementIntent::Stop {
                     controller.on_stop_admitted(state.tick());
                 } else {
@@ -142,6 +150,9 @@ fn queued_refuge_inner(
                     controller,
                     planner,
                     state,
+                    #[cfg(feature = "cpu-experiments")]
+                    last_route_command: last_route_command
+                        .expect("the refuge route must commit at least one command"),
                     settings,
                 };
             }

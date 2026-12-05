@@ -263,9 +263,9 @@ impl Driver {
             let seat = self.cpus[index].seat();
             let active = self.authentic_cost.begin_observation(seat);
             let clock = self.authentic_cost.observation_clock();
-            self.cpus[index].begin_observation_diagnostics(active, clock);
+            self.cpus[index].begin_controller_diagnostics(active, clock);
             let result = observe(self);
-            let diagnostics = self.cpus[index].take_observation_diagnostics();
+            let diagnostics = self.cpus[index].take_controller_diagnostics();
             self.authentic_cost.finish_observation(
                 super::super::authentic_cost::ObservationExclusions {
                     diagnostic_nanos: diagnostics.nanos,

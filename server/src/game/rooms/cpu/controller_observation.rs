@@ -41,13 +41,13 @@ impl CpuController {
         self.settled_stop_tick = None;
         self.committed_pulse = None;
         #[cfg(all(test, feature = "cpu-experiments"))]
-        let diagnostic = self.observation_diagnostics.begin();
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(all(test, feature = "cpu-experiments"))]
         {
             self.pulse_terminal_stop_authority = None;
         }
         #[cfg(all(test, feature = "cpu-experiments"))]
-        self.observation_diagnostics.finish(diagnostic);
+        self.controller_diagnostics.finish(diagnostic);
         self.committed_route = None;
         self.committed_contact = None;
         self.committed_route_epoch = None;
@@ -63,14 +63,14 @@ impl CpuController {
         self.continuation_fence_required = false;
         self.committed_teleporter = None;
         #[cfg(all(test, feature = "cpu-experiments"))]
-        let diagnostic = self.observation_diagnostics.begin();
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         {
             self.continuation_trace = super::continuation_types::ContinuationTrace::default();
             self.admission_trace = super::admission::AdmissionTrace::default();
         }
         #[cfg(all(test, feature = "cpu-experiments"))]
-        self.observation_diagnostics.finish(diagnostic);
+        self.controller_diagnostics.finish(diagnostic);
     }
 
     pub(in crate::game::rooms) fn accept_observation(&mut self, observation: &Observation) -> bool {

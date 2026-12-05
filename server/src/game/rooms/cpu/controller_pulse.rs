@@ -15,7 +15,7 @@ impl CpuController {
             .as_ref()?
             .validate(observation, current_tick);
         #[cfg(all(test, feature = "cpu-experiments"))]
-        let diagnostic = self.observation_diagnostics.begin();
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(all(test, feature = "cpu-experiments"))]
         {
             self.pulse_terminal_stop_authority = match status {
@@ -30,7 +30,7 @@ impl CpuController {
             };
         }
         #[cfg(all(test, feature = "cpu-experiments"))]
-        self.observation_diagnostics.finish(diagnostic);
+        self.controller_diagnostics.finish(diagnostic);
         if matches!(status, PulseStatus::Completed | PulseStatus::Invalidated) {
             self.committed_pulse = None;
             self.committed_contact = None;

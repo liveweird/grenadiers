@@ -77,7 +77,7 @@ impl CpuController {
                 .then_some(self.settled_stop_tick)
                 .flatten();
         #[cfg(all(test, feature = "cpu-experiments"))]
-        let diagnostic = self.observation_diagnostics.begin();
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         let invalidator = self
             .committed_route
@@ -89,20 +89,20 @@ impl CpuController {
             .as_ref()
             .is_some_and(CommittedRoute::requires_reactive_support);
         #[cfg(all(test, feature = "cpu-experiments"))]
-        self.observation_diagnostics.finish(diagnostic);
+        self.controller_diagnostics.finish(diagnostic);
         let status = self
             .committed_route
             .as_mut()?
             .observe_with_stop(observation, settled_stop_tick);
         #[cfg(all(test, feature = "cpu-experiments"))]
-        let diagnostic = self.observation_diagnostics.begin();
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         let plant = self
             .committed_route
             .as_ref()
             .and_then(CommittedRoute::plant_presence);
         #[cfg(all(test, feature = "cpu-experiments"))]
-        self.observation_diagnostics.finish(diagnostic);
+        self.controller_diagnostics.finish(diagnostic);
         if matches!(status, RouteStatus::Completed | RouteStatus::Invalidated) {
             let origin = (status == RouteStatus::Invalidated)
                 .then(|| self.committed_route.as_ref()?.escape_origin(observation))
@@ -113,7 +113,7 @@ impl CpuController {
             self.escape_origin_epoch = origin_epoch;
         }
         #[cfg(all(test, feature = "cpu-experiments"))]
-        let diagnostic = self.observation_diagnostics.begin();
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         self.route_trace.push(RouteTrace {
             tick: observation.parts().tick,
@@ -125,7 +125,7 @@ impl CpuController {
             escape_origin_after: self.escape_origin.is_some(),
         });
         #[cfg(all(test, feature = "cpu-experiments"))]
-        self.observation_diagnostics.finish(diagnostic);
+        self.controller_diagnostics.finish(diagnostic);
         Some(status)
     }
 
@@ -152,14 +152,20 @@ impl CpuController {
         } else {
             route.poll_command(current_tick, self.settled_stop_tick)
         };
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         let plant = self
             .committed_route
             .as_ref()
             .and_then(CommittedRoute::plant_presence);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.controller_diagnostics.finish(diagnostic);
         if matches!(status, RouteStatus::Completed | RouteStatus::Invalidated) {
             self.clear_route(status == RouteStatus::Invalidated);
         }
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         self.route_trace.push(RouteTrace {
             tick: current_tick,
@@ -170,6 +176,8 @@ impl CpuController {
             reactive_support: reactive,
             escape_origin_after: self.escape_origin.is_some(),
         });
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.controller_diagnostics.finish(diagnostic);
         Some(status)
     }
 
@@ -199,6 +207,8 @@ impl CpuController {
                 .as_mut()
                 .is_some_and(|route| route.commit_command(command))
         };
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let diagnostic = self.controller_diagnostics.begin();
         #[cfg(test)]
         self.route_trace.push(RouteTrace {
             tick: command.admission_tick(),
@@ -216,6 +226,8 @@ impl CpuController {
             reactive_support: reactive,
             escape_origin_after: self.escape_origin.is_some(),
         });
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.controller_diagnostics.finish(diagnostic);
         committed
     }
 

@@ -97,6 +97,23 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.49 — 2026-12-05
+
+Extend the optional challenger with origin-aware own-bomb hazards and fresh counter-bomb renewal.
+Preserve pending assisted turns using public heading, and validate observed recovery through every
+admitted hazard's retirement. Live Hard70 is unchanged; the development result does not qualify
+for promotion. See the [dated corrections and comparisons](history/cpu-own-contexts-2026-12-05.md).
+
+- Tested source: `cb6e77bb0531ec2fa4ec5958009ba49df2518c9b`; final edits update evidence only.
+- Image: `sha256:078f89027e489f17048d23d99e1e1119c056bba30b6bb1bb4440fe59c7c365e4`.
+  Server SHA-256: `6f880d2aa6e0b1c17a622e0bcf2cee124fd55ef098dedce397864b02736f7069`.
+- Native core debug/release 2,231 each, server 37 each; Linux full core 2,231/server 37;
+  strict lint/repository checks, independent integration/evidence review and exact 128-match
+  replay pass. Search scores 6/52/6 against the frozen reference's 10/46/8.
+- The rebuilt Linux/arm64 manifest is byte-identical to the accepted runtime. Reuse its native
+  multiplayer 2/2, isolated Kubernetes, ten unchanged assets and pinned scan with zero fixable
+  HIGH/CRITICAL findings. Frontend, dependency and default-policy evidence remains unchanged.
+
 ## v1.3.48 — 2026-12-05
 
 Complete the optional occupied-board model and recovery milestone: joint foreign hazards,

@@ -101,6 +101,36 @@ ignores; server 37/seven opt-in ignores each, strict workspace feature Clippy, r
 repository/source-size checks pass. Independent integration review is clear. Corrected-source
 comparison and image identities are recorded separately from the initial candidate below.
 
+## Corrected frozen comparison and release artifact
+
+Corrected source `cb6e77bb0531ec2fa4ec5958009ba49df2518c9b` has 6 wins/52 draws/6 losses, score
+0.500000, against Hard70's unchanged 10/46/8, score 0.515625. The independently recomputed paired
+difference is −0.015625; the eight-map 95% interval is
+[−0.10284868980579218, 0.07159868980579218]. The 128 episodes form 64 complete pairs, all terminal,
+uncensored, with exact shadow/replay, privacy, queue accounting and cadence. All 1,541 Rust hashes
+match immutable Git; all 64 Hard-focal episodes remain identical after excluding wall-clock fields.
+
+Relative to the initial candidate, map-23/Two/Hard and map-41/Two/Hard losses become draws, and
+map-31/Two/Hard becomes a win; map-29/One/Hard changes from draw to loss. Three duplicated loss
+families remain: map 11/One/Hard, 29/One/Hard and 37/Two/Hard. These trajectories do not establish
+unavoidable death. The 54 physical groups still comprise 44 groups of two and ten of four.
+Search places 1,108 bombs and collects 140 pickups, with 244,762 raw stationary updates.
+Promotion remains unsupported; retain the best measured variant and live Hard70.
+
+- Corrected report: `target/cpu-league-alignment49-development.json`, SHA-256
+  `d55b9b890ab5371fc4906dd14fe01df6922259641740ec0c3cc56e86817b7fd2`.
+- Frozen executable SHA-256: `0772739b572e92803512b33d26b133754675f89d60fef24f22b843eae50f89fa`.
+- Elapsed: 107.405 seconds with parallel image builds; no resource-parity claim.
+- Corrected Linux/arm64 release: full core 2,231/two ignored, server 37/seven ignored.
+- Corrected image index:
+  `sha256:078f89027e489f17048d23d99e1e1119c056bba30b6bb1bb4440fe59c7c365e4`.
+
+The rebuilt default product has the exact same Linux/arm64 manifest, configuration, layers and
+server binary as the accepted initial runtime below. Only index provenance differs. Reuse its
+native multiplayer, Kubernetes, asset and scanner acceptance for that identical platform payload;
+`target/cpu-alignment49-runtime-equivalence.json` verifies the digest chain. Corrected-source
+artifacts use `target/cpu-alignment49-*`; compact comparison metadata is retained separately.
+
 ## Initial candidate checks
 
 - Native core debug/release: 2,228 passed, two intentional ignores, each; challenger server:

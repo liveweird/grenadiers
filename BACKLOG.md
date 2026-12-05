@@ -38,9 +38,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     selection nor a positive movement prefix establishes stronger play. Preserve winning
     candidates, admitted escapes and safety/work limits. Compare future variants with the retained
     best, and require more than collection counts before selecting a candidate.
-  - Keep the retained best's map-29 loss unresolved: the first movement-only probe found no rescue.
-    Earlier decisions or other fixed action families remain untested. Do not infer inherent
-    unavoidability, reactive avoidability or self-bomb causality.
+  - Keep the retained best's map-29 loss unresolved: movement-only probes at ticks 8940 and
+    [8760](docs/history/cpu-earlier-movement-2026-12-06.md) found no rescue in their tested families.
+    The earlier trace exposes twelve alternating movements, then 65 strategic refusals beginning
+    before the rival bomb appears. Use this native witness to investigate candidate progress and
+    refusal before another policy change. Other windows/action families remain untested; do not
+    infer inherent unavoidability, reactive avoidability or self-bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

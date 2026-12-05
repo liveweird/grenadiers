@@ -15,10 +15,10 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.40 release](releases.md#v1340--2026-12-04).
-The [dated challenger reference record](history/cpu-challenger-reference-2026-12-04.md) covers
-independent review, clean-source optional feature tests, exact replay reports and the locally
-accepted image. Unchanged default-runtime, frontend, dependency and archived evidence is reused.
+The canonical release record is [v1.3.48 release](releases.md#v1348--2026-12-05).
+The [dated recovery record](history/cpu-supported-recovery-2026-12-05.md) covers independent
+source/result review, clean-source feature tests, exact replay reports, Linux and the locally
+accepted image. Unchanged frontend, dependency and default-policy evidence is reused.
 
 ## Historical fragment compatibility
 

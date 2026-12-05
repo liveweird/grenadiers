@@ -27,48 +27,26 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproducible weaknesses into bounded tuning or further combat/equipment tactics. Preserve
     real queued-driver progress regressions, both reference matrices, bounded planning work
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
-- [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve the current Hard70
-  bot as a frozen baseline and build an isolated challenger before changing live difficulty.
-  Follow the [approved experimental contract](docs/game/cpu-challenger.md).
-  - Delivered: fair reference harness, exact stepped Rust learning bridge, and the capped
-    three-seed local PPO pilot with independent frozen-checkpoint development comparison.
-    [Pilot evidence](docs/history/cpu-learning-pilot-2026-12-04.md) shows survival through idling,
-    no wins and no useful tactical improvement. The optional larger raw-PPO tranche is stopped;
-    live Hard70 remains unchanged.
-  - Delivered: bounded fair observation/history, fixed-point tactical model, joint full-cycle
-    bomb hypotheses, reachable farming goals, three-update committed-progress ranking and
-    revalidated escape programs for new plants and already observed hazards.
-    Promotion still requires the acceptance work below.
-  - Delivered: authentic-controller output sink, equal-delivery league and bounded policy/death
-    diagnostics. The 75-test candidate scores 0.5625 versus Hard70's 0.515625 on eight development
-    maps, with eight wins and no losses. Its gain is below five percentage points and its interval
-    crosses zero; [retained comparisons](docs/history/cpu-search-development-2026-12-04.md) do not
-    authorize promotion. Live Hard70 is unchanged.
-  - Candidate work: phase-correct joint prediction and retained planting for supported foreign
-    bombs/flames, with explicit admission restrictions and the original shared work ceiling.
-    Keep [draft PR #378](https://github.com/liveweird/grenadiers/pull/378) unmerged while the
-    remaining survival regressions are diagnosed; prepared version 1.3.48 is not a published release.
-    The extended candidate is rejected: 2 wins/14 draws/48 losses, score 0.140625 versus Hard70's
-    0.515625. Preserve the 75-test variant as the best measured search result and diagnose the
-    extended policy's deaths before widening mechanics or training more. See the
-    [retained comparison](docs/history/cpu-search-development-2026-12-04.md).
-    The proven premature-win seam is fixed: all own plants now require an independent full
-    escape/safety suffix, with terminal value snapshotted and the full work cap preserved.
-    The [corrected 128-episode comparison](docs/history/cpu-own-bomb-safety-2026-12-05.md)
-    improves Search to 4 wins/56 draws/4 losses, score 0.500000 versus Hard70's 0.515625.
-    Exact map 17 now survives to a natural timeout draw. Diagnose the four remaining losses
-    before widening mechanics; the best retained 75-test variant remains stronger in this screen.
-  - Generalize origin-aware occupied contexts to existing own bombs before relying on
-    extra-capacity pickup pressure; preserve real accepted-input binding and complete escapes.
+- [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
+  the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
+  The [offline model/recovery milestone](docs/history/cpu-supported-recovery-2026-12-05.md)
+  passes engineering acceptance but not promotion gates; map 37 remains a tactical limitation.
+  - Add longer, chain-aware escapes for the map-37 counter-bomb shielding tactic. Require a
+    real-engine oracle first, retain canonical requested fuses, and replace the conservative
+    early-chain refusal only with agreed branch evidence and fresh observed revalidation.
+  - Generalize origin-aware occupied contexts to existing own bombs within the same two-bomb
+    limit. Public non-overlapping own bombs are hazards; origin overlap requires exact accepted
+    placement/public matching, and grace ends permanently on exit. Preserve complete escapes,
+    the 65,536-unit ceiling and validated fallback on partial/exhausted attempts.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics
     and isolated resource measurement before candidate freeze and untouched held-out evaluation.
     Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.
   - Revisit learning through a separately measured action abstraction, visible-progress reward
-    or curriculum variant after the search comparison. Item/mob/four-player curriculum remains
-    deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
+    or curriculum variant. The larger raw-PPO tranche is stopped; item/mob/four-player curriculum
+    remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
   - Promote search, learned policy or a hybrid only after held-out improvement within the
-    runtime budget. Retain ordinary validated inputs, fair observations and accepted-input
-    replay; do not inherit every conservative heuristic veto blindly.
+    runtime budget. Retain the best measured search variant and frozen Hard70, ordinary validated
+    inputs, fair observations and accepted-input replay. Do not tune against cold held-out maps.
 - [parked] **Campaign stages and PvE progression.** Revisit after arena multiplayer and
   lair mobs; a campaign remains separate from the confirmed arena environment features.
 

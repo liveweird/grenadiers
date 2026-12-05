@@ -40,9 +40,9 @@ does not prove complete tape identity; do not treat seed labels alone as indepen
 Hard70 focal remains 30/56/10. Search pickups fall 174→172 and bombs 1,678→1,674. The outcome
 changes are three case keys: a win becomes a draw against Hard70 on map17, a draw becomes
 a win against Standard62 on map29, and a win becomes a draw against reactive v2 on map29.
-Each repeats across simulation labels. Known directional stationary updates fall to 68,294,
-but unknown waits rise to 103,120/1,017,778 controllable updates (10.132%); longest known span
-remains 51. These partial metrics do not establish a universal stall improvement.
+Each repeats across simulation labels. Non-exempt stationary updates fall 69,908→68,294,
+but unknown waits rise to 103,120/1,017,778 controllable updates (10.132%); longest non-exempt
+stationary span remains 51. These partial metrics do not establish a universal stall improvement.
 
 The combined map-clustered score difference versus Hard70 is −0.072917, development interval
 [−0.131066, −0.014768]. Known-map evidence is exploratory. The hypothesis did not improve

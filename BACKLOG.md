@@ -29,10 +29,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [chain-escape milestone](docs/history/cpu-chain-escapes-2026-12-05.md)
-  passes its defined engineering checks but not playing-strength promotion gates.
-  - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics
-    and isolated resource measurement before candidate freeze and untouched held-out evaluation.
+  The [expanded league milestone](docs/history/cpu-reactive-league-2026-12-05.md)
+  passes its engineering checks but exposes a high-refusal reactive reference; it does not
+  establish useful aggressive-opponent coverage or playing-strength promotion.
+  - Diagnose the first reactive policy's refusal failure and freeze a distinct v2 identity
+    before its comparison. Keep the v1 source/binary/report intact. Then complete
+    non-exempt stall/avoidable-death metrics and isolated resource measurement before candidate
+    freeze and untouched held-out evaluation.
     Include Search's chosen plant, expected chain, renewal and phase diagnostics; authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game
     map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,

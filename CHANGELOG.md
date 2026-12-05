@@ -4,7 +4,7 @@
 
 ## 1.3.51 — 2026-12-05
 
-- Add a frozen independent reactive/aggressive opponent to the offline equal-delivery league, reusing ordinary input admission and reporting each reference separately. Live Hard70 is unchanged.
+- Add three-opponent offline league infrastructure, shared ordinary input admission, frozen source/binary identity and per-reference reporting. Preserve the first reactive policy's high-refusal result as negative evidence; live Hard70 is unchanged.
 
 ## 1.3.50 — 2026-12-05
 

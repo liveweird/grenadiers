@@ -338,6 +338,7 @@ It plants only with a complete nominal escape and confirms physical placement be
 own-bomb origin grace. Its conservative heuristic follower does not promise safety against all
 future rival actions. The older clock-driven reference remains an input-boundary fixture.
 See [ADR 0034](../decisions/0034-reactive-league-opponent.md) for the frozen policy and work limits.
+A frozen reference identity establishes reproducibility, not aggressiveness or playing strength.
 Pair contenders on complete case keys, aggregate within maps and expose duplicate physical
 trajectories instead of treating seed labels as independence. Keep cold held-out maps untouched
 until candidate freeze. This laboratory still requires authentic production-worker integration,
@@ -352,9 +353,10 @@ the earlier asymmetric capability screen; its results
 must not be treated as equal-delivery league evidence.
 
 Current laboratory fields disclose raw stationary updates separately from non-exempt stalls.
-Search and reactive cost include decision/history ingestion and planning; authentic cost covers worker execution
+Search and reactive cost include decision/history ingestion and planning; authentic cost covers
+worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Continuation counters describe authentic references; they do not measure Search's chain usage.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated chain-escape comparison](../history/cpu-chain-escapes-2026-12-05.md) for retained evidence.
+[dated expanded-league comparison](../history/cpu-reactive-league-2026-12-05.md) for retained evidence.

@@ -10,7 +10,7 @@ use super::recovery::{
 use super::scene::TacticalScene;
 use super::scoring::score;
 use super::search::Completed;
-use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
+use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
 const HOLD_UPDATES: u8 = 3;
 
 #[derive(Clone, Copy)]
@@ -21,6 +21,7 @@ pub(super) struct HazardAnchor {
     pub(super) placed_at: Tick,
     pub(super) retire_at: Tick,
     pub(super) retain: bool,
+    pub(super) observed_bomb: Option<crate::game::EntityId>,
 }
 
 pub(super) fn search_observed(
@@ -75,6 +76,7 @@ pub(super) fn search_scenario(
                 execution_tick,
                 direction,
                 anchor.retain,
+                anchor.observed_bomb,
                 goal,
                 &mut terrain,
                 work,
@@ -122,6 +124,7 @@ pub(super) fn search_scenario(
                 execution_tick,
                 bend.root,
                 anchor.retain,
+                anchor.observed_bomb,
                 goal,
                 &mut terrain,
                 work,
@@ -157,6 +160,7 @@ fn complete_candidate(
     execution_tick: Tick,
     direction: Direction,
     retain: bool,
+    observed_bomb: Option<crate::game::EntityId>,
     goal: StrategicGoal,
     terrain: &mut TerrainCache,
     work: &mut WorkBudget,
@@ -205,14 +209,16 @@ fn complete_candidate(
         Err(error) => return Err(error),
     };
     diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
+    let proposal = Proposal {
+        intent: Intent::moving(direction),
+        hold_ticks: HOLD_UPDATES,
+        execution_tick,
+    };
     Ok(Some(Completed {
         score: scored,
-        proposal: Proposal {
-            intent: Intent::moving(direction),
-            hold_ticks: HOLD_UPDATES,
-            execution_tick,
-        },
+        proposal,
         continuation: retain.then_some(continuation),
+        selected: SelectedProgramDiagnostic::observed(proposal, continuation, observed_bomb),
     }))
 }
 
@@ -269,7 +275,7 @@ fn continuation(
         end_at,
         retire_at,
         expected_detonation: None,
-        observed_bomb: None,
+        observed_bomb: anchor.observed_bomb,
         speed: scene.own.speed,
         initial_residual: scene.residual,
     })
@@ -355,6 +361,7 @@ pub(super) fn hazard_anchor(
             placed_at: bomb.placed_at,
             retire_at,
             retain: true,
+            observed_bomb: Some(bomb.id),
         })
     } else {
         let flame = flame_anchor.ok_or(NoPlan::UnsupportedScene)?;
@@ -365,6 +372,7 @@ pub(super) fn hazard_anchor(
             placed_at: execution_tick,
             retire_at,
             retain: false,
+            observed_bomb: None,
         })
     }
 }

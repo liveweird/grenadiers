@@ -5,11 +5,15 @@ use grenadiers_core::{
 
 use super::super::super::driver::Driver;
 use super::super::{ChallengerController, ControllerDecision, search::SearchController};
-use super::{SideMetrics, diagnostics::Collector, input::HumanActionBoundary};
+use super::{
+    SideMetrics, diagnostics::Collector, input::HumanActionBoundary,
+    program::SearchProgramDiagnostics,
+};
 
 pub(super) struct SearchSide {
     controller: SearchController,
     boundary: HumanActionBoundary,
+    program_diagnostics: SearchProgramDiagnostics,
     pub(super) metrics: SideMetrics,
     diagnostics: Option<Collector>,
 }
@@ -19,6 +23,7 @@ impl SearchSide {
         Self {
             controller: SearchController::default(),
             boundary: HumanActionBoundary::new(seat),
+            program_diagnostics: SearchProgramDiagnostics::default(),
             metrics: SideMetrics::default(),
             diagnostics: diagnostic_limit.map(|limit| Collector::new(limit, seat)),
         }
@@ -30,20 +35,22 @@ impl SearchSide {
         let decision = self.controller.decide(observation, self.boundary.history());
         let controller_elapsed_nanos =
             u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        if let Some(diagnostics) = &mut self.diagnostics {
-            diagnostics.decision(
-                observation,
-                decision,
-                self.controller.last_core_diagnostics_for_test(),
-                self.controller.last_continuation_for_test(),
-            );
-        }
         self.metrics.controller_time_nanos = Some(
             self.metrics
                 .controller_time_nanos
                 .unwrap_or(0)
                 .saturating_add(controller_elapsed_nanos),
         );
+        let core = self.controller.last_core_diagnostics_for_test();
+        self.program_diagnostics.record(core);
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.decision(
+                observation,
+                decision,
+                core,
+                self.controller.last_continuation_for_test(),
+            );
+        }
         decision
     }
 
@@ -59,6 +66,7 @@ impl SearchSide {
         target.lease_stops = self.metrics.lease_stops;
         target.fallback_stops = self.metrics.fallback_stops;
         target.refusals = self.metrics.refusals;
+        target.search_program_diagnostics = Some(self.program_diagnostics);
         target.decisions = self.metrics.decisions;
         target.controller_work = self.metrics.controller_work;
         target.controller_time_nanos = self.metrics.controller_time_nanos;

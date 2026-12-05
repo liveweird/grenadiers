@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from cpu_league_contract import validate_reactive_side, validate_schedule
+from cpu_league_programs import program_totals, validate_program_side
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +67,7 @@ def source_identity() -> dict[str, Any]:
     inputs = [ROOT / name for name in (
         "Cargo.toml", "Cargo.lock", "core/Cargo.toml", "server/Cargo.toml",
         "rust-toolchain.toml", "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py",
+        "scripts/cpu_league_programs.py",
     )]
     return {"commit": commit, "dirty": False,
             "rustFiles": {str(path.relative_to(ROOT)): sha256(path) for path in rust_sources},
@@ -177,8 +179,10 @@ def validate_report(report: dict[str, Any]) -> None:
     if report.get("controllerRngFingerprints") != expected_rng:
         raise ValueError("league controller RNG manifest drifted")
     if reactive:
-        validate_reactive_side(reference_side)
+        validate_reactive_side(reference_side, publication_count=len(report["schedule"]) // 2)
     for index, side in enumerate(report["sides"]):
+        validate_program_side(side, expected=focal == "search" and index == focal_index,
+                              publication_count=len(report["schedule"]) // 2)
         if not (reactive and index == 1 - focal_index) and "controllerRefusalReasons" in side:
             raise ValueError("non-reactive refusal-reason attribution is dishonest")
     attribution = str(report.get("controllerCostAttribution"))
@@ -274,6 +278,8 @@ def summarize(reports: list[dict[str, Any]], *, by_reference: bool = True) -> di
             "fullEpisodeQueueWork": sum(report["queue"]["work"] for report in selected),
             "fullEpisodeQueueTimeNanos": sum(report["queue"]["timeNanos"] for report in selected),
         }
+        if focal == "search":
+            by_focal[focal]["searchProgramDiagnostics"] = program_totals(focal_sides)
     pairs: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = defaultdict(dict)
     for report in reports:
         pairs[pair_key(report)][report["focal"]] = report
@@ -355,7 +361,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise ValueError("league binary changed during measurement")
     require_frozen_source(source)
     measurement = {
-        "schemaVersion": 2, "suite": "development-equal-delivery-league",
+        "schemaVersion": 3, "suite": "development-equal-delivery-league",
         "status": "development evidence; not promotion evidence",
         "profile": "release" if args.release else "debug",
         "source": source,

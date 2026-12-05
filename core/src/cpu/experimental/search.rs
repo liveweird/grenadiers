@@ -2,6 +2,7 @@ use crate::cpu::{BombKnowledge, Intent, ManualIntent, Observation, WorkBudget};
 use crate::game::{Direction, Tick};
 
 use super::continuation_binding::bind_plant_continuation;
+use super::diagnostics::requested_detonation;
 use super::long_escape::long_straight_program;
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
@@ -13,7 +14,9 @@ use super::rollout::rollout_branch;
 use super::scenario_build::{ScenarioCache, build_owned_scenario};
 use super::scene::TacticalScene;
 use super::scoring::{Score, score};
-use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
+use super::{
+    Diagnostics, EscapeContinuation, NoPlan, Proposal, RenewalDiagnostic, SelectedProgramDiagnostic,
+};
 
 const HOLD_UPDATES: u8 = 3;
 
@@ -22,6 +25,7 @@ pub(super) struct Completed {
     pub(super) score: Score,
     pub(super) proposal: Proposal,
     pub(super) continuation: Option<EscapeContinuation>,
+    pub(super) selected: SelectedProgramDiagnostic,
 }
 
 pub(super) fn search(
@@ -46,6 +50,10 @@ pub(super) fn search(
             work,
             &mut diagnostics,
         );
+        diagnostics.renewal = match proposal {
+            Ok(_) => RenewalDiagnostic::Accepted,
+            Err(error) => RenewalDiagnostic::Refused(error),
+        };
         if proposal.is_ok()
             && continuation.placed_at < continuation.started_at
             && let Ok(completed) = search_inner(
@@ -58,9 +66,14 @@ pub(super) fn search(
             )
             && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
         {
+            diagnostics.selected = Some(completed.selected);
             diagnostics.work_spent = work.spent() - before;
             return (Ok(completed.proposal), completed.continuation, diagnostics);
         }
+        diagnostics.selected = proposal.ok().map(|proposal| {
+            let requested = requested_detonation(observation, continuation);
+            SelectedProgramDiagnostic::retained(proposal, continuation, requested)
+        });
         diagnostics.work_spent = work.spent() - before;
         return (proposal, Some(continuation), diagnostics);
     }
@@ -77,6 +90,7 @@ pub(super) fn search(
         .as_ref()
         .ok()
         .and_then(|completed| completed.continuation);
+    diagnostics.selected = result.as_ref().ok().map(|completed| completed.selected);
     let proposal = result.map(|completed| completed.proposal);
     (proposal, continuation, diagnostics)
 }
@@ -359,14 +373,24 @@ fn evaluate(
         }
         OwnProgram::Move(_) | OwnProgram::Plant(_) => None,
     };
+    let proposal = Proposal {
+        intent,
+        hold_ticks: HOLD_UPDATES,
+        execution_tick,
+    };
+    let selected = SelectedProgramDiagnostic::fresh_for(
+        observation,
+        proposal,
+        program,
+        &branches,
+        continuation,
+        scene.own.id,
+    )?;
     Ok(Some(Completed {
         score,
-        proposal: Proposal {
-            intent,
-            hold_ticks: HOLD_UPDATES,
-            execution_tick,
-        },
+        proposal,
         continuation,
+        selected,
     }))
 }
 

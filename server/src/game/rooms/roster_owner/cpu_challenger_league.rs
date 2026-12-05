@@ -8,6 +8,8 @@ use serde::Serialize;
 mod cases;
 #[path = "cpu_challenger_league_diagnostics.rs"]
 mod diagnostics;
+#[path = "cpu_challenger_league_diagnostics_format.rs"]
+mod diagnostics_format;
 #[cfg(test)]
 #[path = "cpu_challenger_league_diagnostics_tests.rs"]
 mod diagnostics_tests;
@@ -16,6 +18,8 @@ mod input;
 #[cfg(test)]
 #[path = "cpu_challenger_league_input_tests.rs"]
 mod input_tests;
+#[path = "cpu_challenger_league_program.rs"]
+mod program;
 #[path = "cpu_challenger_league_publish.rs"]
 mod publish;
 #[path = "cpu_challenger_league_reactive.rs"]
@@ -118,6 +122,8 @@ pub(super) struct SideMetrics {
     pub refusals: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub controller_refusal_reasons: Option<ControllerRefusalReasons>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_program_diagnostics: Option<program::SearchProgramDiagnostics>,
     pub decisions: u64,
     pub alive_updates: u64,
     pub raw_stationary_updates: u64,

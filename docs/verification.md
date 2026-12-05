@@ -15,8 +15,8 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.52 release](releases.md#v1352--2026-12-05).
-The [dated reactive-reference record](history/cpu-reactive-resilience-2026-12-05.md) covers independent
+The canonical release record is [v1.3.53 release](releases.md#v1353--2026-12-05).
+The [dated Search-diagnostics record](history/cpu-search-diagnostics-2026-12-05.md) covers independent
 source/result review, clean-source feature tests, exact replay reports, Linux and the locally
 accepted image. Unchanged frontend, dependency and default-policy evidence is reused.
 

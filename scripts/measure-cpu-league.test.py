@@ -18,6 +18,12 @@ SPEC.loader.exec_module(MODULE)
 REFERENCES = (
     "hard-v70-authentic-driver", "standard-v62-authentic-driver", "aggressive-reactive-v2",
 )
+PROGRAM_COUNTERS = (
+    "decisionsWithCoreDiagnostics", "selectionMove", "selectionPlant",
+    "selectionObservedRecovery", "selectionRetained", "noSelection",
+    "boundEarlyDetonationPredictions", "renewalAttempted", "renewalAccepted", "renewalRefused",
+    "commandRoot", "commandTurn", "commandStopTail", "commandUnknown",
+)
 
 
 def report(focal, arena, seat, simulation, reference):
@@ -87,6 +93,10 @@ def report(focal, arena, seat, simulation, reference):
             "controllerRefusalReasons": {"unsupportedScene": 0, "strategic": 0,
                                          "workExhausted": 0, "boundaryOther": 0},
         })
+    for side in value["sides"]:
+        side["decisions"] = 2
+    if focal == "search":
+        value["sides"][focal_index]["searchProgramDiagnostics"] = dict.fromkeys(PROGRAM_COUNTERS, 0)
     return value
 
 
@@ -112,9 +122,18 @@ def output(reports, passed=1):
 assert len(MODULE.parse_reports(output(REPORTS))) == 192
 assert MODULE.summarize(REPORTS)["completeTerminalPairs"] == 96
 assert set(MODULE.REFERENCES) == set(REFERENCES)
+programs = copy.deepcopy(REPORTS)
+programs[0]["sides"][0]["searchProgramDiagnostics"].update({
+    "decisionsWithCoreDiagnostics": 2, "selectionPlant": 1,
+    "noSelection": 1, "boundEarlyDetonationPredictions": 1,
+    "renewalAttempted": 2, "renewalAccepted": 1, "renewalRefused": 1,
+    "commandRoot": 1, "commandUnknown": 1,
+})
+assert len(MODULE.parse_reports(output(programs))) == 192
+assert MODULE.summarize(programs)["byFocal"]["search"]["searchProgramDiagnostics"]["selectionPlant"] == 1
 classified = copy.deepcopy(REPORTS)
-classified[-1]["sides"][0]["refusals"] = 7
-classified[-1]["sides"][0]["controllerRefusalReasons"]["strategic"] = 7
+classified[-1]["sides"][0]["refusals"] = 2
+classified[-1]["sides"][0]["controllerRefusalReasons"]["strategic"] = 2
 assert len(MODULE.parse_reports(output(classified))) == 192
 
 # Opposite per-reference effects must remain visible when the combined score ties.
@@ -152,6 +171,22 @@ def rejected(mutator, expected):
 
 
 rejected(lambda values: values.pop(), "missing or duplicated")
+rejected(lambda values: values[0]["sides"][0].pop("searchProgramDiagnostics"), "dishonest")
+rejected(lambda values: values[0]["sides"][0]["searchProgramDiagnostics"].pop("selectionPlant"), "dishonest")
+for name in ("selectionMove", "renewalAccepted", "commandRoot", "boundEarlyDetonationPredictions"):
+    rejected(lambda values, name=name: values[0]["sides"][0]["searchProgramDiagnostics"].__setitem__(name, 1), "dishonest")
+for value in (-1, False, 0.5):
+    rejected(lambda values, value=value: values[0]["sides"][0]["searchProgramDiagnostics"].__setitem__("selectionMove", value), "dishonest")
+rejected(lambda values: values[-1]["sides"][0].__setitem__("searchProgramDiagnostics", None), "dishonest")
+rejected(lambda values: values[0]["sides"][1].__setitem__("searchProgramDiagnostics", {}), "dishonest")
+rejected(lambda values: values[0]["sides"][0].__setitem__("decisions", 3), "dishonest")
+rejected(lambda values: values[-1]["sides"][0].__setitem__("decisions", 3), "dishonest")
+rejected(lambda values: values[0]["sides"][0]["searchProgramDiagnostics"].update({
+    "decisionsWithCoreDiagnostics": 4, "selectionMove": 4, "commandRoot": 4,
+}), "dishonest")
+rejected(lambda values: values[0]["sides"][0]["searchProgramDiagnostics"].update({
+    "decisionsWithCoreDiagnostics": 1, "noSelection": 1, "commandRoot": 1,
+}), "dishonest")
 rejected(lambda values: values.__setitem__(-1, copy.deepcopy(values[-2])), "missing or duplicated")
 rejected(lambda values: values[-1].__setitem__("focalSeat", "one"), "rotation")
 rejected(lambda values: values[-1]["controllerIdentities"].__setitem__(0, "wrong"), "profile")
@@ -214,7 +249,8 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
     root = Path(temporary)
     paths = ("core/src/lib.rs", "server/src/lib.rs", "Cargo.toml", "Cargo.lock",
              "core/Cargo.toml", "server/Cargo.toml", "rust-toolchain.toml",
-             "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py")
+             "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py",
+             "scripts/cpu_league_programs.py")
     for name in paths:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,7 +265,7 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
         assert frozen["dirty"] is False
         assert set(frozen["rustFiles"]) == {"core/src/lib.rs", "server/src/lib.rs"}
         for name in ("core/src/lib.rs", "Cargo.lock", "scripts/measure-cpu-league.py",
-                     "scripts/cpu_league_contract.py"):
+                     "scripts/cpu_league_contract.py", "scripts/cpu_league_programs.py"):
             path = root / name
             path.write_text("mutated input\n")
             try:

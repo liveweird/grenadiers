@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.53 — 2026-12-05
+
+- Expose selected experimental Search programs, expected chain timing and renewal phases without changing policy decisions.
+
 ## 1.3.52 — 2026-12-05
 
 - Prevent the optional reactive opponent from stalling at cramped spawns when a safe bomb escape is not yet available. Preserve complete planting escapes under a distinct frozen v2 identity.

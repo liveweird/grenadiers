@@ -97,6 +97,23 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.55 — 2026-12-05
+
+Add bounded non-plant approach-and-turn candidates to the offline Search experiment after supported
+baseline planning finds no returnable candidate. Preserve the existing work/survival limits and
+ordinary three-update admission. See the [dated acceptance](history/cpu-approach-turn-2026-12-05.md).
+
+- Tested source: `3ee70ec053ad0ae6370ea5c6d7c9d00c6239a873`; final edits update docs only.
+- Image: `sha256:3fa51cf759e91e356251bc010c89175af429a85f736c23da879992338a7a1976`.
+  Server SHA-256: `814d47049074d2a316acab3e31634049cdc8f16a5928a61e17650e0b2f9bf6f1`.
+- Native debug/release and Linux: experimental 150 and challenger 76/7 each pass. Default workspace,
+  strict lint/repository checks, two native browser cases, JSON API health/readiness, Kubernetes,
+  unchanged assets and zero HIGH/CRITICAL scan findings pass.
+- All 96 reference-only episodes match outside four typed timing fields. Search changes eight
+  trajectory entries and improves 10/82/4→10/84/2 W/D/L; the map-37 result is one physical case
+  repeated under two seeds. Complete summary/raw validation passes.
+- Search remains behind Hard70 at 30/56/10. Live Hard70 is unchanged; no held-out or promotion claim.
+
 ## v1.3.54 — 2026-12-05
 
 Separate admission-associated finite waits, directional stationarity and unknown Stops in the

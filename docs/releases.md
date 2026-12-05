@@ -97,6 +97,22 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.50 — 2026-12-05
+
+Add a bounded longer planting escape and retain explicit early-chain timing through fresh
+observations. Canonical requested fuses and live Hard70 are unchanged. See the
+[dated chain-escape acceptance](history/cpu-chain-escapes-2026-12-05.md).
+
+- Tested source: `4e27982b366bb6308f0290eda54c03e3ce0b423c`; subsequent merges/edits update docs only.
+- Image: `sha256:6e3a6c99daf9cb1229d33f5fcbc87703269b6f7c8ab35ec6655cd3cdc7987dc6`.
+  Server SHA-256: `8e042dc783f82a0f2a71f859bdc638825e8b49fa783ce766aeadc30549b573b6`.
+- Native core debug/release 2,243 each, server 37 each; Linux full core 2,243/server 37;
+  strict lint/repository checks, independent integration/evidence review and exact 128-match
+  replay pass. Native multiplayer 2/2, isolated Kubernetes and pinned zero-fixable-HIGH/CRITICAL
+  scan pass on the accepted image. Ten assets equal v1.3.49.
+- Search scores 6/54/4, tying the frozen reference's aggregate score. The full-game map-37 case
+  remains a loss; the authored oracle proves a tactic, not universal survival or promotion.
+
 ## v1.3.49 — 2026-12-05
 
 Extend the optional challenger with origin-aware own-bomb hazards and fresh counter-bomb renewal.

@@ -7,7 +7,8 @@ use crate::game::{BlastKind, CellId, Direction, EntityId, PickupKind, Position, 
 use super::Diagnostics;
 use super::pair::MovementOrder;
 use super::program::{BendProgram, OwnProgram, RivalProgram};
-use super::rollout::{BranchResult, ScenarioCache, build_scenario, rollout_branch};
+use super::rollout::{BranchResult, rollout_branch};
+use super::scenario_build::{ScenarioCache, build_scenario};
 use super::scene::TacticalScene;
 use super::tests::{confirmed_history, observation, rebuild};
 

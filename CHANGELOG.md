@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.50 — 2026-12-05
+
+- Add a bounded longer experimental planting escape with explicit chain-detonation binding and fresh observed-hazard revalidation. Live Hard70 is unchanged.
+
 ## 1.3.49 — 2026-12-05
 
 - Extend the offline CPU model with origin-aware own-bomb hazards and accepted placement matching, preserving canonical planting commitments and the shared work ceiling. Live Hard70 is unchanged.

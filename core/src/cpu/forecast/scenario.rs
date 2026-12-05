@@ -149,6 +149,21 @@ impl ScenarioForecast {
             .find_map(|(id, at)| (*id == placement.id).then_some(*at)))
     }
 
+    pub(crate) fn observed_detonation(
+        &self,
+        id: crate::game::EntityId,
+        work: &mut WorkBudget,
+    ) -> Result<Option<Tick>, ForecastFailure> {
+        let removals = self.hazards.evolution().bomb_removal_changes();
+        take(
+            work,
+            u32::try_from(removals.len()).map_err(|_| ForecastFailure::WorkExhausted)?,
+        )?;
+        Ok(removals
+            .iter()
+            .find_map(|(candidate, at)| (*candidate == id).then_some(*at)))
+    }
+
     pub(crate) fn from_observed(
         observation: &Observation,
         hazards: HazardForecast,

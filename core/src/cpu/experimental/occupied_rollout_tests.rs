@@ -17,7 +17,8 @@ use super::duel::DuelMotion;
 use super::pair::MovementOrder;
 use super::placement::resolve_placements;
 use super::program::{BendProgram, OwnProgram, RivalProgram, retreat_direction};
-use super::rollout::{ScenarioCache, build_scenario, rollout_branch};
+use super::rollout::rollout_branch;
+use super::scenario_build::{ScenarioCache, build_scenario};
 use super::scene::TacticalScene;
 use super::tests::{confirmed_history, observation, rebuild};
 

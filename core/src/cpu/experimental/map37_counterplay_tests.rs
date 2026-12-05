@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::cpu::MovementIntent;
 use crate::game::arena::{ARENA_CELL_COUNT, ARENA_HEIGHT, ARENA_WIDTH};
 use crate::game::{
     ActorInit, Arena, BombTrigger, CellId, Direction, EntityId, InputAction, PickupKind, Position,
@@ -8,8 +9,8 @@ use crate::game::{
 
 use super::tests::observation;
 
-const OWN: SeatId = SeatId::Two;
-const RIVAL: SeatId = SeatId::One;
+pub(super) const OWN: SeatId = SeatId::Two;
+pub(super) const RIVAL: SeatId = SeatId::One;
 
 #[test]
 fn map37_counter_bomb_chains_early_and_shortens_the_incoming_blast() {
@@ -77,7 +78,7 @@ fn map37_counter_bomb_chains_early_and_shortens_the_incoming_blast() {
     assert_eq!(counter.result(), None);
 }
 
-fn fixture() -> State {
+pub(super) fn fixture() -> State {
     let mut terrain = [Terrain::Floor; ARENA_CELL_COUNT];
     for row in 0..ARENA_HEIGHT {
         for column in 0..ARENA_WIDTH {
@@ -231,6 +232,15 @@ fn actor(id: u32, seat: SeatId, position: Position, heading: Direction) -> Actor
 }
 
 fn step_tape(state: &mut State, place: bool, end: Tick) -> StepReport {
+    step_tape_with_stop(state, place, end, Tick(6_982))
+}
+
+pub(super) fn step_tape_with_stop(
+    state: &mut State,
+    place: bool,
+    end: Tick,
+    own_stop: Tick,
+) -> StepReport {
     let mut last = None;
     while state.tick() < end && state.result().is_none() {
         let next = Tick(state.tick().0 + 1);
@@ -261,7 +271,7 @@ fn step_tape(state: &mut State, place: bool, end: Tick) -> StepReport {
                 action: InputAction::Press(Direction::West),
             });
         }
-        if next == Tick(6_982) {
+        if next == own_stop {
             inputs.push(SeatInput {
                 seat: OWN,
                 action: InputAction::Clear,
@@ -275,4 +285,45 @@ fn step_tape(state: &mut State, place: bool, end: Tick) -> StepReport {
         "declared tape terminated the round early"
     );
     last.expect("tape advances at least one update")
+}
+
+pub(super) fn apply_three_controller(state: &mut State, movement: MovementIntent, bomb: bool) {
+    for offset in 0..3 {
+        if state.result().is_some() {
+            return;
+        }
+        let next = Tick(state.tick().0 + 1);
+        let mut inputs = Vec::new();
+        if offset == 0 {
+            inputs.push(SeatInput {
+                seat: OWN,
+                action: match movement {
+                    MovementIntent::Direction(direction) => InputAction::Press(direction),
+                    MovementIntent::Stop => InputAction::Clear,
+                },
+            });
+            if bomb {
+                inputs.push(SeatInput {
+                    seat: OWN,
+                    action: InputAction::PlaceBomb,
+                });
+            }
+        }
+        if next == Tick(6_898) {
+            inputs.push(SeatInput {
+                seat: RIVAL,
+                action: InputAction::Press(Direction::North),
+            });
+        } else if next == Tick(6_922) {
+            inputs.push(SeatInput {
+                seat: RIVAL,
+                action: InputAction::Clear,
+            });
+            inputs.push(SeatInput {
+                seat: RIVAL,
+                action: InputAction::Press(Direction::West),
+            });
+        }
+        state.step(&inputs).unwrap();
+    }
 }

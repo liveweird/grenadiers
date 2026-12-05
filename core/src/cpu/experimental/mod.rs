@@ -1,6 +1,7 @@
 //! Offline-only bounded challenger over fair CPU observations.
 
 mod continuation;
+mod continuation_binding;
 mod continuation_history;
 mod damage;
 mod duel;
@@ -8,14 +9,17 @@ mod foreign_recovery;
 mod grace;
 mod hazard;
 mod history;
+mod long_escape;
 mod motion;
 mod navigation;
 mod pair;
 mod placement;
 mod program;
 mod recovery;
+mod renewal_scenario;
 mod rival_grace_history;
 mod rollout;
+mod scenario_build;
 mod scene;
 mod scoring;
 mod search;
@@ -121,7 +125,11 @@ pub fn decide(
 #[cfg(test)]
 mod bend_motion_tests;
 #[cfg(test)]
+mod chain_continuation_history_tests;
+#[cfg(test)]
 mod commitment_tests;
+#[cfg(test)]
+mod continuation_binding_tests;
 #[cfg(test)]
 mod continuation_tests;
 #[cfg(test)]
@@ -136,6 +144,10 @@ mod grace_tests;
 mod history_budget_tests;
 #[cfg(test)]
 mod joint_forecast_tests;
+#[cfg(test)]
+mod long_escape_tests;
+#[cfg(test)]
+mod map37_chain_escape_tests;
 #[cfg(test)]
 mod map37_counterplay_tests;
 #[cfg(test)]
@@ -160,6 +172,8 @@ mod owned_context_executability_tests;
 mod program_tests;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod renewal_chain_tests;
 #[cfg(test)]
 mod rival_grace_history_tests;
 #[cfg(test)]

@@ -185,6 +185,8 @@ fn off_center_north_plant_renews_while_public_heading_is_still_west() {
         switch_at: Tick(9_604),
         end_at: Tick(9_604),
         retire_at: Tick(9_754),
+        expected_detonation: None,
+        observed_bomb: None,
         speed: crate::game::SpeedLevel::Base,
         initial_residual: 36,
     };

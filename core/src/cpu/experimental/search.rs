@@ -1,13 +1,16 @@
 use crate::cpu::{BombKnowledge, Intent, ManualIntent, Observation, WorkBudget};
 use crate::game::{Direction, Tick};
 
+use super::continuation_binding::bind_plant_continuation;
+use super::long_escape::long_straight_program;
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
 use super::program::{
     BendProgram, OwnProgram, RivalProgram, bend_program, retreat_direction, root_direction,
 };
 use super::recovery::{search_continuation, stationary_program_progresses};
-use super::rollout::{BranchResult, ScenarioCache, build_owned_scenario, rollout_branch};
+use super::rollout::rollout_branch;
+use super::scenario_build::{ScenarioCache, build_owned_scenario};
 use super::scene::TacticalScene;
 use super::scoring::{Score, score};
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
@@ -236,7 +239,24 @@ fn evaluate_root(
     let OwnProgram::Plant(root) = program else {
         return Ok(None);
     };
-    let Some(bend) = bend_program(observation, scene, root, work)? else {
+    if let Some(bend) = bend_program(observation, scene, root, work)?
+        && let Some(completed) = evaluate(
+            observation,
+            scene,
+            empty,
+            execution_tick,
+            OwnProgram::BentPlant(bend),
+            retreat,
+            goal,
+            cache,
+            terrain,
+            work,
+            diagnostics,
+        )?
+    {
+        return Ok(Some(completed));
+    }
+    let Some(long) = long_straight_program(observation, scene, root, work)? else {
         return Ok(None);
     };
     evaluate(
@@ -244,7 +264,7 @@ fn evaluate_root(
         scene,
         empty,
         execution_tick,
-        OwnProgram::BentPlant(bend),
+        OwnProgram::BentPlant(long),
         retreat,
         goal,
         cache,
@@ -326,7 +346,13 @@ fn evaluate(
     }
     let continuation = match program {
         OwnProgram::BentPlant(bend) => {
-            match continuation(branches.as_slice(), scene, execution_tick, bend)? {
+            match bind_plant_continuation(
+                observation,
+                branches.as_slice(),
+                scene,
+                execution_tick,
+                bend,
+            )? {
                 Some(continuation) => Some(continuation),
                 None => return Ok(None),
             }
@@ -347,54 +373,4 @@ fn evaluate(
 fn has_observed_hazards(observation: &Observation) -> bool {
     matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
         || !observation.parts().flames.is_empty()
-}
-
-pub(super) fn continuation(
-    branches: &[BranchResult],
-    scene: &TacticalScene,
-    execution_tick: Tick,
-    bend: super::program::BendProgram,
-) -> Result<Option<EscapeContinuation>, NoPlan> {
-    let Some(cell) = branches.first().and_then(|branch| branch.own_bomb_cell) else {
-        return Ok(None);
-    };
-    let Some(range) = branches.first().and_then(|branch| branch.own_bomb_range) else {
-        return Ok(None);
-    };
-    if branches.iter().any(|branch| {
-        branch.own_bomb_cell != Some(cell)
-            || branch.own_bomb_range != Some(range)
-            || branch.own_speed_changed_during_escape
-    }) {
-        return Ok(None);
-    }
-    Ok(Some(EscapeContinuation {
-        owner: scene.own.id,
-        bomb_cell: cell,
-        bomb_range: range,
-        placed_at: execution_tick,
-        started_at: execution_tick,
-        root: bend.root,
-        turn: bend.turn,
-        switch_at: Tick(
-            execution_tick
-                .0
-                .checked_add(u64::from(bend.switch_offset))
-                .ok_or(NoPlan::UnsupportedScene)?,
-        ),
-        end_at: Tick(
-            execution_tick
-                .0
-                .checked_add(u64::from(bend.end_offset))
-                .ok_or(NoPlan::UnsupportedScene)?,
-        ),
-        retire_at: Tick(
-            execution_tick
-                .0
-                .checked_add(222)
-                .ok_or(NoPlan::UnsupportedScene)?,
-        ),
-        speed: scene.own.speed,
-        initial_residual: scene.residual,
-    }))
 }

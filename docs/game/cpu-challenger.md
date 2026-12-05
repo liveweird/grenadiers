@@ -256,12 +256,28 @@ A new plant is refused if its first publication would still require unproved liv
 recipient/foreign-bomb or living rival/own-bomb overlap. Dead actors require no renewable grace.
 
 Occupied plant roots retain a cadence-aligned 60-update movement program and a stop tail through
-flame expiry. Canonical detonation, common placement/range and unchanged escape speed are required
-for binding; early-chain commitments are refused. Continue, Counter and Stationary must each
+flame expiry. When existing alternatives fail, at most one longer straight candidate per root
+targets known floor `bomb_range + 1` cells away. It requires a centered transverse coordinate,
+an unchanged first-update placement cell, charged clear-corridor checks and exact speed/residual
+travel rounded upward to three updates, with `60 < end_offset <= 180`.
+
+Common placement/range, unchanged escape speed and common actual detonation are required for
+binding. Continue, Counter and Stationary must each
 complete under both movement priorities. Prefix-only stationary checks cannot prove a later
 escape will remain unblocked. Owned programs may deliberately wait behind cover when both model
 orders also predict no immediate progress; intentional Stop remains valid. Only complete work is
 scored within the original shared ceiling, and the validated recovery survives partial attempts.
+
+An early-chain commitment stores its expected actual detonation separately from the requested
+canonical fuse. Actual detonation must follow the first public placement observation, precede
+or equal the canonical deadline, and occur after the movement portion ends. Full flame retirement
+must fit the validated horizon. Each fresh renewal matches the public bomb's canonical identity
+and recomputes its chain time by observed ID. A changed prediction or premature disappearance
+invalidates the commitment. At/after expected detonation, a still-present or structurally
+reidentified anchor is refused; absence can enter the validated Stop tail while unrelated
+hazards remain. Every command still revalidates current hazards through retirement. Canonical
+commitments keep their existing behavior. A publication at retirement ends the commitment before
+the following execution tick can overrun its lifetime. See the [chain-time decision](../decisions/0033-cpu-chain-aware-escapes.md).
 
 A predicted rival death cannot certify an unfinished own-bomb escape. For a new own plant,
 retain the nominal terminal value separately and continue the committed own escape against the
@@ -329,6 +345,7 @@ must not be treated as equal-delivery league evidence.
 Current laboratory fields disclose raw stationary updates separately from non-exempt stalls.
 Search cost includes decision/history work; authentic reference cost covers worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
+Continuation counters describe authentic references; they do not measure Search's chain usage.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated own-context comparison](../history/cpu-own-contexts-2026-12-05.md) for retained evidence.
+[dated chain-escape comparison](../history/cpu-chain-escapes-2026-12-05.md) for retained evidence.

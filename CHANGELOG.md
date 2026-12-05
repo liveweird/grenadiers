@@ -5,6 +5,7 @@
 ## 1.3.62 — 2026-12-05
 
 - Add opt-in per-seat observation and publication-time route-renewal costs, separating diagnostics and native input admission while preserving live CPU behavior.
+- Replace the yanked pin-project-lite 0.2.17 lock entry with compatible 0.2.19, preserving the dependency gate.
 
 ## 1.3.61 — 2026-12-05
 

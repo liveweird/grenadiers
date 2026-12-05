@@ -1,16 +1,16 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::AtomicBool,
     mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
 };
 use std::thread::{self, JoinHandle};
 
 use grenadiers_core::cpu::{
-    CpuRng, Observation, WorkBudget,
+    CpuRng, Observation,
     forecast::ObservedHazardMemory,
     policy::UtilityMemory,
     routing::ContinuationCertificate,
-    survival::{PlantEscapeOrigin, SurvivalPlan, TerminalRefugeHandoff, WORK_ALLOWANCE},
+    survival::{PlantEscapeOrigin, SurvivalPlan, TerminalRefugeHandoff},
 };
 use grenadiers_core::game::Tick;
 use grenadiers_core::room::CpuPolicy;
@@ -20,9 +20,11 @@ const QUEUE_CAPACITY: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JobStatus {
     Delivered,
-    Cancelled,
+    CancelledBeforePlan,
+    CancelledAfterPlan,
     Failed,
-    Dropped,
+    DroppedFull,
+    DroppedDisconnected,
 }
 
 #[cfg(test)]
@@ -100,6 +102,8 @@ impl PlanResult {
 }
 
 pub(super) struct PlanJob {
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(super) origin: Option<WorkerOrigin>,
     pub(super) policy: CpuPolicy,
     pub(super) observation: Observation,
     pub(super) memory: UtilityMemory,
@@ -118,6 +122,8 @@ struct PlannerInner {
     _receiver: Arc<Mutex<Receiver<PlanJob>>>,
     #[cfg(test)]
     trace: Arc<Mutex<PumpReport>>,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    worker_cost: Mutex<Option<WorkerCostLedger>>,
 }
 
 impl Drop for PlannerInner {
@@ -169,6 +175,8 @@ impl CpuPlanner {
                 _receiver: receiver,
                 #[cfg(test)]
                 trace,
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                worker_cost: Mutex::new(None),
             }),
         })
     }
@@ -194,60 +202,34 @@ impl CpuPlanner {
     }
 
     #[cfg(test)]
-    pub(in crate::game::rooms) fn pump_for_test(&self, limit: usize) -> PumpReport {
-        self.pump_for_test_inspecting(limit, |_| {})
-    }
-
-    #[cfg(test)]
-    pub(in crate::game::rooms) fn pump_for_test_inspecting(
-        &self,
-        limit: usize,
-        mut inspect: impl FnMut(PlanningBasis<'_>),
-    ) -> PumpReport {
-        assert!(
-            self.inner
-                .workers
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_empty(),
-            "only a zero-worker planner may be pumped"
-        );
-        let mut report = PumpReport::default();
-        for _ in 0..limit.min(QUEUE_CAPACITY) {
-            let job = self
-                .inner
-                ._receiver
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .try_recv();
-            let job = match job {
-                Ok(job) => job,
-                Err(
-                    std::sync::mpsc::TryRecvError::Empty
-                    | std::sync::mpsc::TryRecvError::Disconnected,
-                ) => break,
-            };
-            inspect(PlanningBasis {
-                policy: &job.policy,
-                observation: &job.observation,
-                memory: &job.memory,
-                hazard_memory: &job.hazard_memory,
-                settled_stop_tick: job.settled_stop_tick,
-                rng: &job.rng,
-                escape_origin: job.escape_origin.as_ref(),
-            });
-            record(&mut report, execute_job(job, true, None));
-        }
-        report
-    }
-
-    #[cfg(test)]
     pub(in crate::game::rooms) fn trace_for_test(&self) -> PumpReport {
         self.inner
             .trace
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(in crate::game::rooms) fn enable_worker_cost_for_experiment(
+        &self,
+        profiles: [Option<grenadiers_core::room::CpuProfile>; 4],
+    ) -> Result<(), ()> {
+        self.inner.enable_worker_cost(profiles)
+    }
+
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(in crate::game::rooms) fn take_worker_cost_for_experiment(
+        &self,
+    ) -> Option<WorkerCostSnapshot> {
+        self.inner.take_worker_cost()
+    }
+
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(in crate::game::rooms) fn disable_worker_cost_for_experiment(
+        &self,
+    ) -> Option<WorkerCostSnapshot> {
+        self.inner.disable_worker_cost()
     }
 }
 
@@ -261,7 +243,12 @@ fn worker_loop(receiver: &Arc<Mutex<Receiver<PlanJob>>>) {
         let Ok(job) = job else {
             return;
         };
-        let _ = execute_job(job, false);
+        let _ = execute_job(
+            job,
+            false,
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            None,
+        );
     }
 }
 
@@ -275,7 +262,13 @@ fn worker_loop(receiver: &Arc<Mutex<Receiver<PlanJob>>>, trace: &Arc<Mutex<PumpR
         let Ok(job) = job else {
             return;
         };
-        let result = execute_job(job, true, None);
+        let result = execute_job(
+            job,
+            true,
+            None,
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            None,
+        );
         record(
             &mut trace.lock().unwrap_or_else(|error| error.into_inner()),
             result,
@@ -284,113 +277,35 @@ fn worker_loop(receiver: &Arc<Mutex<Receiver<PlanJob>>>, trace: &Arc<Mutex<PumpR
 }
 
 #[cfg(test)]
-fn record(
-    report: &mut PumpReport,
-    (status, spent, intent, planner_time): (
-        JobStatus,
-        u32,
-        Option<grenadiers_core::cpu::Intent>,
-        Option<std::time::Duration>,
-    ),
-) {
-    report.dequeued += 1;
-    report.planner_times.extend(planner_time);
-    match status {
-        JobStatus::Delivered => report.delivered += 1,
-        JobStatus::Cancelled => report.cancelled += 1,
-        JobStatus::Failed => report.failed += 1,
-        JobStatus::Dropped => report.dropped += 1,
-    }
-    report.work.push(spent);
-    report.planned_intents_by_job.push(intent);
-    report.planned_intents.extend(intent);
-}
-
-fn execute_job(
-    mut job: PlanJob,
-    measure: bool,
-    #[cfg(test)] inspect: Option<&mut dyn FnMut(PlannedResultWitness<'_>)>,
-) -> (
-    JobStatus,
-    u32,
-    Option<grenadiers_core::cpu::Intent>,
-    Option<std::time::Duration>,
-) {
-    if !job.live.load(Ordering::Acquire) {
-        return (JobStatus::Cancelled, 0, None, None);
-    }
-    let mut work = WorkBudget::new(WORK_ALLOWANCE);
-    #[cfg(test)]
-    let rng_draws_before = job.rng.draws();
-    #[cfg(test)]
-    let rng_before = job.rng.clone();
-    let started = measure.then(std::time::Instant::now);
-    let planned = plan::plan(&mut job, &mut work);
-    let Ok(outcome) = planned else {
-        return (
-            JobStatus::Failed,
-            work.spent(),
-            None,
-            started.map(|value| value.elapsed()),
-        );
-    };
-    #[cfg(test)]
-    if let Some(inspect) = inspect {
-        let (plan, has_contact) = match &outcome {
-            WorkerPlan::Ordinary { plan, contact } => (Some(plan.as_ref()), contact.is_some()),
-            WorkerPlan::Continuation(_)
-            | WorkerPlan::TeleporterStep(_)
-            | WorkerPlan::NoReplacement => (None, false),
-        };
-        inspect(PlannedResultWitness {
-            basis: PlanningBasis {
-                policy: &job.policy,
-                observation: &job.observation,
-                memory: &job.memory,
-                hazard_memory: &job.hazard_memory,
-                settled_stop_tick: job.settled_stop_tick,
-                rng: &job.rng,
-                escape_origin: job.escape_origin.as_ref(),
-            },
-            rng_before: &rng_before,
-            plan,
-            has_contact,
-            work_spent: work.spent(),
-            rng_draws_before,
-            rng_draws_after: job.rng.draws(),
-        });
-    }
-    let planner_time = started.map(|value| value.elapsed());
-    let intent = match &outcome {
-        WorkerPlan::Ordinary { plan, .. } => Some(plan.control.intent),
-        WorkerPlan::Continuation(_) => None,
-        WorkerPlan::TeleporterStep(_) => None,
-        WorkerPlan::NoReplacement => None,
-    };
-    let escape_origin = job.escape_origin;
-    if !job.live.load(Ordering::Acquire) {
-        return (JobStatus::Cancelled, work.spent(), intent, planner_time);
-    }
-    let status = if job
-        .result
-        .try_send(PlanResult {
-            outcome,
-            basis: job.observation,
-            rng: job.rng,
-            escape_origin,
-        })
-        .is_ok()
-    {
-        JobStatus::Delivered
-    } else {
-        JobStatus::Dropped
-    };
-    (status, work.spent(), intent, planner_time)
-}
-
-#[cfg(test)]
 #[path = "worker_witness.rs"]
 mod witness;
+
+#[cfg(test)]
+#[path = "worker_pump.rs"]
+mod pump;
+
+#[path = "worker_execution.rs"]
+mod execution;
+use execution::execute_job;
+
+#[cfg(test)]
+use execution::record;
+
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "worker_cost.rs"]
+mod cost;
+#[cfg(all(test, feature = "cpu-experiments"))]
+use cost::WorkerCostLedger;
+#[cfg(all(test, feature = "cpu-experiments"))]
+pub(in crate::game::rooms) use cost::WorkerOrigin;
+#[cfg(all(test, feature = "cpu-experiments"))]
+pub(in crate::game::rooms::cpu) use cost::{
+    ClockStep, install_worker_cost_clock_for_test, install_worker_cost_clock_steps_for_test,
+};
+#[cfg(all(test, feature = "cpu-experiments"))]
+pub(in crate::game::rooms) use cost::{
+    SeatWorkerCost, SuccessfulDequeueCost, WorkerCostSnapshot, WorkerExecutionCost,
+};
 
 #[path = "worker_plan.rs"]
 mod plan;

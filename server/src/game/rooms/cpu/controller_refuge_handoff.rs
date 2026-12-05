@@ -7,6 +7,8 @@ use grenadiers_core::game::{EntityId, Tick};
 
 use super::{AcceptedPlan, CpuController, Pending};
 use crate::game::rooms::cpu::worker::PlanJob;
+#[cfg(all(test, feature = "cpu-experiments"))]
+use crate::game::rooms::cpu::worker::WorkerOrigin;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AttemptIdentity {
@@ -91,6 +93,11 @@ impl CpuController {
         let (sender, receiver) = sync_channel(1);
         let live = Arc::new(AtomicBool::new(true));
         let job = PlanJob {
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            origin: Some(WorkerOrigin {
+                seat: self.cpu_seat,
+                profile: self.profile,
+            }),
             policy: self.profile.policy,
             observation,
             memory,

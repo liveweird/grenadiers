@@ -50,6 +50,22 @@ pub(super) fn queued_refuge() -> RefugeFixture {
 }
 
 pub(super) fn queued_refuge_for(profile: CpuProfile) -> RefugeFixture {
+    queued_refuge_inner(
+        profile,
+        #[cfg(feature = "cpu-experiments")]
+        false,
+    )
+}
+
+#[cfg(feature = "cpu-experiments")]
+pub(super) fn queued_refuge_with_worker_cost(profile: CpuProfile) -> RefugeFixture {
+    queued_refuge_inner(profile, true)
+}
+
+fn queued_refuge_inner(
+    profile: CpuProfile,
+    #[cfg(feature = "cpu-experiments")] measure_worker_cost: bool,
+) -> RefugeFixture {
     let (mut state, settings) = state(profile);
     for _ in 0..48 {
         state.step(&input(Some(Direction::North), false)).unwrap();
@@ -57,6 +73,12 @@ pub(super) fn queued_refuge_for(profile: CpuProfile) -> RefugeFixture {
     state.step(&input(None, false)).unwrap();
     let basis = observe(&state, settings, profile);
     let planner = CpuPlanner::without_workers();
+    #[cfg(feature = "cpu-experiments")]
+    if measure_worker_cost {
+        let mut profiles = [None; 4];
+        profiles[CPU.index()] = Some(profile);
+        planner.enable_worker_cost_for_experiment(profiles).unwrap();
+    }
     let mut controller =
         CpuController::new(planner.clone(), CPU, WORLD.room_instance, [30; 32], profile);
     assert!(controller.accept_observation(&basis));

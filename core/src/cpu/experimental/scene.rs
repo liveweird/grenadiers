@@ -158,7 +158,7 @@ impl TacticalScene {
         });
         let residual = if let Some(continuation) = history.continuation() {
             continuation
-                .residual_at(parts.tick, own.position, own.speed)
+                .residual_at(parts.tick, own.position, own.heading, own.speed)
                 .ok_or(SceneError::UnconfirmedStop)?
         } else {
             history

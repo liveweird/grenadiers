@@ -41,6 +41,13 @@ or rival overlap of a newly planted own bomb, needs separate evidence. For this 
 plant candidates whose modeled first publication needs either unsupported overlap. This is a
 model-support restriction; native bomb placement rules remain unchanged.
 
+Pending turn alignment retains the actor's public actual heading. Use that heading's centerline
+when validating a known movement residual; the requested direction can differ until alignment
+finishes. For observed recovery, separate the original anchor's provenance from validation
+lifetime. Cover all admitted bomb timers and visible flame expiries, keep a candidate past normal
+earlier-anchor disappearance, and require fresh paid validation within its stored retirement.
+A newly later hazard cannot silently extend that proof. New-plant binding remains exact.
+
 ## Acceptance
 
 - Convert the real-engine refusal/death reproduction to require successful renewal and physical

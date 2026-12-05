@@ -1,4 +1,4 @@
-use crate::cpu::{BombKnowledge, MovementIntent};
+use crate::cpu::{BombKnowledge, MovementIntent, ObservedBombTrigger, ObservedFlame};
 use crate::game::{EntityId, Tick};
 
 use super::history::{History, Record};
@@ -40,7 +40,8 @@ impl History {
         tick: Tick,
         owner: EntityId,
         bombs: &BombKnowledge,
-        visible_flames: bool,
+        flames: &[ObservedFlame],
+        flame_ticks: Option<u64>,
     ) {
         if let Some(active) = self.active_continuation {
             let cadence_matches = self
@@ -58,7 +59,7 @@ impl History {
                 || !admission_matches
                 || (active.placed_at == active.started_at && owner != active.owner)
                 || tick > active.retire_at
-                || !hazard_matches(active, bombs, visible_flames)
+                || !hazard_matches(active, tick, bombs, flames, flame_ticks)
             {
                 self.clear_active_continuation();
             } else {
@@ -131,14 +132,51 @@ impl History {
 
 fn hazard_matches(
     continuation: EscapeContinuation,
+    tick: Tick,
     bombs: &BombKnowledge,
-    visible_flames: bool,
+    flames: &[ObservedFlame],
+    flame_ticks: Option<u64>,
 ) -> bool {
     let BombKnowledge::Visible(bombs) = bombs else {
         return false;
     };
+    if continuation.placed_at < continuation.started_at {
+        let Some(flame_ticks) = flame_ticks else {
+            return false;
+        };
+        let mut latest = None;
+        for bomb in bombs {
+            let ObservedBombTrigger::Timed {
+                remaining_ticks,
+                paused: false,
+            } = bomb.trigger
+            else {
+                return false;
+            };
+            let Some(retire_at) = tick
+                .0
+                .checked_add(u64::from(remaining_ticks))
+                .and_then(|tick| tick.checked_add(flame_ticks))
+                .map(Tick)
+            else {
+                return false;
+            };
+            latest = Some(latest.map_or(retire_at, |current: Tick| current.max(retire_at)));
+        }
+        for flame in flames {
+            let Some(retire_at) = tick
+                .0
+                .checked_add(u64::from(flame.remaining_ticks))
+                .map(Tick)
+            else {
+                return false;
+            };
+            latest = Some(latest.map_or(retire_at, |current: Tick| current.max(retire_at)));
+        }
+        return latest.is_some_and(|latest| latest <= continuation.retire_at);
+    }
     if bombs.is_empty() {
-        return visible_flames;
+        return !flames.is_empty();
     }
     bombs.iter().any(|bomb| {
         bomb.owner == continuation.owner

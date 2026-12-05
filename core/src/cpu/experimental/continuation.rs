@@ -33,16 +33,17 @@ impl EscapeContinuation {
         self,
         tick: Tick,
         position: Position,
+        heading: Direction,
         speed: SpeedLevel,
     ) -> Option<u16> {
         if speed != self.speed || tick < self.started_at || tick > self.retire_at {
             return None;
         }
         let movement = self.movement_at(tick);
-        let MovementIntent::Direction(direction) = movement else {
+        let MovementIntent::Direction(_) = movement else {
             return Some(0);
         };
-        let centered_transverse = match direction {
+        let centered_transverse = match heading {
             Direction::North | Direction::South => position.x.rem_euclid(UNITS_PER_CELL),
             Direction::East | Direction::West => position.y.rem_euclid(UNITS_PER_CELL),
         } == UNITS_PER_CELL / 2;

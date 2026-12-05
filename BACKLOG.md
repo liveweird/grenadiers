@@ -29,11 +29,15 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [Search-diagnostics milestone](docs/history/cpu-search-diagnostics-2026-12-05.md)
+  The [finite-wait milestone](docs/history/cpu-finite-waits-2026-12-05.md)
   passes its engineering checks with projected report parity; it does not establish
   playing-strength promotion. Preserve both frozen reference revisions.
-  - Complete admission-associated finite-wait/non-exempt stationary classification, bounded
-    avoidable-death witnesses and isolated resource measurement before candidate
+  - Test bounded non-plant approach-then-turn Search candidates against the
+    [map-37 representability finding](docs/history/cpu-map37-escape-2026-12-05.md), retaining
+    existing survival/admission checks and work limits. Physical tape success alone does not
+    prove robust avoidability or justify promotion.
+  - Complete ineffective-cycle measurement, bounded death-intervention witnesses and isolated
+    resource measurement before candidate
     freeze and untouched held-out evaluation. Monitor the remaining high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only

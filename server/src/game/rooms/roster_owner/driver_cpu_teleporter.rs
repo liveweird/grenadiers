@@ -63,7 +63,7 @@ impl Driver {
                 if is_stop {
                     // This real clear is the event sealed by the Stop token,
                     // including when the redundant mailbox Stop is rejected.
-                    self.runtime.stop_seat_inputs(seat);
+                    self.fence_seat_inputs(seat);
                     #[cfg(test)]
                     trace(TeleporterOwnerTrace::Stop {
                         runtime_tick: tick,
@@ -115,7 +115,7 @@ impl Driver {
         let seat = self.cpus[index].seat();
         let epoch = self.runtime.lifecycle().round_attempt();
         let result = self.submit_cpu_output(seat, epoch, RosterAction::Movement(None));
-        self.runtime.stop_seat_inputs(seat);
+        self.fence_seat_inputs(seat);
         #[cfg(test)]
         trace(TeleporterOwnerTrace::Fence {
             runtime_tick: self.runtime.lifecycle().tick(),

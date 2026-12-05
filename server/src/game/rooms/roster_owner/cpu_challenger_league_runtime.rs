@@ -23,6 +23,7 @@ pub(super) fn run(
     case: LeagueCase,
     update_cap: u64,
     diagnostic_limit: Option<usize>,
+    finite_wait_metrics_enabled: bool,
 ) -> Result<LeagueReport, String> {
     validate_case(case)?;
     let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
@@ -75,6 +76,9 @@ pub(super) fn run(
         random_fill,
         controllers,
     );
+    if finite_wait_metrics_enabled {
+        driver.enable_wait_witnesses_for_experiment();
+    }
     if !driver.cpus.is_empty() {
         driver
             .enable_human_cpu_output_for_experiment()
@@ -110,6 +114,8 @@ pub(super) fn run(
     let mut action_counts = super::trace::ActionCounts::default();
     let mut trajectory_hash = fixture::TRAJECTORY_HASH_OFFSET;
     let mut continuation_timing = [fixture::FirstContinuationTiming::default(); 4];
+    let mut wait_metrics =
+        finite_wait_metrics_enabled.then(super::wait_metrics::WaitMetricCollector::default);
 
     for _ in 0..update_cap {
         let state = driver.runtime.state_for_test().unwrap();
@@ -144,6 +150,10 @@ pub(super) fn run(
             &mut action_counts,
         )?;
         fixture::pump_queue(&planner, &mut queue, &mut sides);
+        let wait_starts = wait_metrics
+            .as_mut()
+            .map(|metrics| metrics.capture(driver.runtime.state_for_test().unwrap()))
+            .transpose()?;
         driver
             .tick(Instant::now())
             .map_err(|error| format!("league driver tick: {error:?}"))?;
@@ -156,6 +166,9 @@ pub(super) fn run(
             &mut action_counts,
         )?;
         fixture::pump_queue(&planner, &mut queue, &mut sides);
+        if let (Some(metrics), Some(starts)) = (wait_metrics.as_mut(), wait_starts) {
+            metrics.observe(&driver, starts);
+        }
         super::trace::observe_step(&driver, search.as_mut(), &mut sides, &mut previous)?;
         fixture::hash_physical_state(
             &mut trajectory_hash,
@@ -214,6 +227,14 @@ pub(super) fn run(
         sides[seat.index()].final_x = position.x;
         sides[seat.index()].final_y = position.y;
     }
+    let wait_metric_start_capture_time_nanos = wait_metrics
+        .as_ref()
+        .map(|metrics| metrics.start_capture_time_nanos);
+    if let Some(metrics) = wait_metrics {
+        for seat in [SeatId::One, SeatId::Two] {
+            sides[seat.index()].finite_wait_metrics = Some(metrics.sides[seat.index()].clone());
+        }
+    }
     let terminal = state.result().is_some();
     let identities = fixture::physical_identities(case);
     let rng = fixture::physical_rng_fingerprints(case);
@@ -237,6 +258,11 @@ pub(super) fn run(
         controller_cost_attribution: cost_attribution(case),
         controller_cost_coverage: cost_coverage(case),
         non_exempt_stall_metrics_available: false,
+        finite_wait_metrics_available: finite_wait_metrics_enabled,
+        wait_metric_cost_coverage: finite_wait_metrics_enabled.then_some(
+            "start capture measures native next-update freeze plus actor identity/position/alive reads once per update; per-side evaluator time measures resulting actor reads, receipt/witness lookup and classification; excludes admission and authority-tracker overhead, Driver.tick and controller work",
+        ),
+        wait_metric_start_capture_time_nanos,
         spawns,
         schedule,
         sides,

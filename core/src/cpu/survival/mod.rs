@@ -17,6 +17,8 @@ mod continuation_selection_v62;
 mod corner_refuges;
 mod deadline;
 mod execution;
+#[cfg(feature = "cpu-experiments")]
+mod finite_wait;
 mod joint_refuge;
 mod joint_refuge_geometry;
 mod lair_planner;
@@ -91,6 +93,8 @@ pub use corner_refuges::{
     plan_hard_farm_yield_v59_with_origin,
 };
 pub use execution::{CommittedPulse, PulseStatus};
+#[cfg(feature = "cpu-experiments")]
+pub use finite_wait::FiniteStopAuthority;
 pub use lair_planner::{LairSurvivalPlan, plan_lairs, plan_lairs_with_origin};
 #[doc(hidden)]
 pub use lair_v23::{

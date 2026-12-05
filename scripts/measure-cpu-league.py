@@ -19,6 +19,7 @@ from typing import Any
 
 from cpu_league_contract import validate_reactive_side, validate_schedule
 from cpu_league_programs import program_totals, validate_program_side
+from cpu_league_waits import report_sides, validate_wait_report, wait_totals
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,6 +69,7 @@ def source_identity() -> dict[str, Any]:
         "Cargo.toml", "Cargo.lock", "core/Cargo.toml", "server/Cargo.toml",
         "rust-toolchain.toml", "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py",
         "scripts/cpu_league_programs.py",
+        "scripts/cpu_league_waits.py",
     )]
     return {"commit": commit, "dirty": False,
             "rustFiles": {str(path.relative_to(ROOT)): sha256(path) for path in rust_sources},
@@ -156,8 +158,8 @@ def validate_report(report: dict[str, Any]) -> None:
     accounted = sum(queue.get(name, -EXPECTED_REPORTS) for name in
                     ("delivered", "cancelled", "failed", "dropped"))
     terminal, censored = report.get("terminal"), report.get("censored")
-    focal_side = report.get("sides", [None, None])[focal_index]
-    reference_side = report.get("sides", [None, None])[1 - focal_index]
+    sides = report_sides(report)
+    focal_side, reference_side = sides[focal_index], sides[1 - focal_index]
     if (report.get("shadowExact") is not True or report.get("replayExact") is not True
             or report.get("emptyCpuProvenance") is not True
             or report.get("cpuActions") != 0
@@ -170,6 +172,7 @@ def validate_report(report: dict[str, Any]) -> None:
             or re.fullmatch(r"[0-9a-f]{16}", str(report.get("physicalSubsetFingerprint"))) is None):
         raise ValueError("league replay, queue, schedule, censor, or trajectory evidence failed")
     validate_schedule(report)
+    validate_wait_report(report)
     if report.get("referenceSeed") != 31 or report.get("focalSeed") != 47:
         raise ValueError("league controller RNG manifest drifted")
     reactive = reference == REACTIVE
@@ -280,6 +283,8 @@ def summarize(reports: list[dict[str, Any]], *, by_reference: bool = True) -> di
         }
         if focal == "search":
             by_focal[focal]["searchProgramDiagnostics"] = program_totals(focal_sides)
+        by_focal[focal]["finiteWaitMetrics"] = wait_totals(focal_sides)
+        by_focal[focal]["waitMetricStartCaptureTimeNanos"] = sum(report["waitMetricStartCaptureTimeNanos"] for report in selected)
     pairs: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = defaultdict(dict)
     for report in reports:
         pairs[pair_key(report)][report["focal"]] = report
@@ -316,7 +321,7 @@ def summarize(reports: list[dict[str, Any]], *, by_reference: bool = True) -> di
                 "pending: laboratory costs include ingestion/planning; authentic per-seat worker "
                 "execution excludes queue wait and synchronous renewals; no resource parity"
             ),
-            "nonExemptStallRegression": "pending: only raw alive exact-position counts exist",
+            "nonExemptStallRegression": "pending: finite-wait/directional subset has unknown Stops; no universal-stall or death-causality classification",
             "status": "not evaluated",
         },
         "physicalTrajectoryGroups": [
@@ -361,7 +366,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise ValueError("league binary changed during measurement")
     require_frozen_source(source)
     measurement = {
-        "schemaVersion": 3, "suite": "development-equal-delivery-league",
+        "schemaVersion": 4, "suite": "development-equal-delivery-league",
         "status": "development evidence; not promotion evidence",
         "profile": "release" if args.release else "debug",
         "source": source,

@@ -246,7 +246,7 @@ impl EpisodeSession {
     }
 
     pub(super) fn finish(mut self) -> Result<SessionFinish, SessionError> {
-        self.driver.runtime.stop_seat_inputs(CHALLENGER);
+        self.driver.fence_seat_inputs(CHALLENGER);
         drain_trace(&mut self.driver.runtime, &mut self.shadow)
             .map_err(|_| SessionError::Engine)?;
         for cpu in &mut self.driver.cpus {

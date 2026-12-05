@@ -43,6 +43,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0034](0034-reactive-league-opponent.md) | Independent reactive opponent and compatible league expansion |
 | [0035](0035-reactive-opponent-resilience.md) | Reproduce refusal failures and freeze a distinct reactive revision |
 | [0036](0036-search-selection-diagnostics.md) | Selected Search program, chain timing and renewal diagnostics |
+| [0037](0037-finite-wait-metrics.md) | Admission-associated finite waits and conservative stationary metrics |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

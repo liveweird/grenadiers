@@ -347,11 +347,26 @@ fn admitted_long_pulse_waits_for_its_scheduled_stop_update() {
         controller.validate_pulse(&waiting, Tick(32)),
         Some(PulseStatus::Wait)
     );
+    #[cfg(feature = "cpu-experiments")]
+    assert_eq!(
+        controller.pulse_terminal_stop_authority_for_experiment(),
+        Some(grenadiers_core::cpu::survival::FiniteStopAuthority {
+            first_update: Tick(33),
+            last_update: Tick(49),
+            validated_at: Tick(32),
+        })
+    );
     let completed = observation_with_pose(Tick(33), final_pose.min(), final_pose.heading_mask());
     assert!(controller.accept_observation(&completed));
     assert_eq!(
         controller.validate_pulse(&completed, Tick(33)),
         Some(PulseStatus::Completed)
+    );
+    #[cfg(feature = "cpu-experiments")]
+    assert!(
+        controller
+            .pulse_terminal_stop_authority_for_experiment()
+            .is_some()
     );
 }
 fn observation_at(tick: Tick, x_offset: i32) -> grenadiers_core::cpu::Observation {

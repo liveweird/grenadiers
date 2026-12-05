@@ -374,6 +374,10 @@ impl CommittedContinuation {
     }
 }
 
+#[cfg(feature = "cpu-experiments")]
+#[path = "continuation_execution_wait.rs"]
+mod finite_wait_authority;
+
 fn command(token: &Arc<EpisodeToken>, frame: &PreparedGrant, index: usize) -> ContinuationCommand {
     ContinuationCommand {
         token: Arc::clone(token),

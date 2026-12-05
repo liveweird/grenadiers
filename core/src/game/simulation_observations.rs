@@ -164,6 +164,20 @@ impl State {
         self.stopwatch_context(self.tick).frozen
     }
 
+    /// Returns native freeze eligibility for the next physical simulation update.
+    ///
+    /// This experiment-only observation deliberately uses the same next-tick
+    /// stopwatch context as `step`, including exact effect expiry semantics.
+    #[cfg(feature = "cpu-experiments")]
+    #[must_use]
+    pub fn voluntary_actions_frozen_next_update(&self) -> Option<Vec<bool>> {
+        self.tick
+            .0
+            .checked_add(1)
+            .map(Tick)
+            .map(|tick| self.stopwatch_context(tick).frozen)
+    }
+
     #[must_use]
     pub fn timed_bombs_paused(&self) -> bool {
         self.stopwatch_context(self.tick).pause_timed

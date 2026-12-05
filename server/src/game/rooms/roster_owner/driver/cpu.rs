@@ -19,6 +19,8 @@ impl Driver {
             return Ok(());
         }
         if self.runtime.lifecycle().phase() != MatchPhase::Running {
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            self.fence_wait_witnesses_for_experiment();
             for cpu in &mut self.cpus {
                 cpu.cancel();
             }
@@ -91,6 +93,17 @@ impl Driver {
                     self.cpus[index].on_movement_admitted();
                 } else {
                     self.cpus[index].on_stop_admitted(tick);
+                    #[cfg(all(test, feature = "cpu-experiments"))]
+                    if let (Some(receipt), Some(authority)) = (
+                        self.current_movement_receipt_for_experiment(seat),
+                        self.cpus[index].continuation_stop_authority_for_experiment(epoch),
+                    ) {
+                        let _ = self.annotate_wait_witness_for_experiment(
+                            receipt,
+                            authority,
+                            super::wait_witness::WaitWitnessSource::ContinuationGrant,
+                        );
+                    }
                 }
                 Ok(true)
             }
@@ -109,7 +122,7 @@ impl Driver {
         } else {
             self.submit_cpu_output(seat, epoch, RosterAction::Movement(None))
         };
-        self.runtime.stop_seat_inputs(seat);
+        self.fence_seat_inputs(seat);
         self.cpus[index].finish_continuation_fence();
         self.cpu_stationary[seat.index()] = true;
         self.cpu_stop_at[seat.index()] = None;
@@ -159,6 +172,19 @@ impl Driver {
                 manual,
             },
         );
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if movement.is_none()
+            && let (Some(receipt), Some(authority)) = (
+                self.current_movement_receipt_for_experiment(seat),
+                self.cpus[index].route_stop_authority_for_experiment(epoch),
+            )
+        {
+            let _ = self.annotate_wait_witness_for_experiment(
+                receipt,
+                authority,
+                super::wait_witness::WaitWitnessSource::CertifiedRoute,
+            );
+        }
         Ok(())
     }
 
@@ -184,6 +210,17 @@ impl Driver {
         self.cpu_stop_at[seat.index()] = None;
         self.cpus[index].on_stop_admitted(tick);
         self.cpus[index].commit(plan, Intent::STOP.with_manual(ManualIntent::Bomb));
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if let (Some(receipt), Some(authority)) = (
+            self.current_movement_receipt_for_experiment(seat),
+            self.cpus[index].route_stop_authority_for_experiment(epoch),
+        ) {
+            let _ = self.annotate_wait_witness_for_experiment(
+                receipt,
+                authority,
+                super::wait_witness::WaitWitnessSource::CertifiedRoute,
+            );
+        }
         Ok(())
     }
 
@@ -262,6 +299,17 @@ impl Driver {
         self.cpu_stop_at[seat.index()] = None;
         self.cpu_stationary[seat.index()] = true;
         self.cpus[index].on_stop_admitted(tick);
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        if let (Some(receipt), Some(authority)) = (
+            self.current_movement_receipt_for_experiment(seat),
+            self.cpus[index].pulse_terminal_stop_authority_for_experiment(),
+        ) {
+            let _ = self.annotate_wait_witness_for_experiment(
+                receipt,
+                authority,
+                super::wait_witness::WaitWitnessSource::CertifiedPulse,
+            );
+        }
         Ok(())
     }
 
@@ -298,6 +346,18 @@ impl Driver {
         if !self.cpus[index].commit_route_command(command) {
             self.cpus[index].invalidate_route();
             self.cpu_stop_at[seat.index()] = Some(tick);
+        } else if direction.is_none() {
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            if let (Some(receipt), Some(authority)) = (
+                self.current_movement_receipt_for_experiment(seat),
+                self.cpus[index].route_stop_authority_for_experiment(epoch),
+            ) {
+                let _ = self.annotate_wait_witness_for_experiment(
+                    receipt,
+                    authority,
+                    super::wait_witness::WaitWitnessSource::CertifiedRoute,
+                );
+            }
         }
         Ok(())
     }

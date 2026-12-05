@@ -4,7 +4,7 @@ use grenadiers_core::{
 };
 
 use super::super::super::super::roster_runtime::RosterAction;
-use super::super::super::driver::Driver;
+use super::super::super::driver::{Driver, wait_witness::MovementReceipt};
 use super::super::{AcceptedHistory, ControllerDecision, ControllerRefusal, MovementLease};
 use super::{SideMetrics, execution_tick};
 
@@ -12,6 +12,7 @@ use super::{SideMetrics, execution_tick};
 pub(super) struct ActionAcceptance {
     pub(super) movement_accepted: bool,
     pub(super) bomb_accepted: bool,
+    pub(super) movement_receipt: Option<MovementReceipt>,
 }
 
 pub(super) struct HumanActionBoundary {
@@ -69,6 +70,8 @@ impl HumanActionBoundary {
                 return Ok(ActionAcceptance::default());
             }
         };
+        let movement_receipt =
+            driver.register_accepted_movement_for_experiment(self.seat, proposal.intent.movement);
         if let Some(notice) = notice {
             driver.publish(notice);
         }
@@ -83,6 +86,7 @@ impl HumanActionBoundary {
         Ok(ActionAcceptance {
             movement_accepted: true,
             bomb_accepted,
+            movement_receipt,
         })
     }
 
@@ -148,6 +152,8 @@ impl HumanActionBoundary {
             .action(self.seat, epoch, RosterAction::Movement(None))
         {
             Ok(notice) => {
+                let movement_receipt = driver
+                    .register_accepted_movement_for_experiment(self.seat, MovementIntent::Stop);
                 if let Some(notice) = notice {
                     driver.publish(notice);
                 }
@@ -160,6 +166,7 @@ impl HumanActionBoundary {
                 Ok(ActionAcceptance {
                     movement_accepted: true,
                     bomb_accepted: false,
+                    movement_receipt,
                 })
             }
             Err(_) => {

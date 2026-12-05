@@ -24,6 +24,14 @@ PROGRAM_COUNTERS = (
     "boundEarlyDetonationPredictions", "renewalAttempted", "renewalAccepted", "renewalRefused",
     "commandRoot", "commandTurn", "commandStopTail", "commandUnknown",
 )
+WAIT_COUNTERS = (
+    "controllableUpdates", "deadAtStartUpdates", "frozenAtStartUpdates",
+    "witnessedWaitUpdates", "knownDirectionalUpdates", "unknownWaitUpdates",
+    "witnessedStationaryUpdates", "nonExemptStationaryUpdates", "unknownStationaryUpdates",
+    "currentNonExemptStationarySpan", "longestNonExemptStationarySpan",
+    "evaluatorClassifications", "evaluatorTimeNanos",
+)
+WAIT_SOURCES = ("searchRetainedTail", "certifiedRoute", "certifiedPulse", "continuationGrant")
 
 
 def report(focal, arena, seat, simulation, reference):
@@ -53,6 +61,9 @@ def report(focal, arena, seat, simulation, reference):
         "controllerCostAttribution": "search is decision-local; authentic reference planning is per-seat worker execution",
         "controllerCostCoverage": "reference excludes queue wait and synchronous route/continuation renewal work",
         "nonExemptStallMetricsAvailable": False,
+        "finiteWaitMetricsAvailable": True,
+        "waitMetricStartCaptureTimeNanos": 0,
+        "waitMetricCostCoverage": "per-side lookup and classification; shared start capture; excludes admission and authority-tracker overhead, Driver.tick and controller work",
         "terminal": True, "censored": False, "roundResult": f"Winner({seat.title()})",
         "physicalSubsetFingerprint": f"{arena:02x}{simulation:04x}{0 if seat == 'one' else 1:01x}000000000",
         "spawns": [{"seat": "one", "x": 1, "y": 1}, {"seat": "two", "x": 2, "y": 2}],
@@ -95,6 +106,13 @@ def report(focal, arena, seat, simulation, reference):
         })
     for side in value["sides"]:
         side["decisions"] = 2
+        side["finiteWaitMetrics"] = dict.fromkeys(WAIT_COUNTERS, 0)
+        side["finiteWaitMetrics"].update({
+            "controllableUpdates": 4, "knownDirectionalUpdates": 2, "unknownWaitUpdates": 2,
+            "nonExemptStationaryUpdates": 1, "unknownStationaryUpdates": 1,
+            "longestNonExemptStationarySpan": 1, "evaluatorClassifications": 4,
+            "sources": dict.fromkeys(WAIT_SOURCES, 0),
+        })
     if focal == "search":
         value["sides"][focal_index]["searchProgramDiagnostics"] = dict.fromkeys(PROGRAM_COUNTERS, 0)
     return value
@@ -122,6 +140,20 @@ def output(reports, passed=1):
 assert len(MODULE.parse_reports(output(REPORTS))) == 192
 assert MODULE.summarize(REPORTS)["completeTerminalPairs"] == 96
 assert set(MODULE.REFERENCES) == set(REFERENCES)
+assert MODULE.summarize(REPORTS)["byFocal"]["search"]["finiteWaitMetrics"]["controllableUpdates"] == 384
+assert MODULE.summarize(REPORTS)["byFocal"]["search"]["finiteWaitMetrics"]["longestNonExemptStationarySpan"] == 1
+waits = copy.deepcopy(REPORTS)
+waits[0]["sides"][0]["finiteWaitMetrics"].update({
+    "witnessedWaitUpdates": 1, "unknownWaitUpdates": 1, "witnessedStationaryUpdates": 1,
+})
+waits[0]["sides"][0]["finiteWaitMetrics"]["sources"]["searchRetainedTail"] = 1
+assert len(MODULE.parse_reports(output(waits))) == 192
+zero_eligible = copy.deepcopy(REPORTS)
+for value in zero_eligible:
+    for side in value["sides"]:
+        side["finiteWaitMetrics"].update(dict.fromkeys(WAIT_COUNTERS, 0))
+        side["finiteWaitMetrics"].update({"frozenAtStartUpdates": 4, "evaluatorClassifications": 4})
+assert MODULE.summarize(MODULE.parse_reports(output(zero_eligible)))["byFocal"]["search"]["finiteWaitMetrics"]["unknownWaitFraction"] is None
 programs = copy.deepcopy(REPORTS)
 programs[0]["sides"][0]["searchProgramDiagnostics"].update({
     "decisionsWithCoreDiagnostics": 2, "selectionPlant": 1,
@@ -171,6 +203,25 @@ def rejected(mutator, expected):
 
 
 rejected(lambda values: values.pop(), "missing or duplicated")
+rejected(lambda values: values[0]["sides"].append(copy.deepcopy(values[0]["sides"][1])), "sides")
+rejected(lambda values: values[0]["sides"].append({"finiteWaitMetrics": {"garbage": True}}), "sides")
+for sides in (None, {}, [], [REPORTS[0]["sides"][0]], [None, REPORTS[0]["sides"][1]]):
+    rejected(lambda values, sides=sides: values[0].__setitem__("sides", sides), "sides")
+rejected(lambda values: values[0].__setitem__("finiteWaitMetricsAvailable", False), "dishonest")
+rejected(lambda values: values[0].pop("waitMetricCostCoverage"), "dishonest")
+rejected(lambda values: values[0].__setitem__("waitMetricStartCaptureTimeNanos", False), "dishonest")
+rejected(lambda values: values[0]["sides"][0].pop("finiteWaitMetrics"), "dishonest")
+for name in ("controllableUpdates", "witnessedWaitUpdates", "evaluatorClassifications",
+             "nonExemptStationaryUpdates", "currentNonExemptStationarySpan"):
+    rejected(lambda values, name=name: values[0]["sides"][0]["finiteWaitMetrics"].__setitem__(name, 8), "dishonest")
+for value in (-1, False, 0.5):
+    rejected(lambda values, value=value: values[0]["sides"][0]["finiteWaitMetrics"].__setitem__("unknownWaitUpdates", value), "dishonest")
+rejected(lambda values: values[0]["sides"][0]["finiteWaitMetrics"]["sources"].__setitem__("certifiedRoute", 1), "dishonest")
+rejected(lambda values: values[0]["sides"][0]["finiteWaitMetrics"]["sources"].__setitem__("inventedSource", 0), "dishonest")
+rejected(lambda values: values[0]["sides"][0]["finiteWaitMetrics"].update({
+    "witnessedWaitUpdates": 1, "unknownWaitUpdates": 1,
+    "sources": {"searchRetainedTail": 0, "certifiedRoute": 1, "certifiedPulse": 0, "continuationGrant": 0},
+}), "dishonest")
 rejected(lambda values: values[0]["sides"][0].pop("searchProgramDiagnostics"), "dishonest")
 rejected(lambda values: values[0]["sides"][0]["searchProgramDiagnostics"].pop("selectionPlant"), "dishonest")
 for name in ("selectionMove", "renewalAccepted", "commandRoot", "boundEarlyDetonationPredictions"):
@@ -250,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
     paths = ("core/src/lib.rs", "server/src/lib.rs", "Cargo.toml", "Cargo.lock",
              "core/Cargo.toml", "server/Cargo.toml", "rust-toolchain.toml",
              "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py",
-             "scripts/cpu_league_programs.py")
+             "scripts/cpu_league_programs.py", "scripts/cpu_league_waits.py")
     for name in paths:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,7 +316,8 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
         assert frozen["dirty"] is False
         assert set(frozen["rustFiles"]) == {"core/src/lib.rs", "server/src/lib.rs"}
         for name in ("core/src/lib.rs", "Cargo.lock", "scripts/measure-cpu-league.py",
-                     "scripts/cpu_league_contract.py", "scripts/cpu_league_programs.py"):
+                     "scripts/cpu_league_contract.py", "scripts/cpu_league_programs.py",
+                     "scripts/cpu_league_waits.py"):
             path = root / name
             path.write_text("mutated input\n")
             try:

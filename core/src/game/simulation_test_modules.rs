@@ -108,6 +108,9 @@ mod short_fuse_tests;
 mod step_event_tests;
 #[path = "stopwatch_interaction_tests.rs"]
 mod stopwatch_interaction_tests;
+#[cfg(feature = "cpu-experiments")]
+#[path = "simulation_next_freeze_tests.rs"]
+mod simulation_next_freeze_tests;
 #[path = "simulation/stopwatch_route_tests.rs"]
 mod stopwatch_route_tests;
 #[path = "stopwatch_tests.rs"]

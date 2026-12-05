@@ -98,16 +98,35 @@ mod service_cost_tests;
 mod tests;
 #[path = "cpu_challenger_league_trace.rs"]
 mod trace;
+#[path = "cpu_challenger_league_update_collector.rs"]
+mod update_collector;
+#[path = "cpu_challenger_league_update_collector_finish.rs"]
+mod update_collector_finish;
+#[path = "cpu_challenger_league_update_collector_snapshot.rs"]
+mod update_collector_snapshot;
+#[cfg(test)]
+#[path = "cpu_challenger_league_update_collector_tests.rs"]
+mod update_collector_tests;
 #[path = "cpu_challenger_league_update_delta.rs"]
 mod update_delta;
 #[cfg(test)]
 #[path = "cpu_challenger_league_update_delta_tests.rs"]
 mod update_delta_tests;
+#[cfg(test)]
+#[path = "cpu_challenger_league_update_integration_tests.rs"]
+mod update_integration_tests;
+#[cfg(test)]
+#[path = "cpu_challenger_league_update_legacy_tests.rs"]
+mod update_legacy_tests;
+#[path = "cpu_challenger_league_update_reconcile.rs"]
+mod update_reconcile;
 #[path = "cpu_challenger_league_update_series.rs"]
 mod update_series;
 #[cfg(test)]
 #[path = "cpu_challenger_league_update_series_tests.rs"]
 mod update_series_tests;
+#[path = "cpu_challenger_league_update_setup.rs"]
+mod update_setup;
 #[path = "cpu_challenger_league_wait_metrics.rs"]
 mod wait_metrics;
 #[cfg(test)]
@@ -252,6 +271,8 @@ pub(super) struct LeagueReport {
     pub laboratory_projection_cost: Option<LaboratoryProjectionCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub laboratory_control_cost: Option<LaboratoryControlCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_cost: Option<update_series::UpdateCostReport>,
     pub spawns: [SpawnRecord; 2],
     pub schedule: Vec<ScheduleRecord>,
     pub sides: [SideMetrics; 2],

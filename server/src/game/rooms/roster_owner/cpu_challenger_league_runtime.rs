@@ -12,12 +12,14 @@ use super::super::super::{
     RosterOwnerNotice, driver::Driver, live_cpu_evaluation_recording::EvaluationRecording,
 };
 use super::{
-    Focal, LeagueCase, LeagueReport, RouteTimingRecord, SideMetrics, SpawnRecord,
+    Focal, LeagueCase, LeagueReport, SideMetrics, intervention_capture::CaptureResult,
     reactive_side::ReactiveSide, search_side::SearchSide, seat_name,
 };
 
 #[path = "cpu_challenger_league_fixture.rs"]
 pub(super) mod fixture;
+
+type RunOutcome = Result<(LeagueReport, Option<CaptureResult>), String>;
 
 pub(super) fn run(
     case: LeagueCase,
@@ -46,7 +48,7 @@ pub(super) fn run_with_authentic_cost(
 pub(super) fn run_with_intervention_capture(
     case: LeagueCase,
     update_cap: u64,
-) -> Result<(LeagueReport, super::intervention_capture::CaptureResult), String> {
+) -> Result<(LeagueReport, CaptureResult), String> {
     let (report, capture) = run_internal(case, update_cap, None, true, true, false)?;
     Ok((report, capture.expect("intervention capture requested")))
 }
@@ -58,13 +60,7 @@ fn run_internal(
     finite_wait_metrics_enabled: bool,
     intervention_capture: bool,
     authentic_cost_enabled: bool,
-) -> Result<
-    (
-        LeagueReport,
-        Option<super::intervention_capture::CaptureResult>,
-    ),
-    String,
-> {
+) -> RunOutcome {
     fixture::validate_case(case)?;
     let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
         fixture::configuration(),
@@ -138,19 +134,7 @@ fn run_internal(
     }
     driver.publish(notice);
 
-    let initial = driver
-        .runtime
-        .state_for_test()
-        .ok_or_else(|| "league round did not start".to_owned())?
-        .clone();
-    let spawns = [SeatId::One, SeatId::Two].map(|seat| {
-        let position = initial.actors()[seat.index()].position();
-        SpawnRecord {
-            seat: seat_name(seat),
-            x: position.x,
-            y: position.y,
-        }
-    });
+    let spawns = fixture::initial_spawns(&driver)?;
     let world = WorldId {
         room_instance,
         physical_round: 1,
@@ -191,6 +175,20 @@ fn run_internal(
     let setup_worker_cost = authentic_cost_enabled
         .then(|| planner.take_worker_cost_for_experiment())
         .flatten();
+    let mut update_collection = super::update_setup::UpdateCollection::new(
+        authentic_cost_enabled,
+        case,
+        update_cap,
+        || {
+            super::update_setup::inputs(
+                &driver,
+                &planner,
+                &laboratory_costs,
+                search.as_ref(),
+                reactive.as_ref(),
+            )
+        },
+    )?;
 
     for _ in 0..update_cap {
         let state = driver.runtime.state_for_test().unwrap();
@@ -264,7 +262,17 @@ fn run_internal(
             &mut trajectory_hash,
             driver.runtime.state_for_test().unwrap(),
         );
+        update_collection.sample(|| {
+            super::update_setup::inputs(
+                &driver,
+                &planner,
+                &laboratory_costs,
+                search.as_ref(),
+                reactive.as_ref(),
+            )
+        });
     }
+    let completed_updates = driver.runtime.state_for_test().unwrap().running_updates();
     let running_worker_cost = authentic_cost_enabled
         .then(|| planner.take_worker_cost_for_experiment())
         .flatten();
@@ -286,27 +294,7 @@ fn run_internal(
     if let Some(reactive) = reactive {
         reactive.finish(&mut sides[case.reference_seat().index()]);
     }
-    for controller in &driver.cpus {
-        let metrics = &mut sides[controller.seat().index()];
-        metrics.rng_draws = controller.rng_draws();
-        metrics.route_timing = controller
-            .route_trace_for_test()
-            .iter()
-            .map(|trace| RouteTimingRecord {
-                tick: trace.tick.0,
-                phase: format!("{:?}", trace.phase),
-                status: format!("{:?}", trace.status),
-                invalidator: trace.invalidator.map(|value| format!("{value:?}")),
-                reactive_support: trace.reactive_support,
-                escape_origin_after: trace.escape_origin_after,
-            })
-            .collect();
-        fixture::finish_continuation(
-            metrics,
-            continuation_timing[controller.seat().index()],
-            controller.continuation_trace_for_test(),
-        );
-    }
+    fixture::finish_controllers(&driver.cpus, &mut sides, continuation_timing);
     for controller in &mut driver.cpus {
         controller.cancel();
     }
@@ -315,6 +303,15 @@ fn run_internal(
     let terminal_worker_cost = authentic_cost_enabled
         .then(|| planner.disable_worker_cost_for_experiment())
         .flatten();
+    let final_costs = (
+        running_authentic_cost,
+        setup_worker_cost,
+        running_worker_cost,
+        terminal_worker_cost,
+        &queue,
+        &sides,
+    );
+    let update_cost = update_collection.finish(completed_updates, final_costs)?;
     let outstanding_controllers = driver.cpus.iter().filter(|cpu| cpu.has_pending()).count();
     let actual = driver.runtime.replay_inspection();
     let shadow_exact = shadow.runtime().replay_inspection() == actual;
@@ -378,6 +375,7 @@ fn run_internal(
         authentic_worker_cost,
         laboratory_projection_cost: laboratory_costs.projection,
         laboratory_control_cost: laboratory_costs.control,
+        update_cost,
         spawns,
         schedule,
         sides,

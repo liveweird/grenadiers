@@ -11,8 +11,11 @@ use super::super::super::super::super::cpu::{
     ContinuationTrace, CpuController, CpuPlanner, PumpReport,
 };
 use super::super::super::super::super::{replay_v43::ReplayAction, roster_runtime::RosterAction};
+use super::super::super::super::driver::Driver;
 use super::super::super::super::live_cpu_evaluation_recording::EvaluationRecording;
-use super::super::{Focal, LeagueCase, QueueMetrics, SideMetrics};
+use super::super::{
+    Focal, LeagueCase, QueueMetrics, RouteTimingRecord, SideMetrics, SpawnRecord, seat_name,
+};
 use crate::round_seed::RoundSeedSource;
 
 pub(super) const TRAJECTORY_HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -68,6 +71,34 @@ pub(super) fn finish_continuation(
     metrics.continuation_cumulative_renewal_commits = cumulative.renewal_commits;
     metrics.continuation_cumulative_maximum_renewal_work = cumulative.maximum_renewal_work;
     metrics.continuation_cumulative_command_commits = cumulative.command_commits;
+}
+
+pub(super) fn finish_controllers(
+    controllers: &[CpuController],
+    sides: &mut [SideMetrics; 2],
+    continuation_timing: [FirstContinuationTiming; 4],
+) {
+    for controller in controllers {
+        let metrics = &mut sides[controller.seat().index()];
+        metrics.rng_draws = controller.rng_draws();
+        metrics.route_timing = controller
+            .route_trace_for_test()
+            .iter()
+            .map(|trace| RouteTimingRecord {
+                tick: trace.tick.0,
+                phase: format!("{:?}", trace.phase),
+                status: format!("{:?}", trace.status),
+                invalidator: trace.invalidator.map(|value| format!("{value:?}")),
+                reactive_support: trace.reactive_support,
+                escape_origin_after: trace.escape_origin_after,
+            })
+            .collect();
+        finish_continuation(
+            metrics,
+            continuation_timing[controller.seat().index()],
+            controller.continuation_trace_for_test(),
+        );
+    }
 }
 
 pub(in super::super) fn start_round(
@@ -159,6 +190,21 @@ pub(super) fn queue_metrics(queue: &PumpReport) -> QueueMetrics {
             .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
             .sum(),
     }
+}
+
+pub(super) fn initial_spawns(driver: &Driver) -> Result<[SpawnRecord; 2], String> {
+    let state = driver
+        .runtime
+        .state_for_test()
+        .ok_or_else(|| "league round did not start".to_owned())?;
+    Ok([SeatId::One, SeatId::Two].map(|seat| {
+        let position = state.actors()[seat.index()].position();
+        SpawnRecord {
+            seat: seat_name(seat),
+            x: position.x,
+            y: position.y,
+        }
+    }))
 }
 
 pub(super) fn pump_queue(

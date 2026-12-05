@@ -433,6 +433,15 @@ The corresponding `sides` row's `controllerTimeNanos` remains the decision/histo
 including its original internal diagnostics; it is neither copied nor subtracted. Outer program,
 refusal, witness-annotation and evaluator diagnostics remain outside the new spans.
 See [ADR 0048](../decisions/0048-laboratory-control-cost.md).
+`updateCost` groups raw elapsed/event-count vectors by physical seat, policy and applicable phase.
+It samples checked cumulative deltas after each completed running update, including zero-work and
+death-ending updates; setup and terminal drain remain separate. Nearest-rank p50/p95/p99/max use all
+updates, with null quantiles for empty series. Unknown worker origins retain a separate bucket.
+Initialization, snapshot/delta/append sampling and aggregation have separate outer overhead spans;
+existing phase instrumentation remains included and serialization is outside those spans.
+Native legacy planning overlaps worker execution, so it has no duplicate series. There is no
+cross-phase CPU total, pooling across episodes or exact clock-overhead subtraction.
+See [ADR 0049](../decisions/0049-per-update-resource-distributions.md).
 Blocking receive, production threads, empty polls, basis inspection and report aggregation are
 excluded. Disabled/default reports omit these sidecars, and production builds omit the instruments. This is partial elapsed cost, with complete
 compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and
@@ -450,8 +459,9 @@ cargo test -p grenadiers-server --locked --release --features cpu-experiments --
 
 The summary retains one warmup and five alternating measured passes across four declared
 development cases. Freeze the source and executable, retain the raw summary and machine/toolchain
-identity, and run without competing builds. Episode totals are not per-update percentiles or
-complete controller cost.
+identity, and run without competing builds. The private summary uses `authentic-partial-cost-v6`
+and includes `updateCost` raw series and per-update percentiles. Existing episode totals do not
+become per-update percentiles; neither view establishes complete controller cost.
 Authentic continuation counters remain separate from Search's `searchProgramDiagnostics`.
 Search-only counters classify selected programs, missing selection, actual renewal results and
 command phases. Unknown phase includes decisions without selection. Counts describe decision

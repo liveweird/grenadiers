@@ -51,6 +51,11 @@ identifies the active network contract. Check a record's status and later decisi
 | [0042](0042-authentic-submission-cost.md) | Partial authentic submission elapsed cost with explicit scope |
 | [0043](0043-authentic-projection-cost.md) | Separate native controller recipient-projection costs |
 | [0044](0044-authentic-worker-cost.md) | Separate worker execution, dequeue and diagnostic costs |
+| [0045](0045-authentic-observation-cost.md) | Separate synchronous observation from diagnostics and admission |
+| [0046](0046-authentic-service-cost.md) | Separate per-seat command service from native game work |
+| [0047](0047-laboratory-projection-cost.md) | Separate laboratory recipient-projection cost |
+| [0048](0048-laboratory-control-cost.md) | Separate laboratory application and lease-check cost |
+| [0049](0049-per-update-resource-distributions.md) | Checked per-update resource series and nearest-rank distributions |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

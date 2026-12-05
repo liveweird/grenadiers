@@ -128,6 +128,13 @@ fn run_internal(
         driver
             .enable_authentic_cost_for_experiment()
             .map_err(|error| format!("enable league authentic cost: {error:?}"))?;
+        let mut profiles = [None; 4];
+        for controller in &driver.cpus {
+            profiles[controller.seat().index()] = Some(controller.profile());
+        }
+        planner
+            .enable_worker_cost_for_experiment(profiles)
+            .map_err(|()| "enable league authentic worker cost".to_owned())?;
     }
     driver.publish(notice);
 
@@ -174,6 +181,9 @@ fn run_internal(
     )?;
     let setup_authentic_cost = authentic_cost_enabled
         .then(|| driver.take_authentic_cost_for_experiment())
+        .flatten();
+    let setup_worker_cost = authentic_cost_enabled
+        .then(|| planner.take_worker_cost_for_experiment())
         .flatten();
 
     for _ in 0..update_cap {
@@ -246,6 +256,9 @@ fn run_internal(
             driver.runtime.state_for_test().unwrap(),
         );
     }
+    let running_worker_cost = authentic_cost_enabled
+        .then(|| planner.take_worker_cost_for_experiment())
+        .flatten();
     let running_authentic_cost = authentic_cost_enabled
         .then(|| driver.disable_authentic_cost_for_experiment())
         .flatten();
@@ -290,6 +303,9 @@ fn run_internal(
     }
     fixture::pump_queue(&planner, &mut queue, &mut sides);
     let pending_queue_after_drain = planner.pump_for_test(usize::MAX).dequeued;
+    let terminal_worker_cost = authentic_cost_enabled
+        .then(|| planner.disable_worker_cost_for_experiment())
+        .flatten();
     let outstanding_controllers = driver.cpus.iter().filter(|cpu| cpu.has_pending()).count();
     let actual = driver.runtime.replay_inspection();
     let shadow_exact = shadow.runtime().replay_inspection() == actual;
@@ -316,6 +332,8 @@ fn run_internal(
     let rng = fixture::physical_rng_fingerprints(case);
     let authentic_cost =
         super::authentic_cost::reports(setup_authentic_cost, running_authentic_cost);
+    let authentic_worker_cost =
+        super::worker_cost::report(setup_worker_cost, running_worker_cost, terminal_worker_cost);
     let report = LeagueReport {
         experiment_identity: case.focal.identity(),
         delivery_mode: "paired-human-actions-next-update",
@@ -333,8 +351,8 @@ fn run_internal(
         observation_interval_updates: 3,
         shared_mailbox_delay_updates: 1,
         reference_delays_are_intrinsic: case.reference.authentic_profile().is_some(),
-        controller_cost_attribution: cost_attribution(case),
-        controller_cost_coverage: cost_coverage(case),
+        controller_cost_attribution: super::report::cost_attribution(case),
+        controller_cost_coverage: super::report::cost_coverage(case),
         non_exempt_stall_metrics_available: false,
         finite_wait_metrics_available: finite_wait_metrics_enabled,
         wait_metric_cost_coverage: finite_wait_metrics_enabled.then_some(
@@ -343,6 +361,7 @@ fn run_internal(
         wait_metric_start_capture_time_nanos,
         authentic_submission_cost: authentic_cost.submission,
         authentic_projection_cost: authentic_cost.projection,
+        authentic_worker_cost,
         spawns,
         schedule,
         sides,
@@ -362,26 +381,6 @@ fn run_internal(
         decision_diagnostics,
     };
     Ok((report, capture_outcome))
-}
-
-fn cost_attribution(case: LeagueCase) -> &'static str {
-    if case.reference.authentic_profile().is_some() {
-        "search is decision-local; authentic reference planning is per-seat worker execution"
-    } else if case.focal == Focal::Hard70 {
-        "reactive ingestion and planning are decision-local; authentic focal planning is per-seat worker execution"
-    } else {
-        "search and reactive ingestion and planning are decision-local"
-    }
-}
-
-fn cost_coverage(case: LeagueCase) -> &'static str {
-    if case.reference.authentic_profile().is_some() {
-        "reference excludes queue wait and synchronous renewal work; continuation ticks are first-lifecycle and counters cumulative"
-    } else if case.focal == Focal::Hard70 {
-        "reactive work and time include ingestion and planning; focal excludes queue wait and synchronous renewal work"
-    } else {
-        "laboratory policy ingestion, planning work and decision time are cumulative"
-    }
 }
 
 fn validate_case(case: LeagueCase) -> Result<(), String> {

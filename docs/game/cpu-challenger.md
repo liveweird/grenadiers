@@ -394,9 +394,10 @@ Summaries sum counts, take maximum span fields across episodes, and report a nul
 when no controllable denominator exists. Shared start-capture time is counted once per report;
 per-seat time covers lookup/classification, excluding tracker overhead and controller/runtime
 work. See [ADR 0037](../decisions/0037-finite-wait-metrics.md).
-Search and reactive cost include decision/history ingestion and planning; authentic cost covers
-worker execution
-and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
+Search and reactive cost include decision/history ingestion and planning. Legacy authentic timing
+starts at planning and excludes queue wait, setup, delivery and synchronous renewals. Its successful
+path includes any optional witness callback; the ordinary league supplies none. Preserve that
+historical scope. These fields cannot establish resource parity.
 An explicit measurement runner records separate authentic submission and recipient-projection
 phases. Submission covers observation clone through validation/channel allocation and enqueue
 return, including declined attempts. Projection covers each native per-CPU protocol call through
@@ -404,10 +405,15 @@ its Result return, counting success/failure; paired laboratory views and Search/
 projection costs are excluded.
 The optional `authenticSubmissionCost` sidecar separates setup/running and ordinary/refuge costs
 by physical seat for Hard70/Standard62. `authenticProjectionCost` separately records per-seat
-setup/running projection attempts, successes and failures. Disabled/default reports omit both
-sidecars, and production builds omit the instrument. This is partial elapsed cost, with complete
+setup/running projection attempts, successes and failures. `authenticWorkerCost` separately records
+successful nonblocking dequeue and full execution, subtracting diagnostic RNG preparation and
+witness callbacks. It separates setup, running and terminal drain, preserves unknown-origin costs,
+and reports whether all executed jobs are attributed to actual controller seats/profiles.
+Blocking receive, production threads, empty polls, basis inspection and report aggregation are
+excluded. Disabled/default reports omit these sidecars, and production builds omit the instruments. This is partial elapsed cost, with complete
 compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and
-[ADR 0043](../decisions/0043-authentic-projection-cost.md).
+[ADR 0043](../decisions/0043-authentic-projection-cost.md), and
+[ADR 0044](../decisions/0044-authentic-worker-cost.md).
 Run the compact opt-in probe with a release test executable and one test thread:
 
 ```sh

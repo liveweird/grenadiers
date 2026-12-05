@@ -11,6 +11,9 @@ mod authentic_cost;
 mod authentic_cost_tests;
 #[path = "cpu_challenger_league_cases.rs"]
 mod cases;
+#[cfg(test)]
+#[path = "cpu_challenger_league_cost_probe.rs"]
+mod cost_probe;
 #[path = "cpu_challenger_league_diagnostics.rs"]
 mod diagnostics;
 #[path = "cpu_challenger_league_diagnostics_format.rs"]
@@ -57,6 +60,8 @@ mod program;
 mod publish;
 #[path = "cpu_challenger_league_reactive.rs"]
 mod reactive_side;
+#[path = "cpu_challenger_league_report.rs"]
+mod report;
 #[path = "cpu_challenger_league_runtime.rs"]
 mod runtime;
 #[path = "cpu_challenger_league_search.rs"]
@@ -74,8 +79,14 @@ mod wait_metrics_runtime_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_wait_metrics_tests.rs"]
 mod wait_metrics_tests;
+#[path = "cpu_challenger_league_worker_cost.rs"]
+mod worker_cost;
+#[cfg(test)]
+#[path = "cpu_challenger_league_worker_cost_tests.rs"]
+mod worker_cost_tests;
 
 pub(super) use authentic_cost::{AuthenticProjectionCost, AuthenticSubmissionCost};
+pub(super) use worker_cost::AuthenticWorkerCost;
 
 pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
 
@@ -273,6 +284,8 @@ pub(super) struct LeagueReport {
     pub authentic_submission_cost: Option<AuthenticSubmissionCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentic_projection_cost: Option<AuthenticProjectionCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authentic_worker_cost: Option<AuthenticWorkerCost>,
     pub spawns: [SpawnRecord; 2],
     pub schedule: Vec<ScheduleRecord>,
     pub sides: [SideMetrics; 2],

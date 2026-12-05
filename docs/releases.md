@@ -103,6 +103,26 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.61 — 2026-12-05
+
+Add opt-in queued-worker accounting across setup, running and terminal drain, with actual controller
+origins, six outcomes and diagnostic exclusions. The [dated measurement](history/cpu-worker-cost-2026-12-05.md)
+retains all 24 compact episodes and independently verified source/binary/recomputation evidence.
+The native package and companion report PR form one release; no live AI promotion.
+
+- Tested native package: `0015c63b4eb57b8168e7f20fac1350c173fb3aeb`. Measured combined source:
+  `69638f81424390e67db75ff59673ce3a02ca8f1a`; final changes are documentation only.
+- Accepted image: `sha256:a34c7eebc0c8d7ce51857490483b9d076c398023247b47492a10f68348ee4c6b`.
+  Server SHA-256: `331a23c99fd6bdf6e0498f8f6debadb7f61612dc7ee3e01684eee647b71eb37a`.
+- Native CPU feature 124/default 112, challenger 108 and cost 31 pass debug/release; strict lint,
+  fmt, repository and independent review pass. Linux runs challenger 108/cost 31/witness 7/default CPU 112.
+- All worker lifecycle totals reconcile with queue counts; all origins are known, pending work is
+  zero, shadow/replay exact and physical fingerprints/previous phase counters match v1.3.60.
+  This compact schedule contains only running deliveries; other paths have unit coverage only.
+- API JSON health/readiness, eleven assets and independent binary/config/layer checks pass.
+  Fresh Cargo/npm checks and configured Trivy fixable-HIGH/CRITICAL gate pass; the full scan retains
+  17 unfixed findings/zero secrets. Reuse unchanged v1.3.58 web/E2E and v1.3.56 browser/Kubernetes checks.
+
 ## v1.3.60 — 2026-12-05
 
 Add opt-in authentic recipient-projection costs alongside submission accounting. The

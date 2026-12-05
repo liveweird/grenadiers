@@ -25,6 +25,37 @@ pub(super) fn run(
     diagnostic_limit: Option<usize>,
     finite_wait_metrics_enabled: bool,
 ) -> Result<LeagueReport, String> {
+    run_internal(
+        case,
+        update_cap,
+        diagnostic_limit,
+        finite_wait_metrics_enabled,
+        false,
+    )
+    .map(|(report, _)| report)
+}
+
+pub(super) fn run_with_intervention_capture(
+    case: LeagueCase,
+    update_cap: u64,
+) -> Result<(LeagueReport, super::intervention_capture::CaptureResult), String> {
+    let (report, capture) = run_internal(case, update_cap, None, true, true)?;
+    Ok((report, capture.expect("intervention capture requested")))
+}
+
+fn run_internal(
+    case: LeagueCase,
+    update_cap: u64,
+    diagnostic_limit: Option<usize>,
+    finite_wait_metrics_enabled: bool,
+    intervention_capture: bool,
+) -> Result<
+    (
+        LeagueReport,
+        Option<super::intervention_capture::CaptureResult>,
+    ),
+    String,
+> {
     validate_case(case)?;
     let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
         fixture::configuration(),
@@ -116,6 +147,17 @@ pub(super) fn run(
     let mut continuation_timing = [fixture::FirstContinuationTiming::default(); 4];
     let mut wait_metrics =
         finite_wait_metrics_enabled.then(super::wait_metrics::WaitMetricCollector::default);
+    let mut capture = intervention_capture.then(|| {
+        super::intervention_capture::CaptureState::new(case.focal_seat, case.reference_seat())
+    });
+    super::trace::drain(
+        &mut driver,
+        &mut shadow,
+        case,
+        &mut sides,
+        &mut action_counts,
+        None,
+    )?;
 
     for _ in 0..update_cap {
         let state = driver.runtime.state_for_test().unwrap();
@@ -125,15 +167,22 @@ pub(super) fn run(
         let running_update = state.running_updates();
         let physical_tick = state.tick();
         if running_update.is_multiple_of(3) {
+            let observations = super::publish::observations(&driver, world)?;
+            if let Some(capture) = capture.as_mut() {
+                capture.begin_publication_slot(
+                    &driver.runtime,
+                    &observations[case.focal_seat.index()],
+                );
+            }
             super::publish::pair(
                 &mut driver,
                 search.as_mut(),
                 reactive.as_mut(),
                 case,
-                world,
                 running_update,
                 physical_tick,
                 &mut schedule,
+                &observations,
             )?;
         }
         if let Some(search) = search.as_mut() {
@@ -148,6 +197,7 @@ pub(super) fn run(
             case,
             &mut sides,
             &mut action_counts,
+            capture.as_mut(),
         )?;
         fixture::pump_queue(&planner, &mut queue, &mut sides);
         let wait_starts = wait_metrics
@@ -164,7 +214,11 @@ pub(super) fn run(
             case,
             &mut sides,
             &mut action_counts,
+            capture.as_mut(),
         )?;
+        if let Some(capture) = capture.as_mut() {
+            capture.seal_after_trace(&driver.runtime);
+        }
         fixture::pump_queue(&planner, &mut queue, &mut sides);
         if let (Some(metrics), Some(starts)) = (wait_metrics.as_mut(), wait_starts) {
             metrics.observe(&driver, starts);
@@ -175,6 +229,8 @@ pub(super) fn run(
             driver.runtime.state_for_test().unwrap(),
         );
     }
+
+    let capture_outcome = capture.map(super::intervention_capture::CaptureState::finish);
 
     let rejections = driver.human_cpu_output_rejections_for_experiment();
     for seat in [SeatId::One, SeatId::Two] {
@@ -238,7 +294,7 @@ pub(super) fn run(
     let terminal = state.result().is_some();
     let identities = fixture::physical_identities(case);
     let rng = fixture::physical_rng_fingerprints(case);
-    Ok(LeagueReport {
+    let report = LeagueReport {
         experiment_identity: case.focal.identity(),
         delivery_mode: "paired-human-actions-next-update",
         case_label: case.label,
@@ -280,7 +336,8 @@ pub(super) fn run(
         replay_exact: true,
         physical_subset_fingerprint: format!("{trajectory_hash:016x}"),
         decision_diagnostics,
-    })
+    };
+    Ok((report, capture_outcome))
 }
 
 fn cost_attribution(case: LeagueCase) -> &'static str {

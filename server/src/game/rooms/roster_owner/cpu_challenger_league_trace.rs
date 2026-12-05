@@ -16,12 +16,16 @@ pub(super) fn drain(
     case: LeagueCase,
     sides: &mut [SideMetrics; 2],
     counts: &mut ActionCounts,
+    capture: Option<&mut super::intervention_capture::CaptureState>,
 ) -> Result<(), String> {
-    for operation in driver
+    let operations = driver
         .runtime
         .drain_evaluation_trace_for_test()
-        .map_err(|error| format!("league trace failed: {error:?}"))?
-    {
+        .map_err(|error| format!("league trace failed: {error:?}"))?;
+    if let Some(capture) = capture {
+        capture.record_operations(&operations);
+    }
+    for operation in operations {
         match operation {
             EvaluationOperation::HumanAction {
                 seat,

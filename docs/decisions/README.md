@@ -48,6 +48,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0039](0039-bounded-death-interventions.md) | Bounded native movement interventions under frozen opponent inputs |
 | [0040](0040-useful-upgrade-goals.md) | Useful visible upgrades before automatic rival pursuit in offline Search |
 | [0041](0041-pickup-commitment-progress.md) | Rank committed pickup progress before speculative demolition benefits |
+| [0042](0042-authentic-submission-cost.md) | Partial authentic submission elapsed cost with explicit scope |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

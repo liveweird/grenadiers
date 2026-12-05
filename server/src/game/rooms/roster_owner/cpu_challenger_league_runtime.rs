@@ -31,15 +31,23 @@ pub(super) fn run(
         diagnostic_limit,
         finite_wait_metrics_enabled,
         false,
+        false,
     )
     .map(|(report, _)| report)
+}
+
+pub(super) fn run_with_submission_cost(
+    case: LeagueCase,
+    update_cap: u64,
+) -> Result<LeagueReport, String> {
+    run_internal(case, update_cap, None, true, false, true).map(|(report, _)| report)
 }
 
 pub(super) fn run_with_intervention_capture(
     case: LeagueCase,
     update_cap: u64,
 ) -> Result<(LeagueReport, super::intervention_capture::CaptureResult), String> {
-    let (report, capture) = run_internal(case, update_cap, None, true, true)?;
+    let (report, capture) = run_internal(case, update_cap, None, true, true, false)?;
     Ok((report, capture.expect("intervention capture requested")))
 }
 
@@ -49,6 +57,7 @@ fn run_internal(
     diagnostic_limit: Option<usize>,
     finite_wait_metrics_enabled: bool,
     intervention_capture: bool,
+    submission_cost_enabled: bool,
 ) -> Result<
     (
         LeagueReport,
@@ -115,6 +124,11 @@ fn run_internal(
             .enable_human_cpu_output_for_experiment()
             .map_err(|error| format!("enable league driver output: {error:?}"))?;
     }
+    if submission_cost_enabled && !driver.cpus.is_empty() {
+        driver
+            .enable_submission_cost_for_experiment()
+            .map_err(|error| format!("enable league submission cost: {error:?}"))?;
+    }
     driver.publish(notice);
 
     let initial = driver
@@ -158,6 +172,9 @@ fn run_internal(
         &mut action_counts,
         None,
     )?;
+    let setup_submission_cost = submission_cost_enabled
+        .then(|| driver.take_submission_cost_for_experiment())
+        .flatten();
 
     for _ in 0..update_cap {
         let state = driver.runtime.state_for_test().unwrap();
@@ -229,6 +246,9 @@ fn run_internal(
             driver.runtime.state_for_test().unwrap(),
         );
     }
+    let running_submission_cost = submission_cost_enabled
+        .then(|| driver.disable_submission_cost_for_experiment())
+        .flatten();
 
     let capture_outcome = capture.map(super::intervention_capture::CaptureState::finish);
 
@@ -319,6 +339,10 @@ fn run_internal(
             "start capture measures native next-update freeze plus actor identity/position/alive reads once per update; per-side evaluator time measures resulting actor reads, receipt/witness lookup and classification; excludes admission and authority-tracker overhead, Driver.tick and controller work",
         ),
         wait_metric_start_capture_time_nanos,
+        authentic_submission_cost: super::submission_cost::report(
+            setup_submission_cost,
+            running_submission_cost,
+        ),
         spawns,
         schedule,
         sides,

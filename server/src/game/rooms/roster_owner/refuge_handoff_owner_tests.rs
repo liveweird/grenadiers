@@ -145,3 +145,7 @@ fn stopped_observation(source: &Observation, recipient: SeatId) -> Observation {
 }
 
 const CPU: SeatId = SeatId::Two;
+
+#[cfg(feature = "cpu-experiments")]
+#[path = "driver/submission_cost_native_tests.rs"]
+mod submission_cost_native_tests;

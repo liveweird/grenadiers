@@ -61,18 +61,17 @@ pub(super) fn accepted_refuge() -> (TerminalFixture, AcceptedPlan) {
 }
 
 pub(super) fn terminal_refuge() -> TerminalFixture {
+    terminal_refuge_for_profile(CpuProfile::HARD_V35)
+}
+
+pub(super) fn terminal_refuge_for_profile(profile: CpuProfile) -> TerminalFixture {
     let (mut state, settings) = state();
     for _ in 0..48 {
         state.step(&input(Some(Direction::North), false)).unwrap();
     }
     let planner = CpuPlanner::without_workers();
-    let mut controller = CpuController::new(
-        planner.clone(),
-        CPU,
-        WORLD.room_instance,
-        [30; 32],
-        CpuProfile::HARD_V35,
-    );
+    let mut controller =
+        CpuController::new(planner.clone(), CPU, WORLD.room_instance, [30; 32], profile);
     let before_stop = observe(&state, settings);
     assert!(controller.accept_observation(&before_stop));
     controller.on_stop_admitted(state.tick());

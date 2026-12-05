@@ -56,6 +56,11 @@ mod reactive_side;
 mod runtime;
 #[path = "cpu_challenger_league_search.rs"]
 mod search_side;
+#[path = "cpu_challenger_league_submission_cost.rs"]
+mod submission_cost;
+#[cfg(test)]
+#[path = "cpu_challenger_league_submission_cost_tests.rs"]
+mod submission_cost_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_tests.rs"]
 mod tests;
@@ -69,6 +74,8 @@ mod wait_metrics_runtime_tests;
 #[cfg(test)]
 #[path = "cpu_challenger_league_wait_metrics_tests.rs"]
 mod wait_metrics_tests;
+
+pub(super) use submission_cost::AuthenticSubmissionCost;
 
 pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
 
@@ -262,6 +269,8 @@ pub(super) struct LeagueReport {
     pub wait_metric_cost_coverage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_metric_start_capture_time_nanos: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authentic_submission_cost: Option<AuthenticSubmissionCost>,
     pub spawns: [SpawnRecord; 2],
     pub schedule: Vec<ScheduleRecord>,
     pub sides: [SideMetrics; 2],
@@ -284,6 +293,13 @@ pub(super) struct LeagueReport {
 
 pub(super) fn run(case: LeagueCase, update_cap: u64) -> Result<LeagueReport, String> {
     runtime::run(case, update_cap.min(LEAGUE_UPDATE_CAP), None, true)
+}
+
+pub(super) fn run_with_submission_cost(
+    case: LeagueCase,
+    update_cap: u64,
+) -> Result<LeagueReport, String> {
+    runtime::run_with_submission_cost(case, update_cap.min(LEAGUE_UPDATE_CAP))
 }
 
 fn run_with_death_intervention(

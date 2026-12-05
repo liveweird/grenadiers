@@ -3,6 +3,8 @@ mod cpu_output;
 #[path = "driver/lifecycle.rs"]
 mod lifecycle;
 #[cfg(all(test, feature = "cpu-experiments"))]
+pub(in crate::game::rooms::roster_owner) mod submission_cost;
+#[cfg(all(test, feature = "cpu-experiments"))]
 pub(super) mod wait_witness;
 pub(super) use cpu_output::fatal;
 
@@ -51,6 +53,8 @@ pub(super) struct Driver {
     experiment_output: cpu_output::ExperimentOutput,
     #[cfg(all(test, feature = "cpu-experiments"))]
     wait_recorder: wait_witness::WaitRecorder,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(super) submission_cost: submission_cost::SubmissionCost,
     #[cfg(test)]
     pub(super) continuation_rejections: [bool; 2],
 }
@@ -84,6 +88,8 @@ impl Driver {
             experiment_output: cpu_output::ExperimentOutput::new(),
             #[cfg(all(test, feature = "cpu-experiments"))]
             wait_recorder: wait_witness::WaitRecorder::new(),
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            submission_cost: submission_cost::SubmissionCost::new(),
             #[cfg(test)]
             continuation_rejections: [false; 2],
         }

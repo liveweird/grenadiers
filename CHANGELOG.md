@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.51 — 2026-12-05
+
+- Add a frozen independent reactive/aggressive opponent to the offline equal-delivery league, reusing ordinary input admission and reporting each reference separately. Live Hard70 is unchanged.
+
 ## 1.3.50 — 2026-12-05
 
 - Add a bounded longer experimental planting escape with explicit chain-detonation binding and fresh observed-hazard revalidation. Live Hard70 is unchanged.

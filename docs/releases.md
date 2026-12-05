@@ -97,6 +97,26 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.54 — 2026-12-05
+
+Separate admission-associated finite waits, directional stationarity and unknown Stops in the
+offline CPU league. Retain conservative eligibility, authority expiry/fencing and explicit
+cost exclusions. Live Hard70 is unchanged; unknown coverage and incomplete loop/death/resource
+measurement still prevent promotion. See the [dated acceptance](history/cpu-finite-waits-2026-12-05.md).
+
+- Tested source: `016d25dca5ec41123b6715522e6eb0cd1a0cf1fc`; final edits update docs only.
+- Image: `sha256:05b63e1b95caac378a06c7d8578328e5eb50bddd8b1d04cdc3fe36e5fcb5ccad`.
+  Server SHA-256: `340af5a724266368023f6d92370bdc5458eea5858b7358c1d22c25a4bb8c49ee`.
+- Native debug/release and Linux: core 2,253 passed / two ignored each, challenger 76 passed /
+  seven ignored each, focused authority/contact/fence tests and strict lint/repository/Python
+  checks pass. Both native browser cases, API health/readiness, Kubernetes and unchanged assets
+  pass; Trivy reports zero HIGH/CRITICAL findings.
+- All 192 frozen reports match v1.3.53 after projecting only the new finite-wait fields and
+  normalizing two existing timing values. Existing Search diagnostics remain comparison inputs.
+  This is report equivalence, not cross-version input-tape byte equality or playing-strength gain.
+- Earlier map-37 instrumentation establishes one physically representable escape, with its
+  [limitations recorded separately](history/cpu-map37-escape-2026-12-05.md).
+
 ## v1.3.53 — 2026-12-05
 
 Expose selected Search programs, partial bomb facts, expected timing and renewal/command-phase

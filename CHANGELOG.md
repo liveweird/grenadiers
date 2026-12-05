@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.69 — 2026-12-06
+
+- Verify cumulative Search history work across top-level decisions, including recovery and maximum validated collections, without changing policy or limits.
+
 ## 1.3.68 — 2026-12-05
 
 - Add an offline assessment of accepted AI resource evidence, separating measured coverage from undefined acceptance budgets without new profiling.

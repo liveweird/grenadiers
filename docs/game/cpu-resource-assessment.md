@@ -61,6 +61,7 @@ Source ownership boundaries are in the [native controller](../../server/src/game
 A future memory measurement must name its owners, lifecycle boundary, shared-allocation handling
 and omitted storage before claiming a quantity. `size_of::<CpuController>()` in a test build or
 RSS divided by player count cannot establish controller heap. Allocation volume needs lifetime
-observations, not snapshots. The history diagnostic's maximum covers an individual budget invocation;
-reset/re-anchoring requires a separate cumulative top-level check. This is an evidence gap, not a
-confirmed overrun. Current work status belongs only in the [backlog](../../BACKLOG.md#single-player).
+observations, not snapshots. The history diagnostic's maximum covers an individual budget invocation. Current checked-input
+bounds keep charged top-level history work within the existing allowance; cumulative regressions
+cover recovery and maximum collections. This concerns recorded logical units, not complete
+computational charging, CPU time or memory. See the [qualified verification](../history/cpu-history-work-2026-12-06.md). Current work status belongs only in the [backlog](../../BACKLOG.md#single-player).

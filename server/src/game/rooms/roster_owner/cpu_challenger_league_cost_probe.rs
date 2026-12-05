@@ -23,6 +23,8 @@ struct ProbeEpisode {
     observation_cost: AuthenticObservationCost,
     service_cost: AuthenticServiceCost,
     worker_cost: AuthenticWorkerCost,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_cost: Option<super::update_series::UpdateCostReport>,
     queue: QueueMetrics,
     shadow_exact: bool,
     replay_exact: bool,
@@ -178,6 +180,7 @@ pub(super) fn run() {
                 .authentic_observation_cost
                 .expect("probe observation cost");
             let service_cost = report.authentic_service_cost.expect("probe service cost");
+            let update_cost = report.update_cost;
             service_balance &= service_cost.seats.iter().all(|seat| {
                 super::service_cost::balanced(&seat.setup)
                     && super::service_cost::balanced(&seat.running)
@@ -214,6 +217,7 @@ pub(super) fn run() {
                 observation_cost,
                 service_cost,
                 worker_cost,
+                update_cost,
                 queue: report.queue,
                 shadow_exact: report.shadow_exact,
                 replay_exact: report.replay_exact,
@@ -226,7 +230,7 @@ pub(super) fn run() {
         }
     }
     let summary = ProbeSummary {
-        scope: "authentic-partial-cost-v5",
+        scope: "authentic-partial-cost-v6",
         complete_controller_compute: false,
         resource_acceptance: "pending-threshold",
         memory: "unmeasured",

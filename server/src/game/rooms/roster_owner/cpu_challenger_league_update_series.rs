@@ -214,7 +214,7 @@ pub(super) struct UnattributedWorkerSeries {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct UpdateCostReport {
+pub(in crate::game::rooms::roster_owner::cpu_challenger) struct UpdateCostReport {
     pub(super) scope: &'static str,
     pub(super) running_updates: u64,
     pub(super) update_index_basis: &'static str,

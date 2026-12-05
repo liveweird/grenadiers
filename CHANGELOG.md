@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.49 — 2026-12-05
+
+- Extend the offline CPU model with origin-aware own-bomb hazards and accepted placement matching, preserving canonical planting commitments and the shared work ceiling. Live Hard70 is unchanged.
+
 ## 1.3.48 — 2026-12-05
 
 - Extend the optional challenger to jointly model supported foreign bombs, flames and new planting, preserving phase ordering, canonical escape commitments and the shared work ceiling. Live CPU behavior is unchanged.

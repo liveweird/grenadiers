@@ -54,6 +54,9 @@ Relative `target/...` paths create duplicate caches inside each worktree. Keep c
 primary checkout's `target/` as well, so removing a completed worktree preserves its evidence.
 Use the shared `target/trivy-cache` for local image scans; do not create a cache per release.
 Remove owned temporary exports, source copies and preview containers after recording acceptance.
+After replacing a previously built source copy with an archive, refresh crate-entry-point mtimes
+before Cargo; preserved archive timestamps can otherwise reuse an older executable. Verify archive
+bytes against Git and check that the selected test count matches the intended package.
 Use the same explicit Python interpreter for measurements and numerical recomputation; different
 working directories may resolve `python3` differently, including standard-library statistics.
 

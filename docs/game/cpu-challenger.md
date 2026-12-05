@@ -413,12 +413,18 @@ and reports whether all executed jobs are attributed to actual controller seats/
 subtracting disjoint test diagnostics and native input-admission calls. Recipient projection and
 submission remain separate; per-tick command service and service-time continuation preparation
 are outside this observation scope.
+`authenticServiceCost` separately measures each executed controller service body, including
+continuation preparation/commit and non-running cancellation. It excludes complete native output,
+input-fence and manual-ID calls plus disjoint diagnostic work. Error paths close the current seat's
+span before propagation; seats skipped by a fatal error get no sample. Counts describe executed
+calls, including errors and missing IDs, rather than accepted game actions.
 Blocking receive, production threads, empty polls, basis inspection and report aggregation are
 excluded. Disabled/default reports omit these sidecars, and production builds omit the instruments. This is partial elapsed cost, with complete
 compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and
 [ADR 0043](../decisions/0043-authentic-projection-cost.md), and
 [ADR 0044](../decisions/0044-authentic-worker-cost.md), and
-[ADR 0045](../decisions/0045-authentic-observation-cost.md).
+[ADR 0045](../decisions/0045-authentic-observation-cost.md), and
+[ADR 0046](../decisions/0046-authentic-service-cost.md).
 Run the compact opt-in probe with a release test executable and one test thread:
 
 ```sh

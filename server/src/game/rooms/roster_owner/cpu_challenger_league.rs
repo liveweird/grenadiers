@@ -13,6 +13,9 @@ mod diagnostics_format;
 #[cfg(test)]
 #[path = "cpu_challenger_league_diagnostics_tests.rs"]
 mod diagnostics_tests;
+#[cfg(test)]
+#[path = "cpu_challenger_league_goal_tests.rs"]
+mod goal_tests;
 #[path = "cpu_challenger_league_input.rs"]
 mod input;
 #[cfg(test)]

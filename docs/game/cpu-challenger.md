@@ -201,8 +201,14 @@ safe through the modeled hazard tail. No bomb anchor or retained-wait exemption 
 Successful baseline choices, unsupported refusals and failed active renewals retain their paths.
 See [ADR 0038](../decisions/0038-projected-approach-turn.md).
 
-Candidate ranking favors actual progress during the three updates being committed before
-imagined late progress; an attractive distant endpoint cannot excuse an ineffective first chunk.
+For Pickup objectives, candidates with strictly positive target progress in every required
+branch during the committed three updates rank after win evidence but before demolition and
+later upgrade credit. This is a boolean preference, not raw-distance maximization. When no
+candidate strictly progresses, the previous demolition/upgrade/progress ordering remains;
+other objectives retain that ordering too. Existing admitted escapes keep their safety priority.
+See [ADR 0041](../decisions/0041-pickup-commitment-progress.md).
+The existing later progress key still favors the committed prefix before an imagined distant
+endpoint. A bounded native witness establishes pickup collection, not general playing strength.
 Only fully completed branches are scored. Exhaustion retains the best completed candidate;
 unsupported scenes refuse explicitly. Basic upgrades apply after damage, and a bomb retains its
 placement-time range. Hidden contents never enter tactical predictions.
@@ -405,3 +411,7 @@ Optional bounded death traces are evaluator diagnostics, never controller observ
 omitted from ordinary reports. Sidecar copying and formatting are excluded from controller timing;
 core DTO construction remains part of the timed decision. See the
 [dated Search-diagnostics acceptance](../history/cpu-search-diagnostics-2026-12-05.md) for retained evidence.
+Opt-in decision traces also retain recipient-visible pickup cells/kinds and actual evaluator
+collection seat/cell/kind. A disappearing target alone does not establish who collected it.
+The selected map-17 seat-two probe samples bounded 80-decision windows from repeated native
+prefix runs; it does not change ordinary reports or expose evaluator facts to planning.

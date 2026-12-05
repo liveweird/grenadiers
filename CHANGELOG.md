@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.58 — 2026-12-05
+
+- Align offline Search pickup choices with safe progress during the next three committed updates, preserving winning candidates and required escapes. Add bounded pickup/collection traces for diagnosis; live Hard70 remains unchanged.
+
 ## 1.3.57 — 2026-12-05
 
 - Evaluate useful visible upgrades before automatic rival pursuit in offline Search. Preserve existing safety limits and record the weaker development result; retain the prior best and live Hard70.

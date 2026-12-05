@@ -19,6 +19,7 @@ pub(in crate::game::rooms::roster_owner::cpu_challenger) struct DecisionDiagnost
     visible_actors: Vec<VisibleActorDiagnostic>,
     local_blocks: Vec<CellDiagnostic>,
     local_terrain: Vec<TerrainDiagnostic>,
+    visible_pickups: Vec<VisiblePickupDiagnostic>,
     visible_bombs: Vec<VisibleBombDiagnostic>,
     visible_flames: Vec<CellDiagnostic>,
     proposed_movement: Option<String>,
@@ -47,6 +48,13 @@ pub(super) struct VisibleBombDiagnostic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct VisiblePickupDiagnostic {
+    cell: CellDiagnostic,
+    kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct TerrainDiagnostic {
     cell: CellDiagnostic,
     kind: String,
@@ -70,6 +78,9 @@ pub(super) struct EvaluatorEventDiagnostic {
     kind: String,
     bomb_id: Option<u32>,
     bomb_owner: Option<u32>,
+    pickup_seat: Option<String>,
+    pickup_cell: Option<CellDiagnostic>,
+    pickup_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -196,6 +207,14 @@ impl Collector {
                         .collect()
                 })
                 .unwrap_or_default(),
+            visible_pickups: parts
+                .pickups
+                .iter()
+                .map(|pickup| VisiblePickupDiagnostic {
+                    cell: cell(pickup.cell),
+                    kind: format!("{:?}", pickup.kind),
+                })
+                .collect(),
             visible_bombs,
             visible_flames: parts.flames.iter().map(|flame| cell(flame.cell)).collect(),
             proposed_movement,
@@ -239,28 +258,56 @@ impl Collector {
                 .collect(),
         });
         for event in events {
-            let (kind, bomb_id, bomb_owner) = match event.kind {
-                StepEventKind::BombPlaced(bomb) => {
-                    ("bombPlaced", Some(bomb.id.0), Some(bomb.owner.0))
-                }
-                StepEventKind::BombDetonated(bomb) => {
-                    ("bombDetonated", Some(bomb.id.0), Some(bomb.owner.0))
-                }
-                StepEventKind::ActorEliminated { seat, .. } => {
-                    if seat == self.seat {
-                        record.death_tick = Some(event.tick.0);
+            let (kind, bomb_id, bomb_owner, pickup_seat, pickup_cell, pickup_kind) =
+                match event.kind {
+                    StepEventKind::BombPlaced(bomb) => (
+                        "bombPlaced",
+                        Some(bomb.id.0),
+                        Some(bomb.owner.0),
+                        None,
+                        None,
+                        None,
+                    ),
+                    StepEventKind::BombDetonated(bomb) => (
+                        "bombDetonated",
+                        Some(bomb.id.0),
+                        Some(bomb.owner.0),
+                        None,
+                        None,
+                        None,
+                    ),
+                    StepEventKind::ActorEliminated { seat, .. } => {
+                        if seat == self.seat {
+                            record.death_tick = Some(event.tick.0);
+                        }
+                        ("actorEliminated", None, None, None, None, None)
                     }
-                    ("actorEliminated", None, None)
-                }
-                StepEventKind::DamagePrevented { .. } => ("damagePrevented", None, None),
-                StepEventKind::PickupCollected { .. } => ("pickupCollected", None, None),
-                StepEventKind::RoundEnded(_) => ("roundEnded", None, None),
-            };
+                    StepEventKind::DamagePrevented { .. } => {
+                        ("damagePrevented", None, None, None, None, None)
+                    }
+                    StepEventKind::PickupCollected {
+                        seat,
+                        cell: pickup_cell_id,
+                        kind,
+                        ..
+                    } => (
+                        "pickupCollected",
+                        None,
+                        None,
+                        Some(format!("{seat:?}")),
+                        Some(cell(pickup_cell_id)),
+                        Some(format!("{kind:?}")),
+                    ),
+                    StepEventKind::RoundEnded(_) => ("roundEnded", None, None, None, None, None),
+                };
             record.evaluator_events.push(EvaluatorEventDiagnostic {
                 tick: event.tick.0,
                 kind: kind.to_owned(),
                 bomb_id,
                 bomb_owner,
+                pickup_seat,
+                pickup_cell,
+                pickup_kind,
             });
         }
     }

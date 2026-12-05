@@ -15,14 +15,13 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.67 release](releases.md#v1367--2026-12-05).
-The [dated process-memory record](history/cpu-process-memory-2026-12-05.md) covers sixty isolated
-ordinary episodes, exact prior untimed evidence, per-case peak-RSS summaries, Linux parent-pressure
-isolation and independent source/data review. Host/Linux checks pass; unchanged production inputs
-reuse the accepted image/security evidence, with deployed binary/JSON/assets verified.
-Default/native CPU, dependency, frontend/browser/Kubernetes evidence is explicitly reused.
-Controller heap, retained allocations, allocation traffic, complete compute and numerical resource
-acceptance remain unclaimed; live Hard70 is unchanged.
+The canonical release record is [v1.3.68 release](releases.md#v1368--2026-12-05).
+The [dated assessment record](history/cpu-resource-assessment-2026-12-05.md) binds the accepted
+elapsed/RSS inputs to a deterministic pending report, with independent review and strict-type,
+claim, identity, exit-status and publication tests. Host/Linux checks and accepted image/security/
+Compose verification pass. Default/native CPU, dependency, frontend/browser/Kubernetes evidence
+is explicitly reused. Numerical resource acceptance remains pending; no profiling workload or
+promotion is implied, and live Hard70 is unchanged.
 
 ## Historical fragment compatibility
 

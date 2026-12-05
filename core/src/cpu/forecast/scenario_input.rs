@@ -16,6 +16,7 @@ use super::{ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHaza
 
 const MAX_EXISTING_BOMBS: usize = 2;
 const MAX_HYPOTHETICAL_BOMBS: usize = 2;
+const MAX_RENEWAL_BOMBS: usize = 4;
 
 pub(super) struct PreparedScenario {
     pub(super) board: BoardSize,
@@ -46,10 +47,20 @@ pub(super) fn prepare(
     let BombKnowledge::Visible(observed) = &parts.bombs else {
         return Err(ForecastFailure::BombKnowledgeUnavailable);
     };
-    if observed.len() > MAX_EXISTING_BOMBS {
+    let renewal = owned.is_some_and(|context| context.renewal);
+    let existing_limit = if renewal {
+        MAX_RENEWAL_BOMBS
+    } else {
+        MAX_EXISTING_BOMBS
+    };
+    if observed.len() > existing_limit {
         return Err(ForecastFailure::InvalidObservedHazards);
     }
-    if placements.len() > MAX_HYPOTHETICAL_BOMBS || !parts.oil.is_empty() {
+    if placements.len() > MAX_HYPOTHETICAL_BOMBS
+        || observed.len().saturating_add(placements.len()) > MAX_RENEWAL_BOMBS
+        || (renewal && !placements.is_empty())
+        || !parts.oil.is_empty()
+    {
         return Err(ForecastFailure::InvalidHypothetical);
     }
     // Pay the maximum input-inspection cost before reading any element. This
@@ -107,6 +118,17 @@ pub(super) fn prepare(
         let owned_overlap_allowed = bomb.owner == recipient_id
             && recipient_overlap
             && owned.is_some_and(|context| context.origin_grace == Some((bomb.id, bomb.cell)));
+        let rival_overlap_allowed = overlaps.as_slice() == [bomb.owner]
+            && owned
+                .and_then(|context| context.rival_grace)
+                .is_some_and(|grace| {
+                    grace.bomb == bomb.id
+                        && grace.cell == bomb.cell
+                        && grace.owner == bomb.owner
+                        && grace.placed_at == bomb.placed_at
+                        && grace.range == bomb.range
+                        && grace.remaining == remaining_ticks
+                });
         if (bomb.owner == recipient_id && owned.is_none())
             || bomb.blast != BlastKind::Standard
             || remaining_ticks == 0
@@ -117,7 +139,7 @@ pub(super) fn prepare(
             || parts.arena.blocks.contains(&bomb.cell)
             || !existing_ids.insert(bomb.id)
             || !existing_cells.insert(bomb.cell)
-            || (!overlaps.is_empty() && !owned_overlap_allowed)
+            || (!overlaps.is_empty() && !owned_overlap_allowed && !rival_overlap_allowed)
             || owner.live_bomb_count > owner.bomb_capacity
         {
             return Err(ForecastFailure::InvalidObservedHazards);

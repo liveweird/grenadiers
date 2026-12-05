@@ -9,7 +9,7 @@ use crate::game::{Direction, Tick};
 
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
-use super::placement::resolve_placements;
+use super::placement::{cross_owner_overlap_at_publication, resolve_placements};
 use super::program::{OwnProgram, RivalProgram, approach_direction, own_intent, rival_intent};
 use super::scene::TacticalScene;
 use super::{Diagnostics, NoPlan};
@@ -212,8 +212,6 @@ pub(super) fn rollout_branch(
     if !duel.own_alive {
         return Ok(None);
     }
-    // Rival death is only a hypothesis. Keep its terminal value separate
-    // from the remaining own-bomb escape, charged to the same budget.
     let mut nominal_win = None;
     if !duel.rival_alive {
         let result = BranchResult {
@@ -261,6 +259,9 @@ pub(super) fn rollout_branch(
         )?;
         diagnostics.model_updates = diagnostics.model_updates.saturating_add(1);
         if !duel.own_alive {
+            return Ok(None);
+        }
+        if offset == 2 && cross_owner_overlap_at_publication(&duel, scene, &placements, work)? {
             return Ok(None);
         }
         if matches!(own_program, OwnProgram::BentPlant(bend) if offset <= u64::from(bend.end_offset))

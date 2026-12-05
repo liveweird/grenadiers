@@ -61,6 +61,8 @@ pub struct History {
     truncated_after_basis: bool,
     pending_bomb: Option<Tick>,
     origin_grace: Option<(EntityId, crate::game::CellId)>,
+    pub(super) rival_grace_basis: Option<super::rival_grace_history::RivalGraceBasis>,
+    pub(super) rival_origin_grace: Option<super::rival_grace_history::RivalGraceCertificate>,
     pub(super) proposed_continuation: Option<EscapeContinuation>,
     pub(super) active_continuation: Option<EscapeContinuation>,
     pub(super) expected_continuation_admission: Option<(Tick, MovementIntent)>,
@@ -77,6 +79,8 @@ impl History {
             truncated_after_basis: false,
             pending_bomb: None,
             origin_grace: None,
+            rival_grace_basis: None,
+            rival_origin_grace: None,
             proposed_continuation: None,
             active_continuation: None,
             expected_continuation_admission: None,
@@ -140,6 +144,10 @@ impl History {
             self.invalidate_continuations();
             return Err(error);
         }
+        if let Err(error) = self.update_rival_origin_grace(observation, work) {
+            self.invalidate_continuations();
+            return Err(error);
+        }
         self.update_continuation(parts.tick, own.id, &parts.bombs, !parts.flames.is_empty());
         if self.stop_confirmed_at(parts.tick) {
             self.stop_basis = Some(StopBasis {
@@ -149,6 +157,7 @@ impl History {
             self.truncated_after_basis = false;
         }
         self.update_origin_grace(parts.tick, own.id, own.position, &parts.bombs);
+        self.remember_rival_grace_basis(observation);
         self.push(Record::Observation { tick: parts.tick });
         Ok(())
     }
@@ -173,6 +182,16 @@ impl History {
     #[must_use]
     pub(crate) const fn origin_grace(&self) -> Option<(EntityId, crate::game::CellId)> {
         self.origin_grace
+    }
+
+    pub(crate) fn rival_origin_grace(
+        &self,
+        tick: Tick,
+    ) -> Option<super::rival_grace_history::RivalGraceCertificate> {
+        match self.rival_origin_grace {
+            Some(grace) if grace.observed_at == tick => Some(grace),
+            Some(_) | None => None,
+        }
     }
 
     pub(crate) fn exact_residual(

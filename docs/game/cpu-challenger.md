@@ -226,12 +226,24 @@ Hard70 is unchanged.
 Joint search admits at most two observed ordinary, unpaused timed bombs and finite visible
 flames. Publicly visible own bombs count within that same limit. Own-origin overlap requires an
 exact History-derived certificate matching the observed bomb's ID, owner and cell; leaving its
-footprint ends grace permanently. Other actor/bomb overlaps, unsupported mechanics or missing
-required facts fall outside exact admission; uncertain recovery remains available where its own
-requirements are satisfied. A new plant must not require multiple
+footprint ends grace permanently. During initial admission, other actor/bomb overlaps,
+unsupported mechanics or missing required facts fall outside exact admission; uncertain recovery
+remains available where its own requirements are satisfied. A new plant must not require multiple
 origin certificates that History cannot retain. The strict forecast entry point keeps its original
 foreign-only admission; experimental callers explicitly provide owned context. Historical bomb
 range is independent of its owner's current range. All bombs share one chain/shielding timeline.
+
+A retained validated escape has a separate renewal entry: up to four observed bombs and no new
+hypothetical placements. This is the existing combined simulation limit of two observed plus
+two proposed bombs. Initial admission stays at two; neither uncertain fallback nor a retained
+commitment can bypass renewal's four-bomb ceiling.
+
+Consecutive supported public views three updates apart can certify a rival still overlapping its
+own newborn ordinary bomb. History binds the public bomb's identity, owner, cell, birth, range,
+timer and current observation tick. Missing/unpaid ingestion, changed bound facts, unsupported
+rules/actors, visibility loss or footprint exit discard the proof; an old overlap cannot recreate
+it. Harmless basic upgrades and unrelated bomb detonations do not discard valid proof. Forecast
+admission and duel motion consume the same certificate. See the [renewal decision](../decisions/0032-cpu-renewal-contexts.md).
 
 E0 follows movement against old occupancy, old-flame swept damage, pre-pickup/pre-explosion
 placement eligibility, joint newborn endpoint damage and pickups. Dead/full/occupied rival
@@ -239,6 +251,9 @@ Counter attempts place nothing while retaining their movement hypothesis. Eligib
 requests veto both. Nominal terminal value and endpoints stop in that update. Occupied rollouts
 visit every update, including deadlines within the fresh-board shortcuts; demolition value
 subtracts the baseline without the newly proposed own bomb and never claims causal ownership.
+Insertion grants native temporary grace to every overlapping actor during the simulated prefix.
+A new plant is refused if its first publication would still require unproved living
+recipient/foreign-bomb or living rival/own-bomb overlap. Dead actors require no renewable grace.
 
 Occupied plant roots retain a cadence-aligned 60-update movement program and a stop tail through
 flame expiry. Canonical detonation, common placement/range and unchanged escape speed are required
@@ -257,8 +272,9 @@ win and does not change the real engine's same-update terminal behavior.
 
 Recovery reuses the admitted stationary hazard scenario rather than rebuilding a broader model
 that might mark the actor's current cell as possibly occupied by a moving bomb. Continuation
-revalidation makes the same model choice from each new observation. Unsupported contexts retain
-the general uncertain forecast; work exhaustion propagates without silently changing assumptions.
+revalidation makes the same model choice from each new observation. Unsupported contexts can use
+the general uncertain forecast only within its admission requirements; renewal bounds and
+origin-proof failures remain enforced. Work exhaustion propagates without changing assumptions.
 If the existing straight and adjacent-cell turns find no escape, recovery may align toward the
 current cell center before turning either way. The switch respects exact movement residual and
 the three-update cadence; full motion/hazard checks and later observation revalidation still apply.

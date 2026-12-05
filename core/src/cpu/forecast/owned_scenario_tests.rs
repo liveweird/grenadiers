@@ -1,4 +1,4 @@
-use crate::cpu::forecast::scenario::{OwnedBombContext, forecast_owned_scenario};
+use crate::cpu::forecast::scenario::{OwnedBombContext, RivalBombGrace, forecast_owned_scenario};
 use crate::cpu::forecast::{
     ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHazardMemory,
 };
@@ -33,6 +33,20 @@ fn forecast(
         &ObservedHazardMemory::new(key()),
         placements,
         OwnedBombContext::new(grace),
+        LIMITS,
+        &mut WorkBudget::new(65_536),
+    )
+}
+
+fn renewal(
+    observed: &crate::cpu::Observation,
+    grace: Option<RivalBombGrace>,
+) -> Result<crate::cpu::forecast::scenario::ScenarioForecast, ForecastFailure> {
+    forecast_owned_scenario(
+        observed,
+        &ObservedHazardMemory::new(key()),
+        &[],
+        OwnedBombContext::renewal(None, grace),
         LIMITS,
         &mut WorkBudget::new(65_536),
     )
@@ -171,5 +185,67 @@ fn grace_never_excuses_foreign_rival_or_multiple_origin_overlaps() {
     assert_eq!(
         forecast(&multiple, Some((EntityId(7), CellId::new(5, 5))), &[]),
         Err(ForecastFailure::InvalidObservedHazards)
+    );
+}
+
+#[test]
+fn renewal_alone_admits_three_or_four_observed_bombs_but_never_five() {
+    for count in 3..=5 {
+        let bombs = (0..count)
+            .map(|index| {
+                timed(
+                    30 + index,
+                    CellId::new(4 + u16::try_from(index).unwrap(), 5),
+                    40,
+                    BlastKind::Standard,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut parts = observation(12, BombKnowledge::Visible(bombs)).into_parts();
+        let ObservedActor::Visible(rival) = &mut parts.actors[0] else {
+            unreachable!()
+        };
+        rival.bomb_capacity = 5;
+        rival.live_bomb_count = u16::try_from(count).unwrap();
+        let observed = crate::cpu::Observation::new(parts).unwrap();
+        assert_eq!(renewal(&observed, None).is_ok(), count <= 4);
+        if count == 3 {
+            assert_eq!(
+                forecast(&observed, None, &[]),
+                Err(ForecastFailure::InvalidObservedHazards),
+                "the legacy entry remains capped at two observed bombs"
+            );
+        }
+    }
+}
+
+#[test]
+fn renewal_rival_overlap_requires_the_exact_certificate() {
+    let cell = CellId::new(1, 1);
+    let bomb = timed(7, cell, 40, BlastKind::Standard);
+    let mut parts = observation(12, BombKnowledge::Visible(vec![bomb])).into_parts();
+    let ObservedActor::Visible(rival) = &mut parts.actors[0] else {
+        unreachable!()
+    };
+    rival.position = Position::center(cell);
+    rival.live_bomb_count = 1;
+    let observed = crate::cpu::Observation::new(parts).unwrap();
+    assert_eq!(
+        renewal(&observed, None),
+        Err(ForecastFailure::InvalidObservedHazards)
+    );
+    assert!(
+        renewal(
+            &observed,
+            Some(RivalBombGrace {
+                bomb: EntityId(7),
+                cell,
+                owner: EntityId(10),
+                placed_at: crate::game::Tick(0),
+                range: 3,
+                remaining: 40,
+            })
+        )
+        .is_ok()
     );
 }

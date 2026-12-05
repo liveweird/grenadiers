@@ -34,7 +34,9 @@ pub(crate) struct TacticalScene {
     pub(crate) rival: TacticalActor,
     pub(crate) residual: u16,
     pub(crate) origin_grace: Option<(EntityId, crate::game::CellId)>,
+    pub(crate) rival_origin_grace: Option<super::rival_grace_history::RivalGraceCertificate>,
     pub(crate) observed_owned_bomb: bool,
+    pub(crate) observed_bomb_overlap: bool,
 }
 
 impl TacticalScene {
@@ -75,6 +77,11 @@ impl TacticalScene {
         let BombKnowledge::Visible(bombs) = &parts.bombs else {
             return Err(SceneError::Unsupported);
         };
+        let overlap_scans = parts
+            .actors
+            .len()
+            .checked_mul(bombs.len())
+            .ok_or(SceneError::WorkExhausted)?;
         charge(
             work,
             parts
@@ -82,7 +89,9 @@ impl TacticalScene {
                 .len()
                 .saturating_add(bombs.len())
                 .saturating_add(bombs.len())
-                .saturating_add(parts.pickups.len()),
+                .saturating_add(bombs.len())
+                .saturating_add(parts.pickups.len())
+                .saturating_add(overlap_scans),
         )?;
         if parts.pickups.iter().any(|pickup| {
             !matches!(
@@ -139,6 +148,14 @@ impl TacticalScene {
         }
         let own = own.ok_or(SceneError::Unsupported)?;
         let observed_owned_bomb = bombs.iter().any(|bomb| bomb.owner == own.id);
+        let observed_bomb_overlap = bombs.iter().any(|bomb| {
+            parts.actors.iter().any(|actor| match actor {
+                ObservedActor::Visible(actor) => {
+                    crate::game::geometry::position_overlaps_cell(actor.position, bomb.cell)
+                }
+                ObservedActor::Hidden { .. } => false,
+            })
+        });
         let residual = if let Some(continuation) = history.continuation() {
             continuation
                 .residual_at(parts.tick, own.position, own.speed)
@@ -157,7 +174,11 @@ impl TacticalScene {
             rival: rival.ok_or(SceneError::Unsupported)?,
             residual,
             origin_grace: history.origin_grace(),
+            rival_origin_grace: history
+                .rival_origin_grace(parts.tick)
+                .filter(|grace| bombs.iter().any(|bomb| grace.matches(bomb, parts.tick))),
             observed_owned_bomb,
+            observed_bomb_overlap,
         })
     }
 }

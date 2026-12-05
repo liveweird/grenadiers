@@ -124,6 +124,8 @@ impl History {
     pub(super) fn invalidate_continuations(&mut self) {
         self.proposed_continuation = None;
         self.clear_active_continuation();
+        self.rival_grace_basis = None;
+        self.rival_origin_grace = None;
     }
 }
 

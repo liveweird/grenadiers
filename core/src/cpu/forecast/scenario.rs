@@ -35,11 +35,38 @@ struct ScenarioPlacement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OwnedBombContext {
     pub(crate) origin_grace: Option<(crate::game::EntityId, CellId)>,
+    pub(crate) rival_grace: Option<RivalBombGrace>,
+    pub(crate) renewal: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RivalBombGrace {
+    pub(crate) bomb: crate::game::EntityId,
+    pub(crate) cell: CellId,
+    pub(crate) owner: crate::game::EntityId,
+    pub(crate) placed_at: Tick,
+    pub(crate) range: u16,
+    pub(crate) remaining: u16,
 }
 
 impl OwnedBombContext {
     pub(crate) const fn new(origin_grace: Option<(crate::game::EntityId, CellId)>) -> Self {
-        Self { origin_grace }
+        Self {
+            origin_grace,
+            rival_grace: None,
+            renewal: false,
+        }
+    }
+
+    pub(crate) const fn renewal(
+        origin_grace: Option<(crate::game::EntityId, CellId)>,
+        rival_grace: Option<RivalBombGrace>,
+    ) -> Self {
+        Self {
+            origin_grace,
+            rival_grace,
+            renewal: true,
+        }
     }
 }
 

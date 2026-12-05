@@ -182,7 +182,11 @@ fn overlapping_owned_bomb_cannot_recover_by_inventing_origin_grace() {
     let empty_history = confirmed_history(&empty);
     let mut empty_work = WorkBudget::new(1_000);
     TacticalScene::new(&empty, &empty_history, &mut empty_work).unwrap();
-    assert_eq!(exact, empty_work.spent() + 2, "two charged bomb scans");
+    assert_eq!(
+        exact,
+        empty_work.spent() + 5,
+        "three bomb scans plus both actor-overlap checks"
+    );
     assert!(matches!(
         TacticalScene::new(
             &observed,

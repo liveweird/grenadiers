@@ -1,6 +1,6 @@
 # ADR 0032: Renew experimental escapes across supported bomb births
 
-Status: accepted design under the approved CPU experiment; implementation acceptance pending.
+Status: accepted under the approved CPU experiment.
 
 ## Context
 

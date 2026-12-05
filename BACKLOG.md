@@ -29,15 +29,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [death-intervention milestone](docs/history/cpu-death-interventions-2026-12-05.md)
-  preserves all non-timing report fields and demonstrates no rescue in the first bounded map-29 probe;
-  it does not establish
-  playing-strength promotion. Preserve both frozen reference revisions.
-  - Test useful visible basic-upgrade goals before automatically chasing any reachable rival.
-    Reuse existing cap/utility checks, preserve completed winning plants and all safety/work limits,
-    and compare the full development matrix before promotion. The current selector suppresses
-    all pickup/frontier goals whenever the rival is reachable. Treat this as a hypothesis to
-    measure against the pressure deficit.
+  The [useful-upgrade experiment](docs/history/cpu-useful-upgrades-2026-12-05.md) did not improve
+  development results. Retain v1.3.55's frozen Search source/binary as the best measured variant;
+  v1.3.57 remains a recorded alternative, with no live promotion. Preserve both frozen references.
+  - Diagnose goal progress and interruptions before further pressure tuning. Unconditional useful
+    pickup priority collected no more upgrades and lost wins; objective selection alone does not
+    establish that a completed action actually advances that objective. Use public decisions and
+    native trajectories, preserve completed winning plants and existing safety/work limits, and
+    measure against the retained best rather than treating the latest experiment as an improvement.
   - Keep the remaining map-29 loss unresolved: the first movement-only probe found no rescue.
     Earlier decisions or other fixed action families remain untested. Do not infer inherent
     unavoidability, reactive avoidability or self-bomb causality.

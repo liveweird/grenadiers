@@ -52,6 +52,8 @@ ownership exclusive until those partitions finish, or use a separate target dire
 In worktrees, reuse the primary checkout's build cache with an absolute `CARGO_TARGET_DIR`.
 Relative `target/...` paths create duplicate caches inside each worktree. Keep check logs in the
 primary checkout's `target/` as well, so removing a completed worktree preserves its evidence.
+Use the same explicit Python interpreter for measurements and numerical recomputation; different
+working directories may resolve `python3` differently, including standard-library statistics.
 
 Quiet output alone does not establish a hang. Before interrupting a check, inspect elapsed time,
 process CPU and a known passing run; Vitest coverage can remain quiet until its worker completes.

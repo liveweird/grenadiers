@@ -4,7 +4,7 @@
 
 ## 1.3.57 — 2026-12-05
 
-- Prefer reachable useful visible basic upgrades over automatic rival pursuit in the offline Search experiment, retaining live Hard70 and existing safety limits.
+- Evaluate useful visible upgrades before automatic rival pursuit in offline Search. Preserve existing safety limits and record the weaker development result; retain the prior best and live Hard70.
 
 ## 1.3.56 — 2026-12-05
 

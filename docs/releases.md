@@ -97,6 +97,26 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.57 — 2026-12-05
+
+Record an offline useful-upgrade goal alternative with shared utility/cap checks, deterministic
+target selection and independent reachability diagnostics. Live Hard70 is unchanged. The
+[dated experiment](history/cpu-useful-upgrades-2026-12-05.md) records the negative result:
+Search 8/86/2 W/D/L versus the retained best's 10/84/2, with pickups 174→172. No promotion.
+
+- Tested source: `644d3a03a9bdf47b894876e98a58173aa34cf34d`; final changes update docs only.
+- Image: `sha256:4ec5897d659771180769508ea067042e1e0cc8f441a0266f598e929c548bba28`.
+  Server SHA-256: `c03916e74921b645360b1a64371bd6fff7338ffac63b2e3585ff07ba12ef1ab1`.
+- Native core experimental debug/release 159 each; server challenger 99/eight ignored each.
+  Strict workspace feature lint, default workspace, fmt and repository checks pass. Linux runs
+  core 159, challenger 99/eight ignored and witness seven. JSON preview health/readiness,
+  eleven unchanged assets, actual image/binary/scan identity and zero HIGH/CRITICAL findings pass.
+- Reuse v1.3.56 browser/Kubernetes coverage for unchanged frontend/default policy/transport and
+  deployment inputs; those tests were not rerun for v1.3.57.
+- All 192 reports validate; all 96 reference-only reports match outside four typed timing fields.
+  Full summary recomputation passes with the same Python interpreter used for measurement.
+  Held-out maps and live policy remain untouched; complete resource/stall gates remain open.
+
 ## v1.3.56 — 2026-12-05
 
 Add an opt-in bounded death-intervention evaluator with exact native control replay, movement-only

@@ -299,12 +299,12 @@ use cost::WorkerCostLedger;
 #[cfg(all(test, feature = "cpu-experiments"))]
 pub(in crate::game::rooms) use cost::WorkerOrigin;
 #[cfg(all(test, feature = "cpu-experiments"))]
-pub(in crate::game::rooms) use cost::{
-    SeatWorkerCost, SuccessfulDequeueCost, WorkerCostSnapshot, WorkerExecutionCost,
+pub(in crate::game::rooms::cpu) use cost::{
+    ClockStep, install_worker_cost_clock_for_test, install_worker_cost_clock_steps_for_test,
 };
 #[cfg(all(test, feature = "cpu-experiments"))]
-pub(in crate::game::rooms::cpu) use cost::{
-    install_worker_cost_clock_for_test, install_worker_cost_clock_steps_for_test,
+pub(in crate::game::rooms) use cost::{
+    SeatWorkerCost, SuccessfulDequeueCost, WorkerCostSnapshot, WorkerExecutionCost,
 };
 
 #[path = "worker_plan.rs"]

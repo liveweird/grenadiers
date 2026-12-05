@@ -7,10 +7,10 @@ use std::sync::{
 use grenadiers_core::{cpu::policy::UtilityMemory, game::SeatId, room::CpuProfile};
 
 use super::{
-    CpuPlanner,
+    CpuPlanner, WorkerCostSnapshot,
     tests::job,
     worker::{
-        PlanJob, PlanResult, WorkerCostSnapshot, install_worker_cost_clock_for_test,
+        ClockStep, PlanJob, PlanResult, install_worker_cost_clock_for_test,
         install_worker_cost_clock_steps_for_test,
     },
 };
@@ -115,10 +115,22 @@ fn gross_end_clock_runs_after_owned_cancelled_job_cleanup() {
         assert!(disconnected);
     };
     let installed = install_worker_cost_clock_steps_for_test(vec![
-        (10, None),
-        (15, None),
-        (20, None),
-        (80, Some(Box::new(end_hook))),
+        ClockStep {
+            nanos: 10,
+            hook: None,
+        },
+        ClockStep {
+            nanos: 15,
+            hook: None,
+        },
+        ClockStep {
+            nanos: 20,
+            hook: None,
+        },
+        ClockStep {
+            nanos: 80,
+            hook: Some(Box::new(end_hook)),
+        },
     ]);
     assert_eq!(installed, 0);
     let planner = CpuPlanner::without_workers();

@@ -284,9 +284,9 @@ impl PlannerInner {
     }
 }
 
-struct ClockStep {
-    nanos: u64,
-    hook: Option<Box<dyn FnOnce()>>,
+pub(in crate::game::rooms::cpu) struct ClockStep {
+    pub(in crate::game::rooms::cpu) nanos: u64,
+    pub(in crate::game::rooms::cpu) hook: Option<Box<dyn FnOnce()>>,
 }
 
 thread_local! {
@@ -307,15 +307,12 @@ pub(in crate::game::rooms::cpu) fn install_worker_cost_clock_for_test(values: &[
 }
 
 pub(in crate::game::rooms::cpu) fn install_worker_cost_clock_steps_for_test(
-    values: Vec<(u64, Option<Box<dyn FnOnce()>>)>,
+    values: Vec<ClockStep>,
 ) -> usize {
     TEST_CLOCK.with(|clock| {
         let mut clock = clock.borrow_mut();
         let remaining = clock.len();
-        *clock = values
-            .into_iter()
-            .map(|(nanos, hook)| ClockStep { nanos, hook })
-            .collect();
+        *clock = values.into();
         remaining
     })
 }

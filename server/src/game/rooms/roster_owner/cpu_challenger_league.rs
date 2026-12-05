@@ -98,6 +98,11 @@ mod service_cost_tests;
 mod tests;
 #[path = "cpu_challenger_league_trace.rs"]
 mod trace;
+#[path = "cpu_challenger_league_update_delta.rs"]
+mod update_delta;
+#[cfg(test)]
+#[path = "cpu_challenger_league_update_delta_tests.rs"]
+mod update_delta_tests;
 #[path = "cpu_challenger_league_update_series.rs"]
 mod update_series;
 #[cfg(test)]

@@ -27,7 +27,9 @@ Read existing selected and continuation-binding facts without new forecasts, can
 hypotheses, work limits, RNG draws or decision changes. A rejected or later attempted candidate
 must not overwrite selected facts; no-plan must not leave a stale selection. Bent-plant agreement
 already verified by binding may be copied. Plain plants without existing agreement evidence keep
-expected detonation unknown even when their requested fuse is known. Expose read-only DTO values,
+cell, range and expected detonation unknown even when their requested fuse is known. Preserve
+those known request facts in the partial bomb DTO without choosing one rival hypothesis.
+Expose read-only DTO values,
 not mutable model internals.
 
 Copy the result through the server Search adapter into the existing bounded last-80 evaluator

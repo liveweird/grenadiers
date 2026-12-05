@@ -52,6 +52,17 @@ fn search_smoke_rotates_physical_seats_on_the_same_map() {
     assert!(one.shadow_exact && one.replay_exact && two.shadow_exact && two.replay_exact);
     assert_eq!(one.cpu_actions + two.cpu_actions, 0);
     assert!(one.empty_cpu_provenance && two.empty_cpu_provenance);
+    for report in [&one, &two] {
+        let focal = if report.focal_seat == "one" { 0 } else { 1 };
+        assert!(report.sides[focal].search_program_diagnostics.is_some());
+        assert!(report.sides[1 - focal].search_program_diagnostics.is_none());
+        let sides = serde_json::to_value(report).unwrap()["sides"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(sides[focal].get("searchProgramDiagnostics").is_some());
+        assert!(sides[1 - focal].get("searchProgramDiagnostics").is_none());
+    }
 }
 
 #[test]
@@ -83,6 +94,19 @@ fn frozen_hard70_focal_uses_the_authentic_driver_on_both_human_seats() {
     assert_eq!(report.outstanding_controllers, 0);
     assert_eq!(report.pending_queue_after_drain, 0);
     assert!(report.shadow_exact && report.replay_exact);
+    assert!(
+        report
+            .sides
+            .iter()
+            .all(|side| side.search_program_diagnostics.is_none())
+    );
+    assert!(
+        serde_json::to_value(&report).unwrap()["sides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|side| side.get("searchProgramDiagnostics").is_none())
+    );
     assert!(
         report
             .sides

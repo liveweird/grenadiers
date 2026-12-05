@@ -353,7 +353,7 @@ broader mechanics and human acceptance before promotion.
 Run the opt-in release comparison with
 `python3 scripts/measure-cpu-league.py --release --output target/cpu-league.json`.
 The wrapper requires committed source, freezes a content-addressed executable and verifies source
-hashes before and after the run. Schema 2 records frozen reactive policy files, build inputs and
+hashes before and after the run. Schema 3 records frozen reactive policy files, build inputs and
 per-opponent paired outcomes alongside the combined comparison. `measure-cpu-search.py` retains
 the earlier asymmetric capability screen; its results
 must not be treated as equal-delivery league evidence.
@@ -362,9 +362,17 @@ Current laboratory fields disclose raw stationary updates separately from non-ex
 Search and reactive cost include decision/history ingestion and planning; authentic cost covers
 worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
-Continuation counters describe authentic references; they do not measure Search's chain usage.
+Authentic continuation counters remain separate from Search's `searchProgramDiagnostics`.
+Search-only counters classify selected programs, missing selection, actual renewal results and
+command phases. Unknown phase includes decisions without selection. Counts describe decision
+snapshots, not unique bombs or observed chains; each laboratory decision is tied to a publication.
+Optional bounded records expose the selected model program and distinguish requested from bound
+expected detonation. Unbound plain plants retain known request facts while geometry and expected
+timing remain null. Command phase does not establish physical turn completion; predicted bomb
+birth is not placement evidence. See [ADR 0036](../decisions/0036-search-selection-diagnostics.md).
 Reactive sidecars classify refusals as unsupported scene, strategic, work exhaustion or other
 boundary refusal. Their counters must sum to total refusals and are omitted from other policies.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
-omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
+omitted from ordinary reports. Sidecar copying and formatting are excluded from controller timing;
+core DTO construction remains part of the timed decision. See the
 [dated reactive-reference comparison](../history/cpu-reactive-resilience-2026-12-05.md) for retained evidence.

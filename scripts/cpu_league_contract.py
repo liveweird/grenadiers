@@ -23,9 +23,11 @@ def validate_schedule(report: dict[str, Any]) -> None:
             raise ValueError("league paired schedule evidence drifted")
 
 
-def validate_reactive_side(side: dict[str, Any]) -> None:
+def validate_reactive_side(side: dict[str, Any], *, publication_count: int) -> None:
     reasons = side.get("controllerRefusalReasons")
-    if (type(side.get("refusals")) is not int or not isinstance(reasons, dict)
+    if (type(side.get("refusals")) is not int or side["refusals"] > publication_count
+            or type(side.get("decisions")) is not int or side["decisions"] != publication_count
+            or not isinstance(reasons, dict)
             or set(reasons) != {"unsupportedScene", "strategic", "workExhausted", "boundaryOther"}
             or any(type(value) is not int or value < 0 for value in reasons.values())
             or sum(reasons.values()) != side.get("refusals")):

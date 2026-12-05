@@ -7,6 +7,7 @@ use grenadiers_core::{
 use serde::Serialize;
 
 use super::super::{ControllerDecision, ControllerRefusal};
+use super::diagnostics_format::{CellDiagnostic, CoreDiagnostic, cell};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,13 +33,6 @@ pub(in crate::game::rooms::roster_owner::cpu_challenger) struct DecisionDiagnost
     death_tick: Option<u64>,
     evaluator_steps: Vec<EvaluatorStepDiagnostic>,
     evaluator_events: Vec<EvaluatorEventDiagnostic>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CellDiagnostic {
-    column: u16,
-    row: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -67,19 +61,6 @@ pub(super) struct VisibleActorDiagnostic {
     heading: String,
     speed: String,
     alive: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CoreDiagnostic {
-    work_spent: u32,
-    completed_candidates: u16,
-    model_updates: u32,
-    unsupported_branches: u16,
-    score_exhaustions: u16,
-    objective: String,
-    objective_target: Option<CellDiagnostic>,
-    rival_reachable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -221,7 +202,7 @@ impl Collector {
             proposed_manual,
             refusal,
             continuation,
-            core: core.map(CoreDiagnostic::from),
+            core: core.map(CoreDiagnostic::from_core),
             movement_accepted: None,
             bomb_accepted: None,
             evaluator_end_position: None,
@@ -286,27 +267,5 @@ impl Collector {
 
     pub(super) fn finish(self) -> Vec<DecisionDiagnostic> {
         self.records.into_iter().collect()
-    }
-}
-
-impl From<Diagnostics> for CoreDiagnostic {
-    fn from(value: Diagnostics) -> Self {
-        Self {
-            work_spent: value.work_spent,
-            completed_candidates: value.completed_candidates,
-            model_updates: value.model_updates,
-            unsupported_branches: value.unsupported_branches,
-            score_exhaustions: value.score_exhaustions,
-            objective: format!("{:?}", value.objective),
-            objective_target: value.objective_target.map(cell),
-            rival_reachable: value.rival_reachable,
-        }
-    }
-}
-
-const fn cell(value: grenadiers_core::game::CellId) -> CellDiagnostic {
-    CellDiagnostic {
-        column: value.column,
-        row: value.row,
     }
 }

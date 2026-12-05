@@ -4,7 +4,7 @@ use std::sync::{
     mpsc::{Receiver, TryRecvError, sync_channel},
 };
 
-use grenadiers_core::{cpu::policy::UtilityMemory, room::CpuProfile};
+use grenadiers_core::{cpu::policy::UtilityMemory, game::SeatId, room::CpuProfile};
 
 use super::{
     CpuPlanner,
@@ -290,17 +290,28 @@ fn empty_polls_and_queue_overflow_add_no_worker_cost_jobs() {
 
 #[test]
 fn numeric_dtos_serialize_with_camel_case_fields() {
-    let json = serde_json::to_value(super::worker::WorkerExecutionCost {
-        gross_nanos: 9,
-        cancelled_before_plan: 2,
-        dropped_disconnected: 3,
-        ..Default::default()
+    let json = serde_json::to_value(super::SeatWorkerCost {
+        dequeue: super::SuccessfulDequeueCost {
+            elapsed_nanos: 7,
+            jobs: 3,
+        },
+        execution: super::WorkerExecutionCost {
+            gross_nanos: 9,
+            excluded_nanos: 4,
+            elapsed_nanos: 5,
+            jobs: 3,
+            cancelled_before_plan: 2,
+            dropped_disconnected: 1,
+            diagnostic_preparations: 1,
+            ..Default::default()
+        },
     })
     .unwrap();
-    assert_eq!(json["grossNanos"], 9);
-    assert_eq!(json["cancelledBeforePlan"], 2);
-    assert_eq!(json["droppedDisconnected"], 3);
-    assert!(json.get("gross_nanos").is_none());
+    assert_eq!(json["dequeue"]["elapsedNanos"], 7);
+    assert_eq!(json["execution"]["grossNanos"], 9);
+    assert_eq!(json["execution"]["cancelledBeforePlan"], 2);
+    assert_eq!(json["execution"]["droppedDisconnected"], 1);
+    assert!(json["execution"].get("gross_nanos").is_none());
 }
 
 #[test]
@@ -317,4 +328,45 @@ fn unknown_origin_remains_unattributed() {
     let snapshot = take(&planner);
     assert_eq!(snapshot.seats, [Default::default(); 4]);
     assert_eq!(snapshot.unattributed.execution.jobs, 1);
+}
+
+#[test]
+fn mismatched_recipient_and_profile_each_remain_unattributed() {
+    for wrong_recipient in [true, false] {
+        set_clock(&[]);
+        let planner = CpuPlanner::without_workers();
+        let (mut submitted, result) = job(Arc::new(AtomicBool::new(true)));
+        let recipient = submitted.observation.parts().recipient;
+        let seat = if wrong_recipient {
+            if recipient == SeatId::One {
+                SeatId::Two
+            } else {
+                SeatId::One
+            }
+        } else {
+            recipient
+        };
+        let mut configured = [None; 4];
+        configured[seat.index()] = Some(CpuProfile::HARD_V70);
+        let enabled = planner.enable_worker_cost_for_experiment(configured);
+        assert!(enabled.is_ok());
+        submitted.origin = Some(super::worker::WorkerOrigin {
+            seat,
+            profile: if wrong_recipient {
+                CpuProfile::HARD_V70
+            } else {
+                CpuProfile::RECOVERY_V62_STANDARD
+            },
+        });
+        submit(&planner, submitted);
+        let report = planner.pump_for_test(1);
+        let result = receive(result);
+        assert_eq!(report.delivered, 1);
+        assert!(result.is_ok());
+        let snapshot = take(&planner);
+        assert_eq!(snapshot.seats, [Default::default(); 4]);
+        assert_eq!(snapshot.unattributed.dequeue.jobs, 1);
+        assert_eq!(snapshot.unattributed.execution.jobs, 1);
+        assert_consistent(snapshot);
+    }
 }

@@ -103,6 +103,22 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.69 — 2026-12-06
+
+Verify cumulative Search history work across top-level decisions, including failure plus re-anchor.
+Four test methods exercise bootstrap/world reset, normal ingestion, stale reset, authored chronology
+recovery and maximum checked collections. The [dated record](history/cpu-history-work-2026-12-06.md)
+separates the source-derived upper bound, executed examples, physical-state limits and actual checks.
+
+- Verified source: `23d70a8c09a7ae9eb0ea1425e9df555654b49233`; final changes are documentation only.
+- Independent source/test review accepts the conservative 5,696 charged-unit bound below 8,192.
+  The authored recovery demonstrates 1,088 total versus a 1,056 invocation maximum.
+- Focused and affected host debug/release/Linux suites, strict lint/format/repository and accepted
+  build/image/security/Compose checks pass. Full scan retains seventeen unfixed HIGH/CRITICAL
+  findings and zero secrets; unchanged checks are explicitly reused.
+- No policy/limit/counter changes or new profiling/league/training/held-out runs. Complete charging,
+  CPU time, memory and numerical resource acceptance remain unclaimed.
+
 ## v1.3.68 — 2026-12-05
 
 Add a pure offline assessment of accepted AI resource evidence, separating measured coverage,

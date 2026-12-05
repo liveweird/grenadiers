@@ -15,13 +15,13 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.68 release](releases.md#v1368--2026-12-05).
-The [dated assessment record](history/cpu-resource-assessment-2026-12-05.md) binds the accepted
-elapsed/RSS inputs to a deterministic pending report, with independent review and strict-type,
-claim, identity, exit-status and publication tests. Host/Linux checks and accepted image/security/
-Compose verification pass. Default/native CPU, dependency, frontend/browser/Kubernetes evidence
-is explicitly reused. Numerical resource acceptance remains pending; no profiling workload or
-promotion is implied, and live Hard70 is unchanged.
+The canonical release record is [v1.3.69 release](releases.md#v1369--2026-12-06).
+The [dated history-work record](history/cpu-history-work-2026-12-06.md) distinguishes cumulative
+charged history from invocation maxima, with an independent source bound and checked reset,
+recovery and maximum-collection regressions. Host debug/release/Linux, strict lint/format/repository,
+image/security and deployed Compose checks pass. Unchanged Python/resource captures, default/
+native CPU, dependency, frontend/browser/Kubernetes evidence is explicitly reused. Numerical
+resource acceptance remains pending; live Hard70 is unchanged.
 
 ## Historical fragment compatibility
 

@@ -59,11 +59,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reporting and possible clean-launcher accounting coverage. Controller heap, per-seat/per-phase
     allocation, retained storage and allocation traffic remain unmeasured. The [resource assessment](docs/game/cpu-resource-assessment.md)
     separates coverage, existing clauses and pending numerical acceptance; it mandates no blanket
-    profiling project. The next bounded check is cumulative history work around each top-level
-    decision, including initialization, stale observations, full history and ingestion failure with
-    re-anchoring. Invocation maxima do not prove that scope; no reachable overrun is established.
-    Then resume bounded strategic/stall diagnosis on the existing development cases while resource
-    acceptance remains pending; elapsed phases and process RSS alone do not establish resource parity.
+    profiling project. The [history-work verification](docs/history/cpu-history-work-2026-12-06.md)
+    bounds current charged top-level history work below the unchanged allowance and checks reset,
+    recovery and maximum collections; invocation maxima remain distinct from cumulative work.
+    The next bounded slice is strategic/stall diagnosis on the existing development cases, preserving
+    the retained best source/binary and earlier bounded-intervention limits. Resource acceptance
+    remains pending; elapsed phases and process RSS alone do not establish resource parity.
     Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only

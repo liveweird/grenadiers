@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## 1.3.69 — 2026-12-05
+## 1.3.69 — 2026-12-06
 
 - Verify cumulative Search history work across top-level decisions, including recovery and maximum validated collections, without changing policy or limits.
 

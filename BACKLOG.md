@@ -52,10 +52,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     adds Search/Reactive destination projections while excluding evaluator-only companion views.
     The [laboratory control measurement](docs/history/cpu-laboratory-control-cost-2026-12-05.md)
     adds decision application, accepted-history recording and lease checks with native/diagnostic
-    exclusions, retaining existing decision/history/planning timers. Finish per-update distributions
-    and memory before defining resource acceptance; these elapsed phases do not establish parity.
-    The next bounded slice is per-update resource distributions with explicit phase coverage,
-    preserving all current scopes and separating instrumentation overhead. Monitor the high strategic-refusal rate
+    exclusions, retaining existing decision/history/planning timers. The [per-update distributions](docs/history/cpu-update-resource-distributions-2026-12-05.md)
+    retain raw elapsed/event series, exact nearest-rank summaries and separate collection overhead,
+    preserving existing phase scopes and prior untimed behavior. Finish memory measurement before
+    defining resource acceptance; partial elapsed phases do not establish parity. The next bounded
+    slice is an isolated process-memory envelope with explicit harness/reporting coverage; per-seat
+    heap attribution remains unmeasured. Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

@@ -103,6 +103,24 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.66 — 2026-12-05
+
+Derive opt-in per-update elapsed/event series from unchanged phase counters, with nearest-rank
+p50/p95/p99/max and separate collection overhead. Checked absolute/delta counters, exact sample
+lengths and authoritative final totals prevent partial or inconsistent distributions. The
+[dated record](history/cpu-update-resource-distributions-2026-12-05.md) retains provenance, results,
+standalone checkpoint evidence and explicit limits.
+
+- Measured source: `ac036f933b76ad52b0a031585b4bb25dedf054a5`; final changes are documentation only.
+- Affected host debug/release and Linux suites, strict Clippy, formatting and repository gates pass;
+  independent source/data reviews accept the frozen 36 laboratory and 24 native episodes.
+- Every prior untimed report/physical fingerprint matches v1.3.65. A separate real terminal regression
+  covers final-update inclusion and terminal-drain exclusion.
+- Production/preview/Compose and the required image security gate pass; the full scan retains
+  seventeen unfixed HIGH/CRITICAL findings and zero secrets. Unchanged checks are explicitly reused.
+- Live Hard70 and retained best Search v1.3.55 remain unchanged; CPU time, memory, numerical resource
+  acceptance and promotion remain unclaimed.
+
 ## v1.3.65 — 2026-12-05
 
 Add opt-in physical-seat/policy accounting for laboratory decision application and lease checks,

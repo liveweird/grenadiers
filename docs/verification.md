@@ -15,11 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.64 release](releases.md#v1364--2026-12-05).
-The [dated laboratory-projection record](history/cpu-laboratory-projection-cost-2026-12-05.md)
-covers exact recipient boundaries, eager protocol failures, cadence/identity coverage, 36 frozen
-laboratory episodes, 24 unchanged native parity episodes, independent review and accepted Linux/
-image/security/Compose checks. Unchanged native/default CPU,
+The canonical release record is [v1.3.65 release](releases.md#v1365--2026-12-05).
+The [dated laboratory-control record](history/cpu-laboratory-control-cost-2026-12-05.md)
+covers exact apply/lease/exclusion boundaries, real error/history paths, cadence/identity coverage,
+36 frozen laboratory episodes and 24 unchanged native parity episodes, with independent review and
+accepted Linux/image/security/Compose checks. Unchanged native/default CPU,
 dependency, frontend/browser/Kubernetes evidence is explicitly reused. Complete controller cost,
 memory and numerical resource acceptance remain unclaimed; live Hard70 is unchanged.
 

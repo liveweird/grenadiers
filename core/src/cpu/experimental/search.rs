@@ -109,9 +109,10 @@ fn search_inner(
         Err(error) => return Err(error),
     };
     let fallback = if occupied && allow_recovery {
-        super::foreign_recovery::search_observed(
+        super::foreign_recovery::search_scenario(
             observation,
             scene,
+            &empty,
             execution_tick,
             goal,
             work,

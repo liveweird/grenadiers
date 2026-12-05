@@ -3,7 +3,7 @@ use crate::game::{Direction, Tick};
 
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
-use super::program::{BendProgram, RivalProgram, bend_program};
+use super::program::{BendProgram, RivalProgram, alignment_programs, bend_program};
 use super::recovery::{
     build_observed_scenario, rollout_observed, stationary_commitment_progresses,
 };
@@ -34,6 +34,27 @@ pub(super) fn search_observed(
     diagnostics: &mut Diagnostics,
 ) -> Result<Completed, NoPlan> {
     let scenario = build_observed_scenario(observation, work)?;
+    search_scenario(
+        observation,
+        scene,
+        &scenario,
+        execution_tick,
+        goal,
+        work,
+        diagnostics,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_scenario(
+    observation: &Observation,
+    scene: &TacticalScene,
+    scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
+    execution_tick: Tick,
+    goal: StrategicGoal,
+    work: &mut WorkBudget,
+    diagnostics: &mut Diagnostics,
+) -> Result<Completed, NoPlan> {
     let anchor = hazard_anchor(observation, scene, execution_tick, work)?;
     let mut terrain = TerrainCache::default();
     diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(12);
@@ -49,23 +70,27 @@ pub(super) fn search_observed(
         loop {
             let continuation =
                 continuation(observation, scene, execution_tick, direction, bend, anchor)?;
-            let progresses = match stationary_commitment_progresses(
+            let completed = match complete_candidate(
                 observation,
                 scene,
-                &scenario,
+                scenario,
                 continuation,
                 execution_tick,
+                direction,
+                anchor.retain,
+                goal,
+                &mut terrain,
                 work,
                 diagnostics,
             ) {
-                Ok(progresses) => progresses,
+                Ok(completed) => completed,
                 Err(NoPlan::WorkExhausted) => {
                     exhausted = true;
                     break 'directions;
                 }
                 Err(error) => return Err(error),
             };
-            if !progresses {
+            let Some(completed) = completed else {
                 let bent =
                     match try_bend(observation, scene, direction, &mut bend, work, diagnostics) {
                         Ok(bent) => bent,
@@ -79,71 +104,6 @@ pub(super) fn search_observed(
                     break;
                 }
                 continue;
-            }
-            let mut branches = Vec::with_capacity(2);
-            for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
-                let result = match rollout_observed(
-                    observation,
-                    scene,
-                    &scenario,
-                    execution_tick,
-                    continuation,
-                    RivalProgram::Continue,
-                    order,
-                    work,
-                    diagnostics,
-                ) {
-                    Ok(result) => result,
-                    Err(NoPlan::WorkExhausted) => {
-                        exhausted = true;
-                        break 'directions;
-                    }
-                    Err(_) => {
-                        diagnostics.unsupported_branches =
-                            diagnostics.unsupported_branches.saturating_add(1);
-                        branches.clear();
-                        break;
-                    }
-                };
-                let Some(result) = result else {
-                    branches.clear();
-                    break;
-                };
-                branches.push(result);
-            }
-            if branches.len() != 2 {
-                let bent =
-                    match try_bend(observation, scene, direction, &mut bend, work, diagnostics) {
-                        Ok(bent) => bent,
-                        Err(NoPlan::WorkExhausted) => {
-                            exhausted = true;
-                            break 'directions;
-                        }
-                        Err(error) => return Err(error),
-                    };
-                if !bent {
-                    break;
-                }
-                continue;
-            }
-            let scored = match score(&branches, observation, goal, &mut terrain, work) {
-                Ok(score) => score,
-                Err(NoPlan::WorkExhausted) => {
-                    exhausted = true;
-                    diagnostics.score_exhaustions = diagnostics.score_exhaustions.saturating_add(1);
-                    break 'directions;
-                }
-                Err(error) => return Err(error),
-            };
-            diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
-            let completed = Completed {
-                score: scored,
-                proposal: Proposal {
-                    intent: Intent::moving(direction),
-                    hold_ticks: HOLD_UPDATES,
-                    execution_tick,
-                },
-                continuation: anchor.retain.then_some(continuation),
             };
             if best.is_none_or(|current: Completed| completed.score > current.score) {
                 best = Some(completed);
@@ -151,11 +111,119 @@ pub(super) fn search_observed(
             break;
         }
     }
+    if best.is_none() && !exhausted {
+        for bend in alignment_programs(observation, scene, work)?
+            .into_iter()
+            .flatten()
+        {
+            let candidate = continuation(
+                observation,
+                scene,
+                execution_tick,
+                bend.root,
+                Some(bend),
+                anchor,
+            )?;
+            match complete_candidate(
+                observation,
+                scene,
+                scenario,
+                candidate,
+                execution_tick,
+                bend.root,
+                anchor.retain,
+                goal,
+                &mut terrain,
+                work,
+                diagnostics,
+            ) {
+                Ok(Some(completed))
+                    if best.is_none_or(|current: Completed| completed.score > current.score) =>
+                {
+                    best = Some(completed);
+                }
+                Ok(_) => {}
+                Err(NoPlan::WorkExhausted) => {
+                    exhausted = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
     match best {
         Some(completed) => Ok(completed),
         None if exhausted => Err(NoPlan::WorkExhausted),
         None => Err(NoPlan::NoCompletedCandidate),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_candidate(
+    observation: &Observation,
+    scene: &TacticalScene,
+    scenario: &crate::cpu::forecast::scenario::ScenarioForecast,
+    continuation: EscapeContinuation,
+    execution_tick: Tick,
+    direction: Direction,
+    retain: bool,
+    goal: StrategicGoal,
+    terrain: &mut TerrainCache,
+    work: &mut WorkBudget,
+    diagnostics: &mut Diagnostics,
+) -> Result<Option<Completed>, NoPlan> {
+    if !stationary_commitment_progresses(
+        observation,
+        scene,
+        scenario,
+        continuation,
+        execution_tick,
+        work,
+        diagnostics,
+    )? {
+        return Ok(None);
+    }
+    let mut branches = Vec::with_capacity(2);
+    for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
+        match rollout_observed(
+            observation,
+            scene,
+            scenario,
+            execution_tick,
+            continuation,
+            RivalProgram::Continue,
+            order,
+            work,
+            diagnostics,
+        ) {
+            Ok(Some(result)) => branches.push(result),
+            Ok(None) => return Ok(None),
+            Err(NoPlan::WorkExhausted) => return Err(NoPlan::WorkExhausted),
+            Err(_) => {
+                diagnostics.unsupported_branches =
+                    diagnostics.unsupported_branches.saturating_add(1);
+                return Ok(None);
+            }
+        }
+    }
+    let scored = match score(&branches, observation, goal, terrain, work) {
+        Ok(score) => score,
+        Err(NoPlan::WorkExhausted) => {
+            diagnostics.score_exhaustions = diagnostics.score_exhaustions.saturating_add(1);
+            return Err(NoPlan::WorkExhausted);
+        }
+        Err(error) => return Err(error),
+    };
+    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
+    Ok(Some(Completed {
+        score: scored,
+        proposal: Proposal {
+            intent: Intent::moving(direction),
+            hold_ticks: HOLD_UPDATES,
+            execution_tick,
+        },
+        continuation: retain.then_some(continuation),
+    }))
 }
 
 fn try_bend(

@@ -232,8 +232,8 @@ E0 follows movement against old occupancy, old-flame swept damage, pre-pickup/pr
 placement eligibility, joint newborn endpoint damage and pickups. Dead/full/occupied rival
 Counter attempts place nothing while retaining their movement hypothesis. Eligible same-cell
 requests veto both. Nominal terminal value and endpoints stop in that update. Occupied rollouts
-visit every update, including deadlines within the fresh-board shortcuts; demolition value subtracts the foreign-only
-baseline and never claims causal ownership.
+visit every update, including deadlines within the fresh-board shortcuts; demolition value
+subtracts the foreign-only baseline and never claims causal ownership.
 
 Occupied plant roots retain a cadence-aligned 60-update movement program and a stop tail through
 flame expiry. Canonical detonation, common placement/range and unchanged escape speed are required
@@ -249,6 +249,16 @@ same hazard timeline through detonation and flame expiry. The modeled dead rival
 and no longer blocks movement. Own death rejects the candidate; budget exhaustion cannot turn an
 unfinished safety check into a win. This counterfactual safety check also applies to an E0 predicted
 win and does not change the real engine's same-update terminal behavior.
+
+Recovery reuses the admitted stationary hazard scenario rather than rebuilding a broader model
+that might mark the actor's current cell as possibly occupied by a moving bomb. Continuation
+revalidation makes the same model choice from each new observation. Unsupported contexts retain
+the general uncertain forecast; work exhaustion propagates without silently changing assumptions.
+If the existing straight and adjacent-cell turns find no escape, recovery may align toward the
+current cell center before turning either way. The switch respects exact movement residual and
+the three-update cadence; full motion/hazard checks and later observation revalidation still apply.
+Recovery also validates its declared hazard lifetime beyond a predicted rival death, retaining
+the nominal value separately.
 
 ## Equal-delivery laboratory contract
 

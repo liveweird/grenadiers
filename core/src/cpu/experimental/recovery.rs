@@ -5,7 +5,7 @@ use crate::game::{Direction, Tick};
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
 use super::program::{OwnProgram, RivalProgram, own_intent, rival_intent};
-use super::rollout::BranchResult;
+use super::rollout::{BranchResult, build_scenario};
 use super::scene::TacticalScene;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
 
@@ -17,7 +17,7 @@ pub(super) fn search_continuation(
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Proposal, NoPlan> {
-    let scenario = build_observed_scenario(observation, work)?;
+    let scenario = build_continuation_scenario(observation, work)?;
     diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(3);
     let stationary = if matches!(
         continuation.movement_at(execution_tick),
@@ -79,6 +79,18 @@ pub(super) fn search_continuation(
         hold_ticks: 3,
         execution_tick,
     })
+}
+
+fn build_continuation_scenario(
+    observation: &Observation,
+    work: &mut WorkBudget,
+) -> Result<crate::cpu::forecast::scenario::ScenarioForecast, NoPlan> {
+    match build_scenario(observation, &[], work) {
+        Ok(scenario) => return Ok(scenario),
+        Err(NoPlan::UnsupportedScene) => {}
+        Err(error) => return Err(error),
+    }
+    build_observed_scenario(observation, work)
 }
 
 pub(super) fn stationary_commitment_progresses(
@@ -175,6 +187,7 @@ fn rollout_continuation(
     let mut committed = duel.own.position;
     let mut tick = execution_tick;
     let mut local_offset = 0;
+    let mut nominal_win = None;
     loop {
         duel.step(
             observation,
@@ -199,8 +212,11 @@ fn rollout_continuation(
         if local_offset <= 2 {
             committed = duel.own.position;
         }
-        if !duel.rival_alive || tick == continuation.retire_at {
-            return Ok(Some(result(&duel, !duel.rival_alive, committed)));
+        if !duel.rival_alive && nominal_win.is_none() {
+            nominal_win = Some(result(&duel, true, committed));
+        }
+        if tick == continuation.retire_at {
+            return Ok(nominal_win.or_else(|| Some(result(&duel, false, committed))));
         }
         tick = Tick(tick.0.checked_add(1).ok_or(NoPlan::UnsupportedScene)?);
         local_offset += 1;
@@ -255,6 +271,7 @@ pub(super) fn rollout_observed(
     let mut duel = DuelMotion::new(scene, 0);
     let mut own_committed_endpoint = duel.own.position;
     let mut offset = 0;
+    let mut nominal_win = None;
     loop {
         let tick = Tick(
             execution_tick
@@ -280,11 +297,11 @@ pub(super) fn rollout_observed(
         if offset <= 2 {
             own_committed_endpoint = duel.own.position;
         }
-        if !duel.rival_alive {
-            return Ok(Some(result(&duel, true, own_committed_endpoint)));
+        if !duel.rival_alive && nominal_win.is_none() {
+            nominal_win = Some(result(&duel, true, own_committed_endpoint));
         }
         if tick == continuation.retire_at {
-            return Ok(Some(result(&duel, false, own_committed_endpoint)));
+            return Ok(nominal_win.or_else(|| Some(result(&duel, false, own_committed_endpoint))));
         }
         offset += 1;
     }

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
+use crate::game::types::{TICKS_PER_SECOND, UNITS_PER_CELL};
 use crate::game::{CellId, Direction, Position, Terrain};
 
 use super::NoPlan;
@@ -113,6 +114,81 @@ pub(super) fn bend_program(
         switch_offset: u8::try_from(switch_offset).map_err(|_| NoPlan::UnsupportedScene)?,
         end_offset: 60,
     }))
+}
+
+pub(super) fn alignment_programs(
+    observation: &Observation,
+    scene: &TacticalScene,
+    work: &mut WorkBudget,
+) -> Result<[Option<BendProgram>; 2], NoPlan> {
+    let parts = observation.parts();
+    let scans = parts
+        .arena
+        .blocks
+        .len()
+        .checked_add(parts.oil.len())
+        .ok_or(NoPlan::WorkExhausted)?;
+    work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
+        .map_err(|_| NoPlan::WorkExhausted)?;
+    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
+    let origin = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
+    let center = Position::center(origin);
+    let (root, distance) = if scene.own.position.x == center.x && scene.own.position.y != center.y {
+        (
+            if scene.own.position.y < center.y {
+                Direction::South
+            } else {
+                Direction::North
+            },
+            scene.own.position.y.abs_diff(center.y),
+        )
+    } else if scene.own.position.y == center.y && scene.own.position.x != center.x {
+        (
+            if scene.own.position.x < center.x {
+                Direction::East
+            } else {
+                Direction::West
+            },
+            scene.own.position.x.abs_diff(center.x),
+        )
+    } else {
+        return Ok([None, None]);
+    };
+    let speed = u32::from(scene.own.speed.units_per_second());
+    let residual = u32::from(scene.residual);
+    let crossing = (1_u32..=60)
+        .find(|updates| (residual + updates * speed) / u32::from(TICKS_PER_SECOND) >= distance)
+        .ok_or(NoPlan::UnsupportedScene)?;
+    let switch = crossing.next_multiple_of(3);
+    let traveled = (residual + switch * speed) / u32::from(TICKS_PER_SECOND);
+    let overshoot = traveled - distance;
+    let next = (residual + (switch + 3) * speed) / u32::from(TICKS_PER_SECOND) - traveled;
+    let tolerance = u32::try_from(
+        crate::cpu::rules_config(observation)
+            .ok_or(NoPlan::UnsupportedScene)?
+            .turn_assist(),
+    )
+    .map_err(|_| NoPlan::UnsupportedScene)?;
+    if switch >= 60
+        || overshoot > tolerance
+        || overshoot > next
+        || traveled >= u32::try_from(UNITS_PER_CELL / 2).expect("positive half cell") + distance
+    {
+        return Ok([None, None]);
+    }
+    let switch_offset = u8::try_from(switch).map_err(|_| NoPlan::UnsupportedScene)?;
+    let mut programs = [None, None];
+    for (slot, turn) in programs.iter_mut().zip(perpendicular(root)) {
+        if adjacent(origin, turn).is_some_and(|cell| is_open(observation, &blocked, cell)) {
+            *slot = Some(BendProgram {
+                root,
+                turn,
+                switch_offset,
+                end_offset: 60,
+            });
+        }
+    }
+    Ok(programs)
 }
 
 pub(super) fn rival_intent(

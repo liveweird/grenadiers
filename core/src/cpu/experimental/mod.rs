@@ -160,6 +160,8 @@ mod rollout_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
+mod supported_recovery_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod turn_trace_tests;

@@ -46,16 +46,18 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     authorize promotion. Live Hard70 is unchanged.
   - Candidate work: phase-correct joint prediction and retained planting for supported foreign
     bombs/flames, with explicit admission restrictions and the original shared work ceiling.
-    Keep [draft PR #378](https://github.com/liveweird/grenadiers/pull/378) unmerged until its
-    survival regression is fixed; prepared version 1.3.48 is not a published release.
+    Keep [draft PR #378](https://github.com/liveweird/grenadiers/pull/378) unmerged while the
+    remaining survival regressions are diagnosed; prepared version 1.3.48 is not a published release.
     The extended candidate is rejected: 2 wins/14 draws/48 losses, score 0.140625 versus Hard70's
     0.515625. Preserve the 75-test variant as the best measured search result and diagnose the
     extended policy's deaths before widening mechanics or training more. See the
     [retained comparison](docs/history/cpu-search-development-2026-12-04.md).
-    Fix the proven map-17 certification seam: all six branches stop at predicted rival death
-    at tick 619 and never check the pending own explosion at 640. Require an independent full
-    own-bomb escape/safety suffix before accepting that predicted win; preserve true same-tick
-    terminal value semantics, physical survival regressions and the full work cap.
+    The proven premature-win seam is fixed: all own plants now require an independent full
+    escape/safety suffix, with terminal value snapshotted and the full work cap preserved.
+    The [corrected 128-episode comparison](docs/history/cpu-own-bomb-safety-2026-12-05.md)
+    improves Search to 4 wins/56 draws/4 losses, score 0.500000 versus Hard70's 0.515625.
+    Exact map 17 now survives to a natural timeout draw. Diagnose the four remaining losses
+    before widening mechanics; the best retained 75-test variant remains stronger in this screen.
   - Generalize origin-aware occupied contexts to existing own bombs before relying on
     extra-capacity pickup pressure; preserve real accepted-input binding and complete escapes.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics

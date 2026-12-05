@@ -1,0 +1,346 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_capture.rs
+@@ -10,0 +11 @@
++const MAX_FIXED_DEATH_SUFFIX: u64 = 300;
+@@ -51,0 +53 @@
++    fixed_checkpoint_tick: Option<u64>,
+@@ -63,0 +66,12 @@
++            fixed_checkpoint_tick: None,
++        }
++    }
++
++    pub(super) fn new_fixed(
++        focal_seat: SeatId,
++        reference_seat: SeatId,
++        checkpoint_tick: u64,
++    ) -> Self {
++        Self {
++            fixed_checkpoint_tick: Some(checkpoint_tick),
++            ..Self::new(focal_seat, reference_seat)
+@@ -84,0 +99,7 @@
++        let physical_tick = state.tick().0;
++        if self
++            .fixed_checkpoint_tick
++            .is_some_and(|tick| physical_tick < tick)
++        {
++            return;
++        }
+@@ -90 +111,9 @@
+-        if running_update.is_multiple_of(60) {
++        let fixed_due = self
++            .fixed_checkpoint_tick
++            .is_some_and(|tick| physical_tick >= tick)
++            && self.checkpoints.is_empty();
++        if fixed_due && self.fixed_checkpoint_tick != Some(physical_tick) {
++            self.fail("death intervention fixed checkpoint missing");
++            return;
++        }
++        if fixed_due || self.fixed_checkpoint_tick.is_none() && running_update.is_multiple_of(60) {
+@@ -101 +130 @@
+-            if self.checkpoints.len() > 2 {
++            if self.fixed_checkpoint_tick.is_none() && self.checkpoints.len() > 2 {
+@@ -103,0 +133,3 @@
++        }
++        if self.fixed_checkpoint_tick.is_some() && self.checkpoints.is_empty() {
++            return;
+@@ -119,0 +152,3 @@
++        if self.fixed_checkpoint_tick.is_some() && self.checkpoints.is_empty() {
++            return;
++        }
+@@ -146,0 +182,14 @@
++        let death_update = state.running_updates();
++        let death_tick = state.tick().0;
++        if let Some(target) = self.fixed_checkpoint_tick
++            && let Err(error) = validate_fixed_capture(
++                target,
++                self.checkpoints
++                    .first()
++                    .map(|checkpoint| checkpoint.physical_tick),
++                death_tick,
++            )
++        {
++            self.fail(error);
++            return;
++        }
+@@ -151 +199,0 @@
+-        let death_update = state.running_updates();
+@@ -157 +205,6 @@
+-        let Some(selected) = select_checkpoint_update(&updates, death_update) else {
++        let selected = if self.fixed_checkpoint_tick.is_some() {
++            updates.first().copied()
++        } else {
++            select_checkpoint_update(&updates, death_update)
++        };
++        let Some(selected) = selected else {
+@@ -181 +234 @@
+-            death_tick: state.tick().0,
++            death_tick,
+@@ -189,0 +243,2 @@
++        } else if self.fixed_checkpoint_tick.is_some() && self.checkpoints.is_empty() {
++            CaptureOutcome::Unsupported("death intervention fixed checkpoint missing".to_owned())
+@@ -207,0 +263,17 @@
++}
++
++pub(super) fn validate_fixed_capture(
++    target_tick: u64,
++    checkpoint_tick: Option<u64>,
++    death_tick: u64,
++) -> Result<(), &'static str> {
++    if death_tick < target_tick {
++        return Err("death intervention death preceded fixed checkpoint");
++    }
++    if checkpoint_tick != Some(target_tick) {
++        return Err("death intervention fixed checkpoint missing");
++    }
++    if death_tick - target_tick > MAX_FIXED_DEATH_SUFFIX {
++        return Err("death intervention fixed checkpoint suffix exceeds 300 updates");
++    }
++    Ok(())
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
+@@ -21,0 +22,6 @@
++enum CaptureMode {
++    Disabled,
++    Rotating,
++    Fixed(u64),
++}
++
+@@ -33 +39 @@
+-        false,
++        CaptureMode::Disabled,
+@@ -42 +48 @@
+-    let (report, capture) = run_internal(case, update_cap, None, true, true)?;
++    let (report, capture) = run_internal(case, update_cap, None, true, CaptureMode::Rotating)?;
+@@ -43,0 +50,12 @@
++}
++
++pub(super) fn run_with_earlier_movement_capture(
++    case: LeagueCase,
++    update_cap: u64,
++) -> Result<(LeagueReport, super::intervention_capture::CaptureResult), String> {
++    let (report, capture) =
++        run_internal(case, update_cap, Some(80), true, CaptureMode::Fixed(8_760))?;
++    Ok((
++        report,
++        capture.expect("fixed intervention capture requested"),
++    ))
+@@ -51 +69 @@
+-    intervention_capture: bool,
++    intervention_capture: CaptureMode,
+@@ -150,3 +168,12 @@
+-    let mut capture = intervention_capture.then(|| {
+-        super::intervention_capture::CaptureState::new(case.focal_seat, case.reference_seat())
+-    });
++    let mut capture = match intervention_capture {
++        CaptureMode::Disabled => None,
++        CaptureMode::Rotating => Some(super::intervention_capture::CaptureState::new(
++            case.focal_seat,
++            case.reference_seat(),
++        )),
++        CaptureMode::Fixed(tick) => Some(super::intervention_capture::CaptureState::new_fixed(
++            case.focal_seat,
++            case.reference_seat(),
++            tick,
++        )),
++    };
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention.rs
+@@ -218,0 +219,14 @@
++    evaluate_capture_with_endpoint(capture, None)
++}
++
++pub(super) fn evaluate_capture_to(
++    capture: super::intervention_capture::CaptureResult,
++    validation_end_tick: u64,
++) -> DeathInterventionReport {
++    evaluate_capture_with_endpoint(capture, Some(validation_end_tick))
++}
++
++fn evaluate_capture_with_endpoint(
++    capture: super::intervention_capture::CaptureResult,
++    validation_end_tick: Option<u64>,
++) -> DeathInterventionReport {
+@@ -234 +248 @@
+-            let mut report = evaluate_fork(*fork, tapes);
++            let mut report = evaluate_fork(*fork, tapes, validation_end_tick);
+@@ -250 +264 @@
+-    let mut report = evaluate_fork(fork, tapes);
++    let mut report = evaluate_fork(fork, tapes, None);
+@@ -257,0 +272 @@
++    explicit_validation_end_tick: Option<u64>,
+@@ -260 +275 @@
+-    let validation_end_tick = fork.checkpoint_tick.checked_add(360);
++    let validated_end = validation_end_tick(&fork, explicit_validation_end_tick);
+@@ -267 +282 @@
+-        validation_end_tick,
++        validation_end_tick: validated_end.ok(),
+@@ -280,3 +295,3 @@
+-    if validation_end_tick.is_none() {
+-        report.status = InterventionStatus::Unsupported;
+-        report.diagnostic = Some("death intervention validation tick overflow".to_owned());
++    if let Err(diagnostic) = validated_end {
++        report.status = InterventionStatus::Unsupported;
++        report.diagnostic = Some(diagnostic.to_owned());
+@@ -323 +338,5 @@
+-        let attempt = super::intervention_replay::run_tape(&fork, tape);
++        let attempt = super::intervention_replay::run_tape(
++            &fork,
++            tape,
++            report.validation_end_tick.expect("validated endpoint"),
++        );
+@@ -355,0 +375,21 @@
++
++pub(super) fn validation_end_tick(
++    fork: &super::intervention_capture::CapturedFork,
++    explicit: Option<u64>,
++) -> Result<u64, &'static str> {
++    let endpoint = explicit.map(Ok).unwrap_or_else(|| {
++        fork.checkpoint_tick
++            .checked_add(360)
++            .ok_or("death intervention validation tick overflow")
++    })?;
++    if explicit.is_some() && endpoint < fork.death_tick {
++        return Err("death intervention validation endpoint precedes control death");
++    }
++    let horizon = endpoint
++        .checked_sub(fork.checkpoint_tick)
++        .ok_or("death intervention validation endpoint precedes checkpoint")?;
++    if horizon > 540 {
++        return Err("death intervention validation endpoint exceeds 540 updates");
++    }
++    Ok(endpoint)
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay.rs
+@@ -31 +31,5 @@
+-pub(super) fn run_tape(fork: &CapturedFork, tape: MovementTape) -> InterventionAttempt {
++pub(super) fn run_tape(
++    fork: &CapturedFork,
++    tape: MovementTape,
++    validation_end_tick: u64,
++) -> InterventionAttempt {
+@@ -35 +39 @@
+-    match run_tape_inner(fork, &tape) {
++    match run_tape_inner(fork, &tape, validation_end_tick) {
+@@ -63 +67,5 @@
+-fn run_tape_inner(fork: &CapturedFork, tape: &MovementTape) -> Result<Endpoint, (u64, String)> {
++fn run_tape_inner(
++    fork: &CapturedFork,
++    tape: &MovementTape,
++    validation_end_tick: u64,
++) -> Result<Endpoint, (u64, String)> {
+@@ -145,4 +152,0 @@
+-    let horizon = fork
+-        .checkpoint_update
+-        .checked_add(360)
+-        .ok_or_else(|| failure_tick(&runtime, "intervention horizon overflow"))?;
+@@ -152 +156 @@
+-        .is_some_and(|state| state.running_updates() < horizon && state.result().is_none())
++        .is_some_and(|state| state.tick().0 < validation_end_tick && state.result().is_none())
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay_tests.rs
+@@ -4,2 +4,6 @@
+-    intervention::{InterventionStatus, evaluate_test_fork},
+-    intervention_capture::CapturedOperation,
++    intervention::{
++        InterventionStatus, evaluate_capture_to, evaluate_test_fork, validation_end_tick,
++    },
++    intervention_capture::{
++        CaptureOutcome, CaptureResult, CapturedOperation, validate_fixed_capture,
++    },
+@@ -14,0 +19,3 @@
++const EARLIER_MOVEMENT_PREFIX: &str = "GRENADIERS_CPU_EARLIER_MOVEMENT=";
++const FIXED_CHECKPOINT_TICK: u64 = 8_760;
++const FIXED_ENDPOINT_TICK: u64 = 9_300;
+@@ -166,0 +174,35 @@
++fn earlier_movement_fixed_capture_rejects_missing_early_and_overlong_suffixes() {
++    assert_eq!(
++        validate_fixed_capture(FIXED_CHECKPOINT_TICK, None, 9_007),
++        Err("death intervention fixed checkpoint missing")
++    );
++    assert_eq!(
++        validate_fixed_capture(FIXED_CHECKPOINT_TICK, None, 8_759),
++        Err("death intervention death preceded fixed checkpoint")
++    );
++    assert_eq!(
++        validate_fixed_capture(FIXED_CHECKPOINT_TICK, Some(8_760), 9_061),
++        Err("death intervention fixed checkpoint suffix exceeds 300 updates")
++    );
++    assert!(validate_fixed_capture(FIXED_CHECKPOINT_TICK, Some(8_760), 9_007).is_ok());
++}
++
++#[test]
++fn earlier_movement_endpoint_is_ordered_bounded_and_keeps_legacy_default() {
++    let fork = authored_death_fork(false);
++    let legacy = fork.checkpoint_tick + 360;
++    let maximum = fork.checkpoint_tick + 540;
++
++    assert_eq!(validation_end_tick(&fork, None), Ok(legacy));
++    assert_eq!(validation_end_tick(&fork, Some(maximum)), Ok(maximum));
++    assert_eq!(
++        validation_end_tick(&fork, Some(fork.death_tick - 1)),
++        Err("death intervention validation endpoint precedes control death")
++    );
++    assert_eq!(
++        validation_end_tick(&fork, Some(maximum + 1)),
++        Err("death intervention validation endpoint exceeds 540 updates")
++    );
++}
++
++#[test]
+@@ -182,0 +225,55 @@
++#[test]
++#[ignore = "opt-in selected map-29 fixed-checkpoint earlier-movement probe"]
++fn selected_map_29_earlier_movement_probe() {
++    let (report, capture) = super::runtime::run_with_earlier_movement_capture(
++        selected_map_29_case(),
++        super::LEAGUE_UPDATE_CAP,
++    )
++    .expect("selected map-29 fixed intervention run");
++    assert_eq!(report.physical_subset_fingerprint, "15be4c82bdf5436c");
++    assert!(report.shadow_exact && report.replay_exact);
++    let diagnostics = report
++        .decision_diagnostics
++        .as_ref()
++        .expect("explicit fixed probe diagnostics");
++    assert!(!diagnostics.is_empty() && diagnostics.len() <= 80);
++    let diagnostic_rows = diagnostics.len();
++
++    let capture_time_nanos = capture.capture_time_nanos;
++    let CaptureOutcome::Sealed(fork) = capture.outcome else {
++        panic!("fixed checkpoint must seal at focal death");
++    };
++    assert_eq!(fork.checkpoint_tick, FIXED_CHECKPOINT_TICK);
++    assert_eq!(fork.death_tick, 9_007);
++    super::intervention_replay::replay_control(&fork).expect("unaltered fixed control replay");
++    let captured_operations = fork.operations.len();
++    let captured_ordinary_operations = fork
++        .operations
++        .iter()
++        .filter(|operation| matches!(operation, CapturedOperation::Ordinary(_)))
++        .count();
++    let probe = evaluate_capture_to(
++        CaptureResult {
++            outcome: CaptureOutcome::Sealed(fork),
++            capture_time_nanos,
++        },
++        FIXED_ENDPOINT_TICK,
++    );
++    assert_eq!(probe.original_death_tick, Some(9_007));
++    assert_eq!(probe.validation_end_tick, Some(FIXED_ENDPOINT_TICK));
++
++    println!(
++        "{EARLIER_MOVEMENT_PREFIX}{}",
++        serde_json::json!({
++            "scope": "retained56-earlier-movement-v1",
++            "report": report,
++            "checkpointTick": FIXED_CHECKPOINT_TICK,
++            "capturedOperations": captured_operations,
++            "capturedOrdinaryOperations": captured_ordinary_operations,
++            "diagnosticRows": diagnostic_rows,
++            "diagnosticsMayOmitFirstCheckpointDecision": diagnostic_rows == 80,
++            "intervention": probe.artifact(),
++        })
++    );
++}
++

@@ -29,14 +29,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70 as
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
-  The [own-context and recovery milestone](docs/history/cpu-own-contexts-2026-12-05.md)
+  The [chain-escape milestone](docs/history/cpu-chain-escapes-2026-12-05.md)
   passes its defined engineering checks but not playing-strength promotion gates.
-  - Add longer, chain-aware escapes for the map-37 counter-bomb shielding tactic. The
-    real-engine oracle passes; retain canonical requested fuses and replace the conservative
-    early-chain refusal only with agreed branch evidence and fresh observed revalidation.
   - Complete the frozen aggressive/reactive opponent, non-exempt stall/avoidable-death metrics
     and isolated resource measurement before candidate freeze and untouched held-out evaluation.
-    Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.
+    Include Search's chosen plant, expected chain, renewal and phase diagnostics; authentic-only
+    continuation counters cannot establish Search behavior. Investigate the remaining full-game
+    map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,
+    input/privacy boundaries and honest hypothesis/support coverage.
   - Revisit learning through a separately measured action abstraction, visible-progress reward
     or curriculum variant. The larger raw-PPO tranche is stopped; item/mob/four-player curriculum
     remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.

@@ -15,13 +15,13 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.63 release](releases.md#v1363--2026-12-05).
-The [dated service-cost record](history/cpu-service-cost-2026-12-05.md) covers exact diagnostic/native
-boundaries, actual continuation/teleporter/fatal regressions, the frozen 24-row probe, independent
-source/data validation and Linux/runtime/security acceptance. Standalone archives are verified
-after invalidating stale preserved mtimes. Unchanged frontend/browser/
-Kubernetes checks are explicitly reused. Complete controller cost, memory and numerical resource
-acceptance remain unclaimed; live Hard70 is unchanged.
+The canonical release record is [v1.3.64 release](releases.md#v1364--2026-12-05).
+The [dated laboratory-projection record](history/cpu-laboratory-projection-cost-2026-12-05.md)
+covers exact recipient boundaries, eager protocol failures, cadence/identity coverage, 36 frozen
+laboratory episodes, 24 unchanged native parity episodes, independent review and accepted Linux/
+image/security/Compose checks. Unchanged native/default CPU,
+dependency, frontend/browser/Kubernetes evidence is explicitly reused. Complete controller cost,
+memory and numerical resource acceptance remain unclaimed; live Hard70 is unchanged.
 
 ## Historical fragment compatibility
 

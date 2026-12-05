@@ -48,11 +48,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     adds synchronous observation and publication-time renewal with disjoint diagnostic/native-admission
     exclusions. The [command-service measurement](docs/history/cpu-service-cost-2026-12-05.md)
     adds per-seat polling, continuation preparation/commit and command bookkeeping, separating
-    native output/fence/ID-provider operations and diagnostics. Finish lab-policy projection and
-    decision/history/lease coverage, per-update distributions and memory before defining resource
-    acceptance; these elapsed phases do not establish parity. The next bounded slice is consumed
-    laboratory recipient-projection accounting for Search/Reactive, excluding unused evaluator views
-    and preserving all existing timing scopes. Monitor the remaining high strategic-refusal rate
+    native output/fence/ID-provider operations and diagnostics. The [laboratory projection measurement](docs/history/cpu-laboratory-projection-cost-2026-12-05.md)
+    adds Search/Reactive destination projections while excluding evaluator-only companion views.
+    Finish laboratory decision/history/lease coverage, per-update distributions and memory before
+    defining resource acceptance; these elapsed phases do not establish parity. The next bounded
+    slice is the remaining laboratory control-path accounting, preserving existing decision timers
+    and separating diagnostic/native operations. Monitor the remaining high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
     continuation counters cannot establish Search behavior. Investigate the remaining full-game

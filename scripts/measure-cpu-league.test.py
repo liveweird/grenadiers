@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
@@ -14,21 +15,35 @@ SPEC = importlib.util.spec_from_file_location("measure_cpu_league", HERE / "meas
 assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+REFERENCES = (
+    "hard-v70-authentic-driver", "standard-v62-authentic-driver", "aggressive-reactive-v1",
+)
 
 
 def report(focal, arena, seat, simulation, reference):
     focal_identity = "experiment-search-v1" if focal == "search" else "hard-v70-authentic-driver"
     identities = [reference, reference]
-    identities[0 if seat == "one" else 1] = focal_identity
-    return {
+    focal_index = 0 if seat == "one" else 1
+    identities[focal_index] = focal_identity
+    reactive = reference == "aggressive-reactive-v1"
+    fingerprints = [None, None]
+    fingerprints[focal_index] = None if focal == "search" else 47
+    fingerprints[1 - focal_index] = None if reactive else 31
+    value = {
         "focal": focal, "arenaSeed": arena, "focalSeat": seat,
         "simulationSeed": simulation, "referenceIdentity": reference,
         "referenceSeed": 31, "focalSeed": 47, "controllerIdentities": identities,
+        "controllerRngFingerprints": fingerprints,
+        "referenceDelaysAreIntrinsic": not reactive,
+        "observationIntervalUpdates": 3, "sharedMailboxDelayUpdates": 1,
         "shadowExact": True, "replayExact": True, "emptyCpuProvenance": True,
         "cpuActions": 0, "outstandingControllers": 0, "pendingQueueAfterDrain": 0,
         "queue": {"dequeued": 2, "delivered": 2, "cancelled": 0, "failed": 0,
                   "dropped": 0, "work": 10, "timeNanos": 20},
-        "schedule": [{"observedTick": 180, "earliestMailboxTick": 181}],
+        "runningUpdates": 4,
+        "schedule": [{"seat": physical, "publicationTick": tick,
+                      "observedTick": tick, "earliestMailboxTick": tick + 1}
+                     for tick in (180, 183) for physical in ("one", "two")],
         "controllerCostAttribution": "search is decision-local; authentic reference planning is per-seat worker execution",
         "controllerCostCoverage": "reference excludes queue wait and synchronous route/continuation renewal work",
         "nonExemptStallMetricsAvailable": False,
@@ -38,6 +53,7 @@ def report(focal, arena, seat, simulation, reference):
         "sides": [
             {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0,
              "controllerWork": 0, "controllerTimeNanos": 0, "plannerJobsDequeued": 1,
+             "rngDraws": 0, "continuationLaterAdmissionObserved": False,
              "plannerJobsTimed": 1, "routeTiming": [{"tick": 181, "phase": "Poll",
                                                        "status": "Controlled"}],
              "continuationFirstAdmissionTick": None, "continuationFirstMovementTick": None,
@@ -47,6 +63,7 @@ def report(focal, arena, seat, simulation, reference):
              "continuationCumulativeCommandCommits": 0},
             {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0,
              "controllerWork": 0, "controllerTimeNanos": 0, "plannerJobsDequeued": 1,
+             "rngDraws": 0, "continuationLaterAdmissionObserved": False,
              "plannerJobsTimed": 1, "routeTiming": [{"tick": 181, "phase": "Poll",
                                                        "status": "Controlled"}],
              "continuationFirstAdmissionTick": None, "continuationFirstMovementTick": None,
@@ -56,6 +73,19 @@ def report(focal, arena, seat, simulation, reference):
              "continuationCumulativeCommandCommits": 0},
         ],
     }
+    if reactive:
+        value["controllerCostAttribution"] = (
+            "laboratory controllers use decision-local ingestion/planning; "
+            "authentic focal uses per-seat worker execution"
+        )
+        value["controllerCostCoverage"] = (
+            "laboratory timing includes decision and ingestion; "
+            "authentic focal excludes queue wait and synchronous renewals"
+        )
+        value["sides"][1 - focal_index].update({
+            "plannerJobsDequeued": 0, "plannerJobsTimed": 0, "routeTiming": [],
+        })
+    return value
 
 
 def with_focal_cost(value):
@@ -68,7 +98,7 @@ def with_focal_cost(value):
 
 REPORTS = [with_focal_cost(report(focal, arena, seat, simulation, reference))
            for focal in MODULE.FOCALS for arena in MODULE.ARENAS for seat in MODULE.SEATS
-           for simulation in MODULE.SIMULATIONS for reference in MODULE.REFERENCES]
+           for simulation in MODULE.SIMULATIONS for reference in REFERENCES]
 
 
 def output(reports, passed=1):
@@ -77,8 +107,31 @@ def output(reports, passed=1):
     return "\n".join(lines)
 
 
-assert len(MODULE.parse_reports(output(REPORTS))) == 128
-assert MODULE.summarize(REPORTS)["completeTerminalPairs"] == 64
+assert len(MODULE.parse_reports(output(REPORTS))) == 192
+assert MODULE.summarize(REPORTS)["completeTerminalPairs"] == 96
+assert set(MODULE.REFERENCES) == set(REFERENCES)
+
+# Opposite per-reference effects must remain visible when the combined score ties.
+contrasting = copy.deepcopy(REPORTS)
+for value in contrasting:
+    own = value["focalSeat"].title()
+    other = "Two" if own == "One" else "One"
+    if value["referenceIdentity"] == REFERENCES[2]:
+        value["roundResult"] = "Draw(Timeout)"
+    else:
+        search_wins = value["referenceIdentity"] == REFERENCES[0]
+        winner = own if (value["focal"] == "search") == search_wins else other
+        value["roundResult"] = f"Winner({winner})"
+summary = MODULE.summarize(contrasting)
+assert summary["mapClustered95Interval"]["mean"] == 0
+assert set(summary["byReference"]) == set(REFERENCES)
+for reference, expected in zip(REFERENCES, (1.0, -1.0, 0.0)):
+    group = summary["byReference"][reference]
+    assert group["completeTerminalPairs"] == 32
+    assert group["byFocal"]["search"]["episodes"] == 32
+    assert group["mapClustered95Interval"]["mean"] == expected
+assert "per-seat worker execution" not in summary["byReference"][REFERENCES[2]][
+    "promotionGates"]["resourceCost"]
 
 
 def rejected(mutator, expected):
@@ -100,7 +153,25 @@ rejected(lambda values: values[-1].__setitem__("replayExact", False), "evidence"
 rejected(lambda values: values[-1].__setitem__("censored", True), "evidence")
 rejected(lambda values: values[-1]["sides"][0].__setitem__("controllerWork", None), "dishonest")
 rejected(lambda values: values[-1]["schedule"][0].pop("earliestMailboxTick"), "evidence")
+rejected(lambda values: values[-1]["schedule"].pop(), "schedule")
+rejected(lambda values: values[-1]["schedule"][1].__setitem__("seat", "one"), "schedule")
+rejected(lambda values: values[-1]["schedule"][1].__setitem__("observedTick", 181), "schedule")
+rejected(lambda values: values[-1].__setitem__("runningUpdates", 7), "schedule")
+rejected(lambda values: values[-1]["schedule"][2].update({
+    "publicationTick": 184, "observedTick": 184, "earliestMailboxTick": 185,
+}), "schedule")
+rejected(lambda values: values[-1].__setitem__("referenceDelaysAreIntrinsic", True), "dishonest")
+rejected(lambda values: values[-1]["controllerRngFingerprints"].__setitem__(0, 31), "RNG")
 rejected(lambda values: values[-1]["sides"][0].update({
+    "plannerJobsDequeued": 1, "plannerJobsTimed": 1,
+}), "dishonest")
+rejected(lambda values: values[-1]["sides"][0].__setitem__("rngDraws", 7), "dishonest")
+for name in ("continuationFirstAdmissionTick", "continuationFirstMovementTick",
+             "continuationFirstCompletionTick", "continuationCumulativeRenewalCommits",
+             "continuationCumulativeMaximumRenewalWork", "continuationCumulativeCommandCommits",
+             "continuationLaterAdmissionObserved"):
+    rejected(lambda values, name=name: values[-1]["sides"][0].__setitem__(name, 7), "dishonest")
+rejected(lambda values: values[-2]["sides"][0].update({
     "continuationFirstAdmissionTick": 50,
     "continuationFirstMovementTick": 23,
 }), "incompatible lifecycles")
@@ -121,3 +192,50 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-binary-") as temporary:
     assert copied.read_bytes() == source.read_bytes()
     assert copied.stat().st_mode & 0o222 == 0
     assert copied.name == MODULE.sha256(source)
+
+
+with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
+    root = Path(temporary)
+    paths = ("core/src/lib.rs", "server/src/lib.rs", "Cargo.toml", "Cargo.lock",
+             "core/Cargo.toml", "server/Cargo.toml", "rust-toolchain.toml",
+             "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py")
+    for name in paths:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("frozen input\n")
+
+    def git_output(command):
+        return "a" * 40 if command[1] == "rev-parse" else ""
+
+    with patch.object(MODULE, "ROOT", root), patch.object(MODULE, "checked_output", git_output):
+        frozen = MODULE.source_identity()
+        MODULE.require_frozen_source(frozen)
+        assert frozen["dirty"] is False
+        assert set(frozen["rustFiles"]) == {"core/src/lib.rs", "server/src/lib.rs"}
+        for name in ("core/src/lib.rs", "Cargo.lock", "scripts/measure-cpu-league.py",
+                     "scripts/cpu_league_contract.py"):
+            path = root / name
+            path.write_text("mutated input\n")
+            try:
+                MODULE.require_frozen_source(frozen)
+            except ValueError as error:
+                assert "changed during measurement" in str(error)
+            else:
+                raise AssertionError(f"changed {name} was accepted as frozen")
+            path.write_text("frozen input\n")
+        (root / "server/src/added.rs").write_text("new source\n")
+        try:
+            MODULE.require_frozen_source(frozen)
+        except ValueError as error:
+            assert "changed during measurement" in str(error)
+        else:
+            raise AssertionError("new Rust source was accepted as frozen")
+    with patch.object(MODULE, "ROOT", root), patch.object(
+        MODULE, "checked_output", lambda command: "a" * 40 if command[1] == "rev-parse" else " M Cargo.lock",
+    ):
+        try:
+            MODULE.source_identity()
+        except ValueError as error:
+            assert "must be committed" in str(error)
+        else:
+            raise AssertionError("dirty source was accepted for comparative measurement")

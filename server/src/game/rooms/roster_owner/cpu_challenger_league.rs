@@ -11,6 +11,15 @@ mod diagnostics;
 #[cfg(test)]
 #[path = "cpu_challenger_league_diagnostics_tests.rs"]
 mod diagnostics_tests;
+#[path = "cpu_challenger_league_input.rs"]
+mod input;
+#[cfg(test)]
+#[path = "cpu_challenger_league_input_tests.rs"]
+mod input_tests;
+#[path = "cpu_challenger_league_publish.rs"]
+mod publish;
+#[path = "cpu_challenger_league_reactive.rs"]
+mod reactive_side;
 #[path = "cpu_challenger_league_runtime.rs"]
 mod runtime;
 #[path = "cpu_challenger_league_search.rs"]
@@ -18,10 +27,12 @@ mod search_side;
 #[cfg(test)]
 #[path = "cpu_challenger_league_tests.rs"]
 mod tests;
+#[path = "cpu_challenger_league_trace.rs"]
+mod trace;
 
 pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Focal {
     Search,
@@ -37,18 +48,20 @@ impl Focal {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum ReferenceProfile {
     Hard70,
     Standard62,
+    AggressiveReactive,
 }
 
 impl ReferenceProfile {
-    pub(super) const fn profile(self) -> CpuProfile {
+    pub(super) const fn authentic_profile(self) -> Option<CpuProfile> {
         match self {
-            Self::Hard70 => CpuProfile::HARD_V70,
-            Self::Standard62 => CpuProfile::RECOVERY_V62_STANDARD,
+            Self::Hard70 => Some(CpuProfile::HARD_V70),
+            Self::Standard62 => Some(CpuProfile::RECOVERY_V62_STANDARD),
+            Self::AggressiveReactive => None,
         }
     }
 
@@ -56,6 +69,7 @@ impl ReferenceProfile {
         match self {
             Self::Hard70 => "hard-v70-authentic-driver",
             Self::Standard62 => "standard-v62-authentic-driver",
+            Self::AggressiveReactive => "aggressive-reactive-v1",
         }
     }
 }
@@ -78,6 +92,17 @@ impl LeagueCase {
             SeatId::One => SeatId::Two,
             SeatId::Two => SeatId::One,
             SeatId::Three | SeatId::Four => unreachable!("league is two-player"),
+        }
+    }
+
+    pub(super) fn authentic_profile(self, seat: SeatId) -> Option<CpuProfile> {
+        if seat == self.focal_seat {
+            match self.focal {
+                Focal::Search => None,
+                Focal::Hard70 => Some(CpuProfile::HARD_V70),
+            }
+        } else {
+            self.reference.authentic_profile()
         }
     }
 }

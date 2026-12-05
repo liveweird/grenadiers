@@ -97,6 +97,25 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.51 — 2026-12-05
+
+Add shared ordinary input admission, a frozen third laboratory opponent and per-reference
+measurement. The reactive v1 artifact is preserved as negative evidence because its excessive
+refusals do not establish useful aggressive coverage. Live Hard70 is unchanged. See the
+[dated expanded-league acceptance](history/cpu-reactive-league-2026-12-05.md).
+
+- Tested source: `f75219ae84d55417634d080161080f3b20dfadbc`; subsequent edits update docs only.
+- Image: `sha256:9950a756de7bd9e0fcf164d0ddf1b9cc6ff9fcc62a98df7a7be8eee39d2895e3`.
+  Server SHA-256: `1e51a9677699c582cb944371b0182affba2b5fb2eb20bdc992efde98f8d941e9`.
+- Native server feature debug/release and Linux: 55 passed, 7 opt-in ignored each. Strict
+  feature lint, formatting, repository/source-size, Python regressions and independent review
+  pass. Core/frontend/dependency/default-policy source is unchanged; reuse applicable v1.3.50
+  evidence. Native multiplayer 2/2, isolated Kubernetes, eleven served assets and pinned scan
+  with zero HIGH/CRITICAL findings pass on the accepted image.
+- All 192 episodes pass exact replay, shadow, privacy and schedule checks; the original 128
+  recorded action counts, schedules and physical fingerprints match, excluding wall-clock timing. Search scores
+  14/78/4 versus Hard70's 26/62/8 overall; no promotion is claimed.
+
 ## v1.3.50 — 2026-12-05
 
 Add a bounded longer planting escape and retain explicit early-chain timing through fresh

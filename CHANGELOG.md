@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.51 — 2026-12-05
+
+- Add three-opponent offline league infrastructure, shared ordinary input admission, frozen source/binary identity and per-reference reporting. Preserve the first reactive policy's high-refusal result as negative evidence; live Hard70 is unchanged.
+
 ## 1.3.50 — 2026-12-05
 
 - Add a bounded longer experimental planting escape with explicit chain-detonation binding and fresh observed-hazard revalidation. Live Hard70 is unchanged.

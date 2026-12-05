@@ -5,8 +5,8 @@ use grenadiers_core::game::SeatId;
 use super::{
     Focal, LeagueCase, ReferenceProfile,
     cases::{
-        ARENA_SEEDS, DEVELOPMENT_CASE_COUNT, FOCAL_SEED, REFERENCE_SEED, SIMULATION_SEEDS,
-        development_cases,
+        ARENA_SEEDS, DEVELOPMENT_CASE_COUNT, FOCAL_SEED, ORIGINAL_DEVELOPMENT_CASE_COUNT,
+        REFERENCE_SEED, SIMULATION_SEEDS, development_cases,
     },
     run,
 };
@@ -99,12 +99,96 @@ fn standard62_opponent_uses_its_frozen_authentic_profile() {
 }
 
 #[test]
+fn reactive_reference_rotates_seats_with_paired_public_views_and_no_cpu_provenance() {
+    for focal_seat in [SeatId::One, SeatId::Two] {
+        let report = run(
+            case(
+                Focal::Search,
+                focal_seat,
+                ReferenceProfile::AggressiveReactive,
+            ),
+            9,
+        )
+        .expect("reactive reference league smoke");
+        let reference_seat = match focal_seat {
+            SeatId::One => SeatId::Two,
+            SeatId::Two => SeatId::One,
+            SeatId::Three | SeatId::Four => unreachable!(),
+        };
+
+        assert_eq!(
+            report.controller_identities[reference_seat.index()],
+            "aggressive-reactive-v1"
+        );
+        assert_eq!(
+            report.controller_rng_fingerprints[reference_seat.index()],
+            None
+        );
+        assert!(!report.reference_delays_are_intrinsic);
+        assert_eq!(
+            report.controller_cost_attribution,
+            "search and reactive ingestion and planning are decision-local"
+        );
+        assert_eq!(report.schedule.len(), 6);
+        assert!(report.schedule.as_chunks::<2>().0.iter().all(|pair| {
+            pair[0].publication_tick == pair[1].publication_tick
+                && pair[0].observed_tick == pair[1].observed_tick
+                && pair[0].earliest_mailbox_tick == pair[0].observed_tick + 1
+        }));
+        assert_eq!(report.cpu_actions, 0);
+        assert!(report.empty_cpu_provenance);
+        assert!(report.shadow_exact && report.replay_exact);
+        assert_eq!(report.queue.dequeued, 0);
+        let reactive = &report.sides[reference_seat.index()];
+        assert!(reactive.decisions > 0);
+        assert!(reactive.controller_work.is_some());
+        assert_eq!(reactive.planner_jobs_dequeued, 0);
+        assert_eq!(reactive.planner_jobs_timed, 0);
+        assert_eq!(reactive.rng_draws, 0);
+        assert!(reactive.route_timing.is_empty());
+        assert_eq!(reactive.continuation_first_admission_tick, None);
+        assert_eq!(reactive.continuation_cumulative_command_commits, 0);
+    }
+}
+
+#[test]
 fn development_matrix_has_complete_focal_pairs_for_every_case_key() {
     assert_development_matrix(&development_cases());
 }
 
 #[test]
-#[ignore = "opt-in 128-episode equal-delivery development measurement"]
+fn original_development_prefix_retains_its_exact_order_and_labels() {
+    let cases = development_cases();
+    let mut index = 0;
+    for focal in [Focal::Search, Focal::Hard70] {
+        for arena_seed in ARENA_SEEDS {
+            for focal_seat in [SeatId::One, SeatId::Two] {
+                for simulation_seed in SIMULATION_SEEDS {
+                    for reference in [ReferenceProfile::Hard70, ReferenceProfile::Standard62] {
+                        let case = cases[index];
+                        assert_eq!(case.focal, focal);
+                        assert_eq!(case.arena_seed, arena_seed);
+                        assert_eq!(case.focal_seat, focal_seat);
+                        assert_eq!(case.simulation_seed, simulation_seed);
+                        assert_eq!(case.reference, reference);
+                        assert_eq!(
+                            case.label,
+                            match focal {
+                                Focal::Search => "development-search",
+                                Focal::Hard70 => "development-hard70",
+                            }
+                        );
+                        index += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(index, ORIGINAL_DEVELOPMENT_CASE_COUNT);
+}
+
+#[test]
+#[ignore = "opt-in 192-episode equal-delivery development measurement"]
 fn cpu_challenger_league_development() {
     let cases = development_cases();
     assert_development_matrix(&cases);
@@ -127,34 +211,46 @@ fn assert_development_matrix(cases: &[LeagueCase]) {
         assert!(SIMULATION_SEEDS.contains(&case.simulation_seed));
         assert_eq!(case.focal_seed, FOCAL_SEED);
         assert_eq!(case.reference_seed, REFERENCE_SEED);
-        let focal = matches!(case.focal, Focal::Hard70);
         let seat = case.focal_seat.index();
-        let reference = matches!(case.reference, ReferenceProfile::Standard62);
         assert!(full.insert((
-            focal,
+            case.focal,
             case.arena_seed,
             seat,
             case.simulation_seed,
-            reference
+            case.reference
         )));
         pairs
-            .entry((case.arena_seed, seat, case.simulation_seed, reference))
+            .entry((case.arena_seed, seat, case.simulation_seed, case.reference))
             .or_default()
-            .insert(focal);
+            .insert(case.focal);
     }
     assert_eq!(pairs.len(), DEVELOPMENT_CASE_COUNT / 2);
     assert!(
         pairs
             .values()
-            .all(|focals| focals == &BTreeSet::from([false, true]))
+            .all(|focals| { focals == &BTreeSet::from([Focal::Search, Focal::Hard70]) })
     );
     for arena in ARENA_SEEDS {
         for seat in 0..2 {
             for simulation in SIMULATION_SEEDS {
-                for standard in [false, true] {
-                    assert!(pairs.contains_key(&(arena, seat, simulation, standard)));
+                for reference in [
+                    ReferenceProfile::Hard70,
+                    ReferenceProfile::Standard62,
+                    ReferenceProfile::AggressiveReactive,
+                ] {
+                    assert!(pairs.contains_key(&(arena, seat, simulation, reference)));
                 }
             }
         }
     }
+    assert!(
+        cases[..ORIGINAL_DEVELOPMENT_CASE_COUNT]
+            .iter()
+            .all(|case| case.reference != ReferenceProfile::AggressiveReactive)
+    );
+    assert!(
+        cases[ORIGINAL_DEVELOPMENT_CASE_COUNT..]
+            .iter()
+            .all(|case| case.reference == ReferenceProfile::AggressiveReactive)
+    );
 }

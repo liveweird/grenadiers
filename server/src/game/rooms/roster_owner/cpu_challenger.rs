@@ -201,6 +201,10 @@ mod bridge;
 #[path = "cpu_challenger_search.rs"]
 mod search;
 
+#[cfg(feature = "cpu-experiments")]
+#[path = "cpu_challenger_reactive.rs"]
+mod reactive;
+
 #[cfg(all(test, feature = "cpu-experiments"))]
 #[path = "cpu_challenger_search_tests.rs"]
 mod search_tests;

@@ -70,7 +70,9 @@ pub(super) fn finish_continuation(
     metrics.continuation_cumulative_command_commits = cumulative.command_commits;
 }
 
-pub(super) fn start_round(recording: &mut impl EvaluationRecording) -> Result<(), String> {
+pub(in super::super) fn start_round(
+    recording: &mut impl EvaluationRecording,
+) -> Result<(), String> {
     recording.admit(SeatId::One, false)?;
     recording.admit(SeatId::Two, false)?;
     recording.human_action(
@@ -95,7 +97,7 @@ pub(super) fn start_round(recording: &mut impl EvaluationRecording) -> Result<()
     recording.publish_flush()
 }
 
-pub(super) fn replay_action(action: RosterAction) -> Result<ReplayAction, String> {
+pub(in super::super) fn replay_action(action: RosterAction) -> Result<ReplayAction, String> {
     Ok(match action {
         RosterAction::Ready {
             ready,
@@ -114,7 +116,7 @@ pub(super) fn replay_action(action: RosterAction) -> Result<ReplayAction, String
     })
 }
 
-pub(super) fn configuration() -> SpikeRoomConfiguration {
+pub(in super::super) fn configuration() -> SpikeRoomConfiguration {
     SpikeRoomConfiguration::new(
         LairRoomConfiguration::new(
             RoomConfiguration::new(
@@ -130,13 +132,13 @@ pub(super) fn configuration() -> SpikeRoomConfiguration {
     )
 }
 
-pub(super) fn settings() -> RoomSettings {
+pub(in super::super) fn settings() -> RoomSettings {
     RoomSettings::DEFAULT
         .with_enabled_items(EnabledItems::EMPTY)
         .with_bomb_capacity_drop_multiplier(BombCapacityDropMultiplier::DEFAULT)
 }
 
-pub(super) fn generation_seeds(seed: u8) -> RoundSeedSource {
+pub(in super::super) fn generation_seeds(seed: u8) -> RoundSeedSource {
     RoundSeedSource::with_entropy(move |bytes| {
         bytes.fill(seed);
         Ok(())
@@ -214,7 +216,10 @@ pub(super) fn physical_identities(case: LeagueCase) -> [&'static str; 2] {
 }
 
 pub(super) fn physical_rng_fingerprints(case: LeagueCase) -> [Option<u8>; 2] {
-    let mut seeds = [Some(case.reference_seed); 2];
+    let mut seeds = [case
+        .reference
+        .authentic_profile()
+        .map(|_| case.reference_seed); 2];
     seeds[case.focal_seat.index()] = (case.focal == Focal::Hard70).then_some(case.focal_seed);
     seeds
 }

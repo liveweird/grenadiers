@@ -17,6 +17,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from cpu_league_contract import validate_reactive_side, validate_schedule
+
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT_PREFIX = "GRENADIERS_CPU_LEAGUE_REPORT="
@@ -28,8 +30,9 @@ ARENAS = (11, 17, 23, 29, 31, 37, 41, 43)
 SIMULATIONS = (101, 211)
 FOCALS = ("search", "hard70")
 SEATS = ("one", "two")
-REFERENCES = ("hard-v70-authentic-driver", "standard-v62-authentic-driver")
-EXPECTED_REPORTS = 128
+REACTIVE = "aggressive-reactive-v1"
+REFERENCES = ("hard-v70-authentic-driver", "standard-v62-authentic-driver", REACTIVE)
+EXPECTED_REPORTS = 192
 
 
 def execute(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -50,6 +53,28 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def source_identity() -> dict[str, Any]:
+    commit = checked_output(["git", "rev-parse", "HEAD"]).strip()
+    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        raise ValueError("Git source identity is invalid")
+    if checked_output(["git", "status", "--porcelain"]).strip():
+        raise ValueError("league source must be committed before measurement")
+    rust_sources = sorted((ROOT / "core/src").rglob("*.rs"))
+    rust_sources += sorted((ROOT / "server/src").rglob("*.rs"))
+    inputs = [ROOT / name for name in (
+        "Cargo.toml", "Cargo.lock", "core/Cargo.toml", "server/Cargo.toml",
+        "rust-toolchain.toml", "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py",
+    )]
+    return {"commit": commit, "dirty": False,
+            "rustFiles": {str(path.relative_to(ROOT)): sha256(path) for path in rust_sources},
+            "buildInputs": {str(path.relative_to(ROOT)): sha256(path) for path in inputs}}
+
+
+def require_frozen_source(identity: dict[str, Any]) -> None:
+    if source_identity() != identity:
+        raise ValueError("league source changed during measurement")
 
 
 def materialize_binary(source: Path, directory: Path) -> Path:
@@ -131,26 +156,39 @@ def validate_report(report: dict[str, Any]) -> None:
     terminal, censored = report.get("terminal"), report.get("censored")
     focal_side = report.get("sides", [None, None])[focal_index]
     reference_side = report.get("sides", [None, None])[1 - focal_index]
-    schedule = report.get("schedule")
     if (report.get("shadowExact") is not True or report.get("replayExact") is not True
             or report.get("emptyCpuProvenance") is not True
             or report.get("cpuActions") != 0
             or report.get("outstandingControllers") != 0
             or report.get("pendingQueueAfterDrain") != 0
             or queue.get("dequeued") != accounted
-            or not isinstance(schedule, list) or not schedule
-            or any(item.get("earliestMailboxTick") != item.get("observedTick") + 1
-                   or "executionTick" in item for item in schedule)
             or terminal is censored
             or (censored and report.get("roundResult") is not None)
             or (terminal and report.get("roundResult") is None)
             or re.fullmatch(r"[0-9a-f]{16}", str(report.get("physicalSubsetFingerprint"))) is None):
         raise ValueError("league replay, queue, schedule, censor, or trajectory evidence failed")
+    validate_schedule(report)
     if report.get("referenceSeed") != 31 or report.get("focalSeed") != 47:
         raise ValueError("league controller RNG manifest drifted")
+    reactive = reference == REACTIVE
+    expected_rng = [None, None]
+    expected_rng[focal_index] = None if focal == "search" else 47
+    expected_rng[1 - focal_index] = None if reactive else 31
+    if report.get("controllerRngFingerprints") != expected_rng:
+        raise ValueError("league controller RNG manifest drifted")
+    if reactive:
+        validate_reactive_side(reference_side)
+    attribution = str(report.get("controllerCostAttribution"))
+    coverage = str(report.get("controllerCostCoverage"))
+    if (report.get("referenceDelaysAreIntrinsic") is not (not reactive)
+            or report.get("observationIntervalUpdates") != 3
+            or report.get("sharedMailboxDelayUpdates") != 1
+            or (reactive and ("decision-local" not in attribution
+                             or "ingestion" not in attribution or "ingestion" not in coverage))
+            or (not reactive and ("per-seat worker execution" not in attribution
+                                  or "excludes queue wait" not in coverage))):
+        raise ValueError("league delivery or cost attribution is dishonest")
     if (report.get("nonExemptStallMetricsAvailable") is not False
-            or "per-seat worker execution" not in str(report.get("controllerCostAttribution"))
-            or "excludes queue wait" not in str(report.get("controllerCostCoverage"))
             or any(side.get("controllerWork") is None
                    or side.get("controllerTimeNanos") is None
                    or side.get("plannerJobsTimed", 0) > side.get("plannerJobsDequeued", -1)
@@ -210,7 +248,7 @@ def focal_score(report: dict[str, Any]) -> float | None:
     return 1.0 if result == f"Winner({report['focalSeat'].title()})" else 0.0
 
 
-def summarize(reports: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize(reports: list[dict[str, Any]], *, by_reference: bool = True) -> dict[str, Any]:
     by_focal: dict[str, Any] = {}
     for focal in FOCALS:
         selected = [report for report in reports if report["focal"] == focal]
@@ -255,14 +293,20 @@ def summarize(reports: list[dict[str, Any]]) -> dict[str, Any]:
             "focal": report["focal"], "arenaSeed": report["arenaSeed"],
             "focalSeat": report["focalSeat"], "referenceIdentity": report["referenceIdentity"],
         })
-    return {
+    summary = {
         "byFocal": by_focal,
         "completeTerminalPairs": sum(len(values) for values in differences.values()),
         "totalPairs": len(pairs),
         "mapScoreDifferences": {str(key): value for key, value in sorted(map_means.items())},
         "mapClustered95Interval": interval,
         "promotionGates": {
-            "resourceCost": "pending: per-seat worker execution excludes queue wait and synchronous renewals; continuation ticks are first-lifecycle and counters cumulative",
+            "resourceCost": (
+                "pending: laboratory ingestion/planning is decision-local; authentic focal costs "
+                "exclude queue wait and synchronous renewals; these scopes do not establish parity"
+                if all(item["referenceIdentity"] == REACTIVE for item in reports) else
+                "pending: laboratory costs include ingestion/planning; authentic per-seat worker "
+                "execution excludes queue wait and synchronous renewals; no resource parity"
+            ),
             "nonExemptStallRegression": "pending: only raw alive exact-position counts exist",
             "status": "not evaluated",
         },
@@ -272,6 +316,13 @@ def summarize(reports: list[dict[str, Any]]) -> dict[str, Any]:
         ],
         "physicalFingerprintScope": "non-cryptographic actor position/alive and bomb physical subset; seed labels excluded",
     }
+    if by_reference:
+        summary["byReference"] = {
+            reference: summarize([item for item in reports if item["referenceIdentity"] == reference],
+                                 by_reference=False)
+            for reference in REFERENCES
+        }
+    return summary
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -280,11 +331,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, default=ROOT / "target/cpu-league-development.json")
     args = parser.parse_args(argv)
     output = args.output.resolve()
+    source = source_identity()
+    policy_files = {name: digest for name, digest in source["rustFiles"].items()
+                    if Path(name).name.startswith("cpu_challenger_reactive")}
+    if not policy_files:
+        raise ValueError("frozen reactive policy sources are missing")
     build = ["cargo", "test", "-p", "grenadiers-server", "--locked"]
     if args.release:
         build.append("--release")
     build += ["--features", "cpu-experiments", "--lib", "--no-run", "--message-format=json"]
     compiled = select_binary(checked_output(build))
+    require_frozen_source(source)
     binary = materialize_binary(compiled, output.parent / "cpu-league-binaries")
     binary_hash = sha256(binary)
     command = [str(binary), TEST_NAME, "--exact", "--ignored", "--show-output", "--test-threads=1"]
@@ -293,18 +350,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     elapsed = time.monotonic() - started
     if sha256(binary) != binary_hash:
         raise ValueError("league binary changed during measurement")
-    rust_sources = sorted((ROOT / "core/src").rglob("*.rs"))
-    rust_sources += sorted((ROOT / "server/src").rglob("*.rs"))
-    commit = checked_output(["git", "rev-parse", "HEAD"]).strip()
-    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
-        raise ValueError("Git source identity is invalid")
+    require_frozen_source(source)
     measurement = {
-        "schemaVersion": 1, "suite": "development-equal-delivery-league",
+        "schemaVersion": 2, "suite": "development-equal-delivery-league",
         "status": "development evidence; not promotion evidence",
         "profile": "release" if args.release else "debug",
-        "source": {"commit": commit,
-                   "dirty": bool(checked_output(["git", "status", "--porcelain"]).strip()),
-                   "rustFiles": {str(path.relative_to(ROOT)): sha256(path) for path in rust_sources}},
+        "source": source,
         "wrapper": {"path": str(Path(__file__).resolve()), "sha256": sha256(Path(__file__).resolve())},
         "toolchain": {"cargo": checked_output(["cargo", "--version"]).strip(),
                       "rustc": checked_output(["rustc", "--version", "--verbose"]).strip()},
@@ -312,8 +363,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         "testName": TEST_NAME, "testElapsedSeconds": elapsed,
         "manifest": {"arenaSeeds": list(ARENAS), "simulationSeeds": list(SIMULATIONS),
                      "referenceRng": 31, "hard70FocalRng": 47,
+                     "references": list(REFERENCES), "expectedReports": EXPECTED_REPORTS,
+                     "reactivePolicy": {"identity": REACTIVE, "rng": None,
+                                        "rustFiles": policy_files},
                      "heldoutSeedsUntouched": [160, 191]},
-        "limitations": ["no aggressive/reactive scripted opponent", "heldout maps not run",
+        "limitations": ["heldout maps not run",
                         "development maps are not promotion evidence",
                         "test-only default-disabled output sink is not production worker acceptance"],
         "summary": summarize(reports), "reports": reports,

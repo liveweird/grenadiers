@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.55 — 2026-12-05
+
+- Add bounded non-plant approach-and-turn candidates to the offline Search experiment when baseline planning has no completed candidate; retain existing work and survival limits.
+
 ## 1.3.54 — 2026-12-05
 
 - Add conservative experiment-only finite-wait witnesses and non-exempt stationary classification without changing gameplay.

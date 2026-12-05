@@ -12,6 +12,31 @@ pub(super) struct PlacementResult {
     pub(super) own_placed: bool,
 }
 
+pub(super) fn cross_owner_overlap_at_publication(
+    duel: &DuelMotion,
+    scene: &TacticalScene,
+    placements: &[HypotheticalPlacement],
+    work: &mut WorkBudget,
+) -> Result<bool, NoPlan> {
+    let scans = placements
+        .len()
+        .checked_mul(2)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or(NoPlan::WorkExhausted)?;
+    work.try_take(scans).map_err(|_| NoPlan::WorkExhausted)?;
+    Ok(placements.iter().any(|placement| {
+        (duel.own_alive
+            && placement.owner != scene.own.id
+            && crate::game::geometry::position_overlaps_cell(duel.own.position, placement.cell))
+            || (duel.rival_alive
+                && placement.owner != scene.rival.id
+                && crate::game::geometry::position_overlaps_cell(
+                    duel.rival.position,
+                    placement.cell,
+                ))
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_placements(
     observation: &Observation,
@@ -190,5 +215,52 @@ mod tests {
         let result = run(&mut WorkBudget::new(14)).unwrap();
         assert!(result.own_placed);
         assert_eq!(result.placements.len(), 2);
+    }
+
+    #[test]
+    fn publication_rejects_both_living_cross_owner_overlaps_but_ignores_a_dead_rival() {
+        let observed = observation(12);
+        let scene = TacticalScene::new(
+            &observed,
+            &confirmed_history(&observed),
+            &mut WorkBudget::new(1_000),
+        )
+        .unwrap();
+        let mut duel = DuelMotion::new(&scene, 0);
+        let own_on_rival = placement(
+            Tick(13),
+            Tick(193),
+            scene.own.id,
+            duel.rival.position.cell().unwrap(),
+            duel.own_range,
+        );
+        let rival_on_own = placement(
+            Tick(13),
+            Tick(193),
+            scene.rival.id,
+            duel.own.position.cell().unwrap(),
+            duel.rival_range,
+        );
+        for placement in [own_on_rival, rival_on_own] {
+            assert!(
+                cross_owner_overlap_at_publication(
+                    &duel,
+                    &scene,
+                    &[placement],
+                    &mut WorkBudget::new(2),
+                )
+                .unwrap()
+            );
+        }
+        duel.rival_alive = false;
+        assert!(
+            !cross_owner_overlap_at_publication(
+                &duel,
+                &scene,
+                &[own_on_rival],
+                &mut WorkBudget::new(2),
+            )
+            .unwrap()
+        );
     }
 }

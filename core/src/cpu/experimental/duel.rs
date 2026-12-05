@@ -59,6 +59,11 @@ impl DuelMotion {
         if let Some((_, cell)) = scene.origin_grace {
             let _ = duel.own_grace.grant_if_overlapping(cell, duel.own.position);
         }
+        if let Some(grace) = scene.rival_origin_grace {
+            let _ = duel
+                .rival_grace
+                .grant_if_overlapping(grace.cell, duel.rival.position);
+        }
         duel
     }
 

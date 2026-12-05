@@ -179,7 +179,7 @@ The model admits two living actors with ordinary mechanics and supported basic u
 fresh board, eight movement/plant roots share one work allowance. Plant roots model one joint
 bomb timeline, Continue/Counter rival hypotheses and both movement priorities through the full
 180-update fuse and 30-update flame lifetime. A rival response is a declared hypothesis, not a
-prediction of private inputs. Supported existing foreign hazards admit joint planting; other
+prediction of private inputs. Supported existing own and foreign hazards admit joint planting; other
 occupied scenes retain movement recovery.
 
 Reachable visible pickups, destructible-block approaches and rivals provide strategic targets.
@@ -200,8 +200,8 @@ time and stop after its escape. Both movement priorities and both rival-response
 complete safely. `remember_decision` stores the proposed program separately from observed facts.
 Only matching ordinary admission and the publicly observed owned bomb can activate that escape.
 
-An active program uses absolute execution ticks, checks every observed hazard again and never
-plants another bomb. Speed changes, mismatched placement, missed cadence, stale identity or
+A newly planted program uses absolute execution ticks, checks every observed hazard again and
+remains committed. Speed changes, mismatched placement, missed cadence, stale identity or
 unmatched admission invalidate it. Bomb-origin grace still requires genuine overlap and ends on
 exit. Its stop tail lasts through flame expiry; there is no invented late re-engagement movement.
 History scanning and suffix evaluation retain their existing separate bounded allowances.
@@ -216,24 +216,44 @@ Flame-only scenes retain movement recovery without inventing a bomb anchor.
 
 Each decision revalidates the retained route against all currently observed hazards. Hazard
 selection is charged once and reused; exhaustion during a later prefix, bend, rollout or score
-retains an earlier fully completed candidate. A validated foreign escape may yield only to a
-fully completed plant with its own bound escape; ordinary movement and exhausted attempts keep
-the validated route. Live Hard70 is unchanged.
+retains an earlier fully completed candidate. A validated recovery for an older observed bomb,
+regardless of owner, may yield only to a fully completed plant with its own bound escape. Fresh
+plant commitments, ordinary movement and exhausted attempts keep the validated route. Live
+Hard70 is unchanged.
 
 ## Supported occupied-board planting
 
-Joint search admits at most two foreign ordinary, unpaused timed bombs and finite visible
-flames. Existing own bombs, any actor footprint overlapping an existing bomb, unsupported
-mechanics or missing required facts retain observed-hazard recovery. These restrictions avoid
-inventing origin grace or hidden motion. Historical bomb range is independent of its owner's
-current upgraded range. All old and hypothetical bombs share one chain/shielding timeline.
+Joint search admits at most two observed ordinary, unpaused timed bombs and finite visible
+flames. Publicly visible own bombs count within that same limit. Own-origin overlap requires an
+exact History-derived certificate matching the observed bomb's ID, owner and cell; leaving its
+footprint ends grace permanently. During initial admission, other actor/bomb overlaps,
+unsupported mechanics or missing required facts fall outside exact admission; uncertain recovery
+remains available where its own requirements are satisfied. A new plant must not require multiple
+origin certificates that History cannot retain. The strict forecast entry point keeps its original
+foreign-only admission; experimental callers explicitly provide owned context. Historical bomb
+range is independent of its owner's current range. All bombs share one chain/shielding timeline.
+
+A retained validated escape has a separate renewal entry: up to four observed bombs and no new
+hypothetical placements. This is the existing combined simulation limit of two observed plus
+two proposed bombs. Initial admission stays at two; neither uncertain fallback nor a retained
+commitment can bypass renewal's four-bomb ceiling.
+
+Consecutive supported public views three updates apart can certify a rival still overlapping its
+own newborn ordinary bomb. History binds the public bomb's identity, owner, cell, birth, range,
+timer and current observation tick. Missing/unpaid ingestion, changed bound facts, unsupported
+rules/actors, visibility loss or footprint exit discard the proof; an old overlap cannot recreate
+it. Harmless basic upgrades and unrelated bomb detonations do not discard valid proof. Forecast
+admission and duel motion consume the same certificate. See the [renewal decision](../decisions/0032-cpu-renewal-contexts.md).
 
 E0 follows movement against old occupancy, old-flame swept damage, pre-pickup/pre-explosion
 placement eligibility, joint newborn endpoint damage and pickups. Dead/full/occupied rival
 Counter attempts place nothing while retaining their movement hypothesis. Eligible same-cell
 requests veto both. Nominal terminal value and endpoints stop in that update. Occupied rollouts
 visit every update, including deadlines within the fresh-board shortcuts; demolition value
-subtracts the foreign-only baseline and never claims causal ownership.
+subtracts the baseline without the newly proposed own bomb and never claims causal ownership.
+Insertion grants native temporary grace to every overlapping actor during the simulated prefix.
+A new plant is refused if its first publication would still require unproved living
+recipient/foreign-bomb or living rival/own-bomb overlap. Dead actors require no renewable grace.
 
 Occupied plant roots retain a cadence-aligned 60-update movement program and a stop tail through
 flame expiry. Canonical detonation, common placement/range and unchanged escape speed are required
@@ -252,13 +272,22 @@ win and does not change the real engine's same-update terminal behavior.
 
 Recovery reuses the admitted stationary hazard scenario rather than rebuilding a broader model
 that might mark the actor's current cell as possibly occupied by a moving bomb. Continuation
-revalidation makes the same model choice from each new observation. Unsupported contexts retain
-the general uncertain forecast; work exhaustion propagates without silently changing assumptions.
+revalidation makes the same model choice from each new observation. Unsupported contexts can use
+the general uncertain forecast only within its admission requirements; renewal bounds and
+origin-proof failures remain enforced. Work exhaustion propagates without changing assumptions.
 If the existing straight and adjacent-cell turns find no escape, recovery may align toward the
 current cell center before turning either way. The switch respects exact movement residual and
 the three-update cadence; full motion/hazard checks and later observation revalidation still apply.
 Recovery also validates its declared hazard lifetime beyond a predicted rival death, retaining
 the nominal value separately.
+
+During an assisted turn, movement residual validation follows the publicly observed heading until
+alignment finishes; a requested perpendicular direction does not imply alignment is complete.
+Observed recovery retains its deterministic anchor as provenance and validates through the latest
+retirement of every admitted bomb and visible flame. Normal earlier-anchor disappearance does not
+cancel that candidate while hazards remain. Fresh renewal checks every current hazard against the
+stored lifetime and revalidates the route; a later bound cannot silently extend an old proof.
+Newly planted own-bomb identity and admission matching remain required.
 
 ## Equal-delivery laboratory contract
 
@@ -302,4 +331,4 @@ Search cost includes decision/history work; authentic reference cost covers work
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated recovery comparisons](../history/cpu-supported-recovery-2026-12-05.md) for retained evidence.
+[dated own-context comparison](../history/cpu-own-contexts-2026-12-05.md) for retained evidence.

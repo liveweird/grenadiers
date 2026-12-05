@@ -11,10 +11,12 @@ use crate::room::BoardSize;
 
 use super::intervals::take;
 use super::model::{ForecastBomb, Trigger, terrain, unused_id};
+use super::scenario::OwnedBombContext;
 use super::{ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHazardMemory};
 
 const MAX_EXISTING_BOMBS: usize = 2;
 const MAX_HYPOTHETICAL_BOMBS: usize = 2;
+const MAX_RENEWAL_BOMBS: usize = 4;
 
 pub(super) struct PreparedScenario {
     pub(super) board: BoardSize,
@@ -29,6 +31,7 @@ pub(super) fn prepare(
     observation: &Observation,
     memory: &ObservedHazardMemory,
     placements: &[HypotheticalPlacement],
+    owned: Option<OwnedBombContext>,
     limits: ForecastLimits,
     work: &mut WorkBudget,
 ) -> Result<PreparedScenario, ForecastFailure> {
@@ -44,10 +47,20 @@ pub(super) fn prepare(
     let BombKnowledge::Visible(observed) = &parts.bombs else {
         return Err(ForecastFailure::BombKnowledgeUnavailable);
     };
-    if observed.len() > MAX_EXISTING_BOMBS {
+    let renewal = owned.is_some_and(|context| context.renewal);
+    let existing_limit = if renewal {
+        MAX_RENEWAL_BOMBS
+    } else {
+        MAX_EXISTING_BOMBS
+    };
+    if observed.len() > existing_limit {
         return Err(ForecastFailure::InvalidObservedHazards);
     }
-    if placements.len() > MAX_HYPOTHETICAL_BOMBS || !parts.oil.is_empty() {
+    if placements.len() > MAX_HYPOTHETICAL_BOMBS
+        || observed.len().saturating_add(placements.len()) > MAX_RENEWAL_BOMBS
+        || (renewal && !placements.is_empty())
+        || !parts.oil.is_empty()
+    {
         return Err(ForecastFailure::InvalidHypothetical);
     }
     // Pay the maximum input-inspection cost before reading any element. This
@@ -77,6 +90,7 @@ pub(super) fn prepare(
     let mut owner_counts = BTreeMap::<EntityId, usize>::new();
     let mut bombs = Vec::with_capacity(observed.len() + placements.len());
     let mut stationary_assumptions = Vec::with_capacity(observed.len());
+    let mut recipient_overlaps_existing_owned = false;
 
     for bomb in observed {
         let ObservedBombTrigger::Timed {
@@ -88,7 +102,34 @@ pub(super) fn prepare(
         };
         let owner = visible_actor(observation, bomb.owner)
             .ok_or(ForecastFailure::InvalidObservedHazards)?;
-        if bomb.owner == recipient_id
+        let overlaps = parts
+            .actors
+            .iter()
+            .filter_map(|actor| match actor {
+                ObservedActor::Visible(actor)
+                    if position_overlaps_cell(actor.position, bomb.cell) =>
+                {
+                    Some(actor.id)
+                }
+                ObservedActor::Visible(_) | ObservedActor::Hidden { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        let recipient_overlap = overlaps.as_slice() == [recipient_id];
+        let owned_overlap_allowed = bomb.owner == recipient_id
+            && recipient_overlap
+            && owned.is_some_and(|context| context.origin_grace == Some((bomb.id, bomb.cell)));
+        let rival_overlap_allowed = overlaps.as_slice() == [bomb.owner]
+            && owned
+                .and_then(|context| context.rival_grace)
+                .is_some_and(|grace| {
+                    grace.bomb == bomb.id
+                        && grace.cell == bomb.cell
+                        && grace.owner == bomb.owner
+                        && grace.placed_at == bomb.placed_at
+                        && grace.range == bomb.range
+                        && grace.remaining == remaining_ticks
+                });
+        if (bomb.owner == recipient_id && owned.is_none())
             || bomb.blast != BlastKind::Standard
             || remaining_ticks == 0
             || bomb.range == 0
@@ -98,14 +139,12 @@ pub(super) fn prepare(
             || parts.arena.blocks.contains(&bomb.cell)
             || !existing_ids.insert(bomb.id)
             || !existing_cells.insert(bomb.cell)
-            || parts.actors.iter().any(|actor| match actor {
-                ObservedActor::Visible(actor) => position_overlaps_cell(actor.position, bomb.cell),
-                ObservedActor::Hidden { .. } => false,
-            })
+            || (!overlaps.is_empty() && !owned_overlap_allowed && !rival_overlap_allowed)
             || owner.live_bomb_count > owner.bomb_capacity
         {
             return Err(ForecastFailure::InvalidObservedHazards);
         }
+        recipient_overlaps_existing_owned |= owned_overlap_allowed;
         *owner_counts.entry(bomb.owner).or_default() += 1;
         let detonates_at = Tick(
             parts
@@ -168,6 +207,7 @@ pub(super) fn prepare(
                     || actor.live_bomb_count >= actor.bomb_capacity
                     || placement.range != actor.bomb_range
             })
+            || (placement.owner == recipient_id && recipient_overlaps_existing_owned)
         {
             return Err(ForecastFailure::InvalidHypothetical);
         }

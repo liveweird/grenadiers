@@ -38,6 +38,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0029](0029-three-billboard-arena.md) | Three.js miniature arena, shared material textures and billboard characters |
 | [0030](0030-reactive-hard-planning.md) | Measured risk, complete nominal escape and fresh assumption checks on Hard |
 | [0031](0031-offline-cpu-challengers.md) | Offline CPU challenger experiments and evidence-based promotion |
+| [0032](0032-cpu-renewal-contexts.md) | Fresh escape renewal and public bomb-birth evidence |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

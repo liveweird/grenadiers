@@ -14,6 +14,7 @@ mod pair;
 mod placement;
 mod program;
 mod recovery;
+mod rival_grace_history;
 mod rollout;
 mod scene;
 mod scoring;
@@ -136,6 +137,8 @@ mod history_budget_tests;
 #[cfg(test)]
 mod joint_forecast_tests;
 #[cfg(test)]
+mod map37_counterplay_tests;
+#[cfg(test)]
 mod model_differential_tests;
 #[cfg(test)]
 mod motion_budget_tests;
@@ -152,9 +155,13 @@ mod origin_history_tests;
 #[cfg(test)]
 mod own_bomb_safety_tests;
 #[cfg(test)]
+mod owned_context_executability_tests;
+#[cfg(test)]
 mod program_tests;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod rival_grace_history_tests;
 #[cfg(test)]
 mod rollout_tests;
 #[cfg(test)]

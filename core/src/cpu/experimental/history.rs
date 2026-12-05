@@ -61,6 +61,8 @@ pub struct History {
     truncated_after_basis: bool,
     pending_bomb: Option<Tick>,
     origin_grace: Option<(EntityId, crate::game::CellId)>,
+    pub(super) rival_grace_basis: Option<super::rival_grace_history::RivalGraceBasis>,
+    pub(super) rival_origin_grace: Option<super::rival_grace_history::RivalGraceCertificate>,
     pub(super) proposed_continuation: Option<EscapeContinuation>,
     pub(super) active_continuation: Option<EscapeContinuation>,
     pub(super) expected_continuation_admission: Option<(Tick, MovementIntent)>,
@@ -77,6 +79,8 @@ impl History {
             truncated_after_basis: false,
             pending_bomb: None,
             origin_grace: None,
+            rival_grace_basis: None,
+            rival_origin_grace: None,
             proposed_continuation: None,
             active_continuation: None,
             expected_continuation_admission: None,
@@ -106,6 +110,7 @@ impl History {
             .actors
             .len()
             .saturating_add(bomb_count)
+            .saturating_add(parts.flames.len())
             .saturating_add(parts.pickups.len())
             .saturating_add(1);
         if let Err(error) = charge(work, scan) {
@@ -134,13 +139,24 @@ impl History {
             .records
             .len()
             .checked_add(bomb_count)
+            .and_then(|scan| scan.checked_add(parts.flames.len()))
             .and_then(|scan| scan.checked_mul(continuation_slots))
             .ok_or(HistoryError::WorkExhausted);
         if let Err(error) = continuation_scan.and_then(|scan| charge(work, scan)) {
             self.invalidate_continuations();
             return Err(error);
         }
-        self.update_continuation(parts.tick, own.id, &parts.bombs, !parts.flames.is_empty());
+        if let Err(error) = self.update_rival_origin_grace(observation, work) {
+            self.invalidate_continuations();
+            return Err(error);
+        }
+        self.update_continuation(
+            parts.tick,
+            own.id,
+            &parts.bombs,
+            &parts.flames,
+            crate::cpu::rules_config(observation).map(|rules| rules.flame_ticks()),
+        );
         if self.stop_confirmed_at(parts.tick) {
             self.stop_basis = Some(StopBasis {
                 tick: parts.tick,
@@ -149,6 +165,7 @@ impl History {
             self.truncated_after_basis = false;
         }
         self.update_origin_grace(parts.tick, own.id, own.position, &parts.bombs);
+        self.remember_rival_grace_basis(observation);
         self.push(Record::Observation { tick: parts.tick });
         Ok(())
     }
@@ -173,6 +190,16 @@ impl History {
     #[must_use]
     pub(crate) const fn origin_grace(&self) -> Option<(EntityId, crate::game::CellId)> {
         self.origin_grace
+    }
+
+    pub(crate) fn rival_origin_grace(
+        &self,
+        tick: Tick,
+    ) -> Option<super::rival_grace_history::RivalGraceCertificate> {
+        match self.rival_origin_grace {
+            Some(grace) if grace.observed_at == tick => Some(grace),
+            Some(_) | None => None,
+        }
     }
 
     pub(crate) fn exact_residual(

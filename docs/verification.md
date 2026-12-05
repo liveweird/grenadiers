@@ -15,10 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.48 release](releases.md#v1348--2026-12-05).
-The [dated recovery record](history/cpu-supported-recovery-2026-12-05.md) covers independent
+The canonical release record is [v1.3.49 release](releases.md#v1349--2026-12-05).
+The [dated own-context record](history/cpu-own-contexts-2026-12-05.md) covers independent
 source/result review, clean-source feature tests, exact replay reports, Linux and the locally
-accepted image. Unchanged frontend, dependency and default-policy evidence is reused.
+accepted image. Exact platform-manifest equivalence reuses the initial runtime acceptance;
+unchanged frontend, dependency and default-policy evidence is reused.
 
 ## Historical fragment compatibility
 

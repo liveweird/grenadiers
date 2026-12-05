@@ -104,6 +104,108 @@ fn unsupported_existing_own_bombs_keep_movement_recovery() {
 }
 
 #[test]
+fn nonoverlapping_owned_bomb_with_spare_capacity_can_complete_a_new_plant() {
+    let mut parts = occupied().into_parts();
+    let own_id = parts.actors[1].id();
+    let BombKnowledge::Visible(bombs) = &mut parts.bombs else {
+        unreachable!()
+    };
+    bombs[0].owner = own_id;
+    let ObservedActor::Visible(rival) = &mut parts.actors[0] else {
+        unreachable!()
+    };
+    rival.live_bomb_count = 0;
+    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.bomb_capacity = 2;
+    own.live_bomb_count = 1;
+    let observed = rebuild(parts);
+
+    let decision = decide(
+        &observed,
+        &confirmed_history(&observed),
+        Tick(13),
+        &mut WorkBudget::new(65_536),
+    );
+    assert_eq!(decision.proposal.unwrap().intent.manual, None);
+    let continuation = decision.continuation.expect("owned-hazard recovery");
+    let mut setup = WorkBudget::new(1_000);
+    let scene = TacticalScene::new(&observed, &confirmed_history(&observed), &mut setup).unwrap();
+    let (replacement, rebound, _) = super::search::search(
+        &observed,
+        &scene,
+        Tick(13),
+        Some(continuation),
+        &mut WorkBudget::new(65_536),
+    );
+    assert_eq!(replacement.unwrap().intent.manual, Some(ManualIntent::Bomb));
+    assert_eq!(rebound.unwrap().placed_at, Tick(13));
+    assert!(decision.diagnostics.work_spent <= 65_536);
+}
+
+#[test]
+fn overlapping_owned_bomb_cannot_recover_by_inventing_origin_grace() {
+    let mut parts = occupied().into_parts();
+    let own_id = parts.actors[1].id();
+    let ObservedActor::Visible(own) = &parts.actors[1] else {
+        unreachable!()
+    };
+    let own_cell = own.position.cell().unwrap();
+    let BombKnowledge::Visible(bombs) = &mut parts.bombs else {
+        unreachable!()
+    };
+    bombs[0].owner = own_id;
+    bombs[0].cell = own_cell;
+    let ObservedActor::Visible(rival) = &mut parts.actors[0] else {
+        unreachable!()
+    };
+    rival.live_bomb_count = 0;
+    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.bomb_capacity = 2;
+    own.live_bomb_count = 1;
+    let observed = rebuild(parts);
+    let history = confirmed_history(&observed);
+    let mut measured = WorkBudget::new(1_000);
+    let scene = TacticalScene::new(&observed, &history, &mut measured).unwrap();
+    assert!(scene.observed_owned_bomb);
+    let exact = measured.spent();
+    let mut empty_parts = observed.parts().clone();
+    empty_parts.bombs = BombKnowledge::Visible(Vec::new());
+    let ObservedActor::Visible(empty_own) = &mut empty_parts.actors[1] else {
+        unreachable!()
+    };
+    empty_own.live_bomb_count = 0;
+    let empty = rebuild(empty_parts);
+    let empty_history = confirmed_history(&empty);
+    let mut empty_work = WorkBudget::new(1_000);
+    TacticalScene::new(&empty, &empty_history, &mut empty_work).unwrap();
+    assert_eq!(
+        exact,
+        empty_work.spent() + 5,
+        "three bomb scans plus both actor-overlap checks"
+    );
+    assert!(matches!(
+        TacticalScene::new(
+            &observed,
+            &history,
+            &mut WorkBudget::new(exact.saturating_sub(1)),
+        ),
+        Err(super::scene::SceneError::WorkExhausted)
+    ));
+    let mut boundary = WorkBudget::new(exact);
+    assert!(TacticalScene::new(&observed, &history, &mut boundary).is_ok());
+    assert_eq!(boundary.spent(), exact);
+
+    assert_eq!(
+        decide(&observed, &history, Tick(13), &mut WorkBudget::new(65_536),).proposal,
+        Err(super::NoPlan::UnsupportedScene)
+    );
+}
+
+#[test]
 fn joint_search_exhaustion_preserves_an_already_validated_escape() {
     let observed = occupied();
     let mut setup = WorkBudget::new(65_536);

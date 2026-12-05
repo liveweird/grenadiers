@@ -387,3 +387,6 @@ mod rules9_mine_tests;
 
 #[cfg(all(test, feature = "cpu-experiments"))]
 mod occupied_scenario_tests;
+
+#[cfg(all(test, feature = "cpu-experiments"))]
+mod owned_scenario_tests;

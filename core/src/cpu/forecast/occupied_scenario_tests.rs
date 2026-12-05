@@ -322,13 +322,20 @@ fn colliding_high_ids_charge_the_full_allocation_scan_before_preparation() {
 
     let mut insufficient = WorkBudget::new(39);
     assert!(matches!(
-        prepare(&observed, &memory, &placements, LIMITS, &mut insufficient,),
+        prepare(
+            &observed,
+            &memory,
+            &placements,
+            None,
+            LIMITS,
+            &mut insufficient,
+        ),
         Err(ForecastFailure::WorkExhausted)
     ));
     assert_eq!(insufficient.spent(), 0);
 
     let mut exact = WorkBudget::new(40);
-    let prepared = prepare(&observed, &memory, &placements, LIMITS, &mut exact).unwrap();
+    let prepared = prepare(&observed, &memory, &placements, None, LIMITS, &mut exact).unwrap();
     assert_eq!(exact.remaining(), 0);
     assert_eq!(
         prepared

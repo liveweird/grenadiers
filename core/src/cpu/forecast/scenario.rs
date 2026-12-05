@@ -32,6 +32,44 @@ struct ScenarioPlacement {
     cell: CellId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedBombContext {
+    pub(crate) origin_grace: Option<(crate::game::EntityId, CellId)>,
+    pub(crate) rival_grace: Option<RivalBombGrace>,
+    pub(crate) renewal: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RivalBombGrace {
+    pub(crate) bomb: crate::game::EntityId,
+    pub(crate) cell: CellId,
+    pub(crate) owner: crate::game::EntityId,
+    pub(crate) placed_at: Tick,
+    pub(crate) range: u16,
+    pub(crate) remaining: u16,
+}
+
+impl OwnedBombContext {
+    pub(crate) const fn new(origin_grace: Option<(crate::game::EntityId, CellId)>) -> Self {
+        Self {
+            origin_grace,
+            rival_grace: None,
+            renewal: false,
+        }
+    }
+
+    pub(crate) const fn renewal(
+        origin_grace: Option<(crate::game::EntityId, CellId)>,
+        rival_grace: Option<RivalBombGrace>,
+    ) -> Self {
+        Self {
+            origin_grace,
+            rival_grace,
+            renewal: true,
+        }
+    }
+}
+
 impl ScenarioForecast {
     pub(crate) const fn hazards(&self) -> &HazardForecast {
         &self.hazards
@@ -244,7 +282,30 @@ pub(crate) fn forecast_scenario(
     limits: ForecastLimits,
     work: &mut WorkBudget,
 ) -> Result<ScenarioForecast, ForecastFailure> {
-    let prepared = super::scenario_input::prepare(observation, memory, placements, limits, work)?;
+    forecast_scenario_inner(observation, memory, placements, None, limits, work)
+}
+
+pub(crate) fn forecast_owned_scenario(
+    observation: &Observation,
+    memory: &ObservedHazardMemory,
+    placements: &[HypotheticalPlacement],
+    context: OwnedBombContext,
+    limits: ForecastLimits,
+    work: &mut WorkBudget,
+) -> Result<ScenarioForecast, ForecastFailure> {
+    forecast_scenario_inner(observation, memory, placements, Some(context), limits, work)
+}
+
+fn forecast_scenario_inner(
+    observation: &Observation,
+    memory: &ObservedHazardMemory,
+    placements: &[HypotheticalPlacement],
+    owned: Option<OwnedBombContext>,
+    limits: ForecastLimits,
+    work: &mut WorkBudget,
+) -> Result<ScenarioForecast, ForecastFailure> {
+    let prepared =
+        super::scenario_input::prepare(observation, memory, placements, owned, limits, work)?;
     let parts = observation.parts();
     take(work, prepared.board.cell_count() as u32)?;
     let mut cells = vec![CellForecast::default(); prepared.board.cell_count()];

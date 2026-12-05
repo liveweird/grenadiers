@@ -87,6 +87,7 @@ fn zero_switch_scoring_can_select_east_and_south_semantic_programs() {
             StrategicGoal {
                 objective: Objective::Frontier,
                 target: Some(Position::center(target)),
+                rival_reachable: false,
             },
             &mut ScenarioCache::default(),
             &mut TerrainCache::default(),

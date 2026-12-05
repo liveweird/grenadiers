@@ -14,6 +14,7 @@ use super::{Diagnostics, TacticalScene};
 const RIVAL_GOAL: StrategicGoal = StrategicGoal {
     objective: super::Objective::Rival,
     target: None,
+    rival_reachable: true,
 };
 
 #[test]
@@ -172,6 +173,7 @@ fn committed_progress_precedes_a_better_late_approach_endpoint() {
     let goal = StrategicGoal {
         objective: super::Objective::Frontier,
         target: Some(target),
+        rival_reachable: false,
     };
     let late_approach = BranchResult {
         win: false,

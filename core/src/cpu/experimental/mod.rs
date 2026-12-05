@@ -190,6 +190,10 @@ mod own_bomb_safety_tests;
 #[cfg(test)]
 mod owned_context_executability_tests;
 #[cfg(test)]
+mod pickup_goal_acceptance_tests;
+#[cfg(test)]
+mod pickup_goal_tests;
+#[cfg(test)]
 mod program_tests;
 #[cfg(test)]
 mod recovery_tests;

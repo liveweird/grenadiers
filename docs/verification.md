@@ -15,10 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.56 release](releases.md#v1356--2026-12-05).
-The [dated death-intervention record](history/cpu-death-interventions-2026-12-05.md) covers independent
-source/result review, clean-source feature tests, exact replay reports, Linux and the locally
-accepted image. Unchanged frontend, dependency and default-policy evidence is reused.
+The canonical release record is [v1.3.57 release](releases.md#v1357--2026-12-05).
+The [dated useful-upgrade record](history/cpu-useful-upgrades-2026-12-05.md) covers independent
+source/result review, native feature tests, exact reference-only reports, the negative development
+result, Linux and the accepted image. Browser/Kubernetes, dependency and default-policy evidence
+is reused for unchanged inputs; no playing-strength promotion is claimed.
 
 ## Historical fragment compatibility
 

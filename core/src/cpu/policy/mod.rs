@@ -14,6 +14,9 @@ mod teleporter_guidance;
 mod teleporter_guidance_v50;
 mod types;
 
+#[cfg(feature = "cpu-experiments")]
+pub(crate) use goals::pickup_value;
+
 pub use execution::{EscapeExecution, follow_checked_escape, follow_committed_escape};
 pub use pit_planner::{
     plan_farm_pits_v52, plan_hard_farm_pits_v53, plan_hard_pits_cautious_v53,

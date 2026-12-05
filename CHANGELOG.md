@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.57 — 2026-12-05
+
+- Evaluate useful visible upgrades before automatic rival pursuit in offline Search. Preserve existing safety limits and record the weaker development result; retain the prior best and live Hard70.
+
 ## 1.3.56 — 2026-12-05
 
 - Add opt-in bounded native death-intervention probes with exact control replay and movement alternatives under frozen opponent inputs; keep live AI unchanged.

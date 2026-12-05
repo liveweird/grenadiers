@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, VecDeque};
 
-use crate::cpu::{Observation, WorkBudget};
+use crate::cpu::{Observation, ObservedActor, WorkBudget};
 use crate::game::types::UNITS_PER_CELL;
 use crate::game::{CellId, Direction, Position, Terrain};
 
@@ -11,6 +11,7 @@ use super::{NoPlan, Objective};
 pub(super) struct StrategicGoal {
     pub(super) objective: Objective,
     pub(super) target: Option<Position>,
+    pub(super) rival_reachable: bool,
 }
 
 impl StrategicGoal {
@@ -20,33 +21,56 @@ impl StrategicGoal {
         work: &mut WorkBudget,
     ) -> Result<Self, NoPlan> {
         let reachability = TerrainField::new(observation, scene.own.position, work)?;
-        if reachability.cost(scene.rival.position) != u32::MAX {
+        let rival_reachable = reachability.cost(scene.rival.position) != u32::MAX;
+        let parts = observation.parts();
+        if parts.pickups.is_empty() && rival_reachable {
             return Ok(Self {
                 objective: Objective::Rival,
                 target: None,
+                rival_reachable,
             });
         }
-        let parts = observation.parts();
-        let scans = parts
-            .pickups
-            .len()
-            .saturating_add(parts.arena.blocks.len().saturating_mul(4));
+        if !parts.pickups.is_empty() {
+            let scans = parts.actors.len().saturating_add(parts.pickups.len());
+            work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
+                .map_err(|_| NoPlan::WorkExhausted)?;
+            let actor = parts
+                .actors
+                .iter()
+                .find_map(|actor| match actor {
+                    ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
+                    _ => None,
+                })
+                .ok_or(NoPlan::UnsupportedScene)?;
+            let pickup = parts
+                .pickups
+                .iter()
+                .filter(|pickup| {
+                    crate::cpu::policy::pickup_value(observation, actor, pickup.kind).is_some()
+                })
+                .filter_map(|pickup| {
+                    let cost = reachability.cost(Position::center(pickup.cell));
+                    (cost != u32::MAX).then_some((cost, pickup.cell))
+                })
+                .min();
+            if let Some((_, cell)) = pickup {
+                return Ok(Self {
+                    objective: Objective::Pickup,
+                    target: Some(Position::center(cell)),
+                    rival_reachable,
+                });
+            }
+        }
+        if rival_reachable {
+            return Ok(Self {
+                objective: Objective::Rival,
+                target: None,
+                rival_reachable,
+            });
+        }
+        let scans = parts.arena.blocks.len().saturating_mul(4);
         work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
             .map_err(|_| NoPlan::WorkExhausted)?;
-        let pickup = parts
-            .pickups
-            .iter()
-            .filter_map(|pickup| {
-                let cost = reachability.cost(Position::center(pickup.cell));
-                (cost != u32::MAX).then_some((cost, pickup.cell))
-            })
-            .min();
-        if let Some((_, cell)) = pickup {
-            return Ok(Self {
-                objective: Objective::Pickup,
-                target: Some(Position::center(cell)),
-            });
-        }
         let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
         let frontier = parts
             .arena
@@ -67,10 +91,12 @@ impl StrategicGoal {
             Self {
                 objective: Objective::None,
                 target: None,
+                rival_reachable,
             },
             |(_, _, _, cell)| Self {
                 objective: Objective::Frontier,
                 target: Some(Position::center(cell)),
+                rival_reachable,
             },
         ))
     }

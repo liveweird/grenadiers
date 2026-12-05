@@ -1,0 +1,66 @@
+# CPU resource evidence and acceptance
+
+The offline resource assessment reads the accepted elapsed-distribution and process-RSS artifacts.
+It reports what they establish and what remains undecided. See
+[ADR 0051](../decisions/0051-resource-evidence-assessment.md) for the reporting contract and the
+[Search/resource clauses](cpu-challenger.md#search-and-resource-contract) for existing limits.
+
+## Evidence is separate from acceptance
+
+Per-update elapsed phases are measured within their declared scopes; they cannot be summed into
+complete controller CPU time. Isolated peak RSS covers the whole Rust child and its harness,
+including the possible clean-launcher accounting floor on Linux. It does not establish controller
+heap, retained allocations or allocation traffic. No approved elapsed or memory ceilings exist yet.
+
+The assessment preserves each artifact's source, executable and machine identity. Policy labels
+and untimed parity do not make different executables a single measured subject. Evidence for the
+current experimental alternative is not a resource comparison for the retained best Search binary.
+Existing episode work aggregates and invocation maxima do not prove every top-level decision limit.
+
+This reporting contract has no acceptance pass path. It records existing clauses, measured partial
+coverage, unmeasured categories and explicit pending reasons. Unmeasured categories are not all new
+mandatory profiling projects; the required subject, coverage and numerical thresholds need a
+separate reviewed acceptance decision. Pending resources continue to gate held-out candidate
+selection and promotion, while bounded development tuning and diagnosis may proceed.
+
+## Run the offline assessment
+
+Keep the accepted v1.3.66 and v1.3.67 measurement files in their recorded local `target/` paths,
+or supply their locations explicitly. The committed history manifest pins accepted digests and
+identities; replacing it is a reviewed evidence change, not threshold configuration.
+
+```sh
+/Library/Developer/CommandLineTools/usr/bin/python3 -B scripts/assess-cpu-resources.py \
+  --update-cost target/cpu-update-distributions66-measurement.json \
+  --process-memory target/cpu-process-memory67-measurement.json \
+  --output target/cpu-resource68-assessment.json
+```
+
+Use a supported explicit Python interpreter on Linux. The tool does not launch a game, build,
+profile or contact any service. It preserves inputs and refuses to replace existing output.
+Exit 2 means a valid **pending** assessment; exit 1 means invalid input and no published report.
+Help exits 0. No arbitrary budget/approval flags can turn partial evidence into acceptance.
+
+## Memory ownership contract
+
+| Owner or quantity | Required distinction |
+| --- | --- |
+| Native controller | Latest observation, policy/hazard memory and retained routes/continuations are distinct owned state. |
+| Queued/in-flight/delivered planning | Observation transfer, cloned hazard memory, cancellation/channel state and returned plan span different lifecycle boundaries. |
+| Shared planner | Its Arc-owned queue/workers are shared; do not charge the allocation once per seat. Queue/channel capacities are structural bounds, not time/memory acceptance budgets. |
+| Laboratory controller/boundary | History, accepted snapshots and input-boundary leases are separate owners; inline Copy continuation values do not own the native certificate's nested buffers. |
+| Selected retained payload | `len × size_of(T)` describes live element payload; `capacity × size_of(T)` describes reserved payload capacity. Include nested owned buffers without double counting. |
+| Allocator usage | Container node storage, allocator overhead, fragmentation and short-lived allocations are not established by payload counts or snapshots. |
+| Test instrumentation | Test-only fields, diagnostics and traces do not establish production object layout or controller heap. |
+
+Source ownership boundaries are in the [native controller](../../server/src/game/rooms/cpu/controller.rs),
+[worker](../../server/src/game/rooms/cpu/worker.rs),
+[Search controller](../../server/src/game/rooms/roster_owner/cpu_challenger_search.rs) and
+[continuation types](../../core/src/cpu/routing/continuation_types.rs).
+
+A future memory measurement must name its owners, lifecycle boundary, shared-allocation handling
+and omitted storage before claiming a quantity. `size_of::<CpuController>()` in a test build or
+RSS divided by player count cannot establish controller heap. Allocation volume needs lifetime
+observations, not snapshots. The history diagnostic's maximum covers an individual budget invocation;
+reset/re-anchoring requires a separate cumulative top-level check. This is an evidence gap, not a
+confirmed overrun. Current work status belongs only in the [backlog](../../BACKLOG.md#single-player).

@@ -57,9 +57,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     preserving existing phase scopes and prior untimed behavior. The [isolated process-memory envelope](docs/history/cpu-process-memory-2026-12-05.md)
     retains whole-child peak RSS from sixty fresh development episodes, with explicit harness,
     reporting and possible clean-launcher accounting coverage. Controller heap, per-seat/per-phase
-    allocation, retained storage and allocation traffic remain unmeasured. The next bounded slice
-    is to define the remaining controller-memory and resource-acceptance contract before additional
-    attribution/profiling; elapsed phases and process RSS alone do not establish resource parity.
+    allocation, retained storage and allocation traffic remain unmeasured. The [resource assessment](docs/game/cpu-resource-assessment.md)
+    separates coverage, existing clauses and pending numerical acceptance; it mandates no blanket
+    profiling project. The next bounded check is cumulative history work around each top-level
+    decision, including initialization, stale observations, full history and ingestion failure with
+    re-anchoring. Invocation maxima do not prove that scope; no reachable overrun is established.
+    Then resume bounded strategic/stall diagnosis on the existing development cases while resource
+    acceptance remains pending; elapsed phases and process RSS alone do not establish resource parity.
     Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only

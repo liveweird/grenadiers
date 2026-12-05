@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "scope": "cpu-resource-evidence-manifest-v1",
+  "evidence": {
+    "updateCost": {
+      "pathHint": "target/cpu-update-distributions66-measurement.json",
+      "sha256": "15705a52a95dfeea3ed900f3a9fcd7b57dc12f24224dea458fd1a151252e9a61",
+      "bytes": 60633030,
+      "sourceCommit": "ac036f933b76ad52b0a031585b4bb25dedf054a5",
+      "binarySha256": "b1c9ac2740ec44e46686a95547e5e579798aaf2ad0152c55d3ee0d5386a11674",
+      "artifactScope": "partial-update-resource-distributions"
+    },
+    "processMemory": {
+      "pathHint": "target/cpu-process-memory67-measurement.json",
+      "sha256": "621b0762fcb303f60bb5e3ce3318f4bc1e26b3edf427208e87d6917425701d5c",
+      "bytes": 23175958,
+      "sourceCommit": "3501b065a02af7ae650401bd4b9119bce4969699",
+      "binarySha256": "36091e43e830f001d0bc608ad6f2872c5c5528821502c2465a227f115217419c",
+      "artifactScope": "league-process-peak-rss-v1"
+    }
+  },
+  "existingLimits": {
+    "planningLogicalUnitsPerDecision": 65536,
+    "historyLogicalUnitsAllowance": 8192,
+    "rootPrograms": 8,
+    "beamWidth": 4,
+    "freshResponseHypotheses": 2,
+    "physicsUpdates": 256,
+    "source": "docs/game/cpu-challenger.md#search-and-resource-contract"
+  },
+  "approvedThresholds": {
+    "phaseElapsedNanos": null,
+    "processPeakResidentBytes": null,
+    "controllerHeapBytes": null
+  },
+  "acceptanceCriteriaApproved": false
+}

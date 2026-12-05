@@ -103,6 +103,23 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.68 — 2026-12-05
+
+Add a pure offline assessment of accepted AI resource evidence, separating measured coverage,
+existing logical/structural clauses and pending numerical acceptance. Preserve distinct source,
+binary and machine identities; no budgets or profiling obligations are invented. The
+[dated record](history/cpu-resource-assessment-2026-12-05.md) retains the exact report, input bindings,
+checks, image/deployment evidence and limits.
+
+- Assessed source: `17c9d36b39024aa511f35e15621afaa019eb6fad`; final changes are documentation only.
+- Valid pending reports exit 2; invalid inputs exit 1 without publication; no acceptance flags/pass path.
+- Independent design/source review and real-artifact recomputation pass. Python tests pass on macOS
+  and Linux; affected Rust debug/release/Linux, strict Clippy, formatting and repository gates pass.
+- Production/preview/Compose checks and required image security gate pass. Full scan retains seventeen
+  unfixed HIGH/CRITICAL findings and zero secrets; unchanged checks are explicitly reused.
+- Resource acceptance remains pending. Live Hard70 and retained best Search v1.3.55 remain unchanged;
+  no new profiling capture, league run, training or held-out evaluation is performed.
+
 ## v1.3.67 — 2026-12-05
 
 Add a fixed-case ordinary-run probe, exact-child RSS collector and committed isolated capture

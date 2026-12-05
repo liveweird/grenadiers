@@ -79,9 +79,13 @@ impl CpuController {
         self.committed_contact = None;
         self.committed_pulse = None;
         #[cfg(all(test, feature = "cpu-experiments"))]
+        let diagnostic = self.observation_diagnostics.begin();
+        #[cfg(all(test, feature = "cpu-experiments"))]
         {
             self.pulse_terminal_stop_authority = None;
         }
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        self.observation_diagnostics.finish(diagnostic);
         self.invalidate_route();
         self.escaping = false;
         self.stop_admission = None;

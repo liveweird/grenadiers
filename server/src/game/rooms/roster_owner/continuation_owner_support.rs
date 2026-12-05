@@ -1,13 +1,9 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use grenadiers_core::{
     game::{
-        ActorInit, Arena, CellId, Direction, EffectKind, EnabledItems, EntityId,
-        MobNavigationPolicy, PickupKind, Position, RoundAssignment, SeatId, SimulationSeed, State,
-        StormCloudConfig, Tick, World, fixed_arena,
+        CellId, EffectKind, EnabledItems, EntityId, MobNavigationPolicy, SeatId, SimulationSeed,
+        StormCloudConfig, Tick,
     },
     protocol::{RoomCode, RoomId},
     room::{
@@ -17,19 +13,23 @@ use grenadiers_core::{
 };
 use tokio::{sync::watch, time::Instant};
 
+#[path = "continuation_owner_scene_support.rs"]
+mod scene;
+use scene::controlled_state;
+
 use super::{RosterOwnerNotice, driver::Driver};
 use crate::{
     game::rooms::{
         RandomFill,
         cpu::{CpuController, CpuPlanner},
-        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime},
+        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime, SpikeRuntimeEnvironment},
     },
     round_seed::RoundSeedSource,
 };
 
 pub(super) const CPUS: [SeatId; 2] = [SeatId::Three, SeatId::Four];
 const INSTANCE: u64 = 4_445;
-const STARTS: [CellId; 4] = [
+pub(super) const STARTS: [CellId; 4] = [
     CellId::new(1, 1),
     CellId::new(13, 1),
     CellId::new(1, 9),
@@ -162,6 +162,14 @@ pub(super) fn run(lairs: bool) -> Outcome {
 }
 
 pub(super) fn driver(lairs: bool) -> (Driver, CpuPlanner) {
+    driver_with_profiles(
+        lairs,
+        [CpuProfile::CONTINUATION_V44_STANDARD, CpuProfile::HARD_V45],
+    )
+}
+
+pub(super) fn driver_with_profiles(lairs: bool, profiles: [CpuProfile; 2]) -> (Driver, CpuPlanner) {
+    let current_protocol = profiles == [CpuProfile::RECOVERY_V62_STANDARD, CpuProfile::HARD_V70];
     let settings = RoomSettings::DEFAULT.with_enabled_items(EnabledItems::ALL);
     let controls = [
         SeatControl::Human,
@@ -175,24 +183,49 @@ pub(super) fn driver(lairs: bool) -> (Driver, CpuPlanner) {
         BoardSize::FifteenByThirteen,
     )
     .unwrap();
-    let mut runtime = RosterRuntime::new_spike_v19_with_navigation(
-        RosterIdentity {
-            id: RoomId::new("0123456789abcdef0123456789abc445").unwrap(),
-            code: RoomCode::new("ABCDEFGH").unwrap(),
-            registry_serial: INSTANCE,
-            configuration,
-        },
-        settings,
-        StormCloudConfig::Disabled,
-        RespawnLairTuning::new(lairs, RespawnLairSettings::DEFAULT),
-        SpikePitTuning::new(false, SpikePitSettings::DEFAULT),
+    let identity = RosterIdentity {
+        id: RoomId::new("0123456789abcdef0123456789abc445").unwrap(),
+        code: RoomCode::new("ABCDEFGH").unwrap(),
+        registry_serial: INSTANCE,
+        configuration,
+    };
+    let seeds = || {
         RoundSeedSource::with_entropy(|bytes| {
             bytes.fill(45);
             Ok(())
-        }),
-        Arc::new(|epoch| Ok(SimulationSeed::new([epoch as u8; 32]))),
-        MobNavigationPolicy::TimedEscapeV3,
-    )
+        })
+    };
+    let simulation = || Arc::new(|epoch| Ok(SimulationSeed::new([epoch as u8; 32])));
+    let environment = SpikeRuntimeEnvironment {
+        cloud: StormCloudConfig::Disabled,
+        lairs: RespawnLairTuning::new(lairs, RespawnLairSettings::DEFAULT),
+        spike_pits: SpikePitTuning::new(false, SpikePitSettings::DEFAULT),
+        navigation: if current_protocol {
+            MobNavigationPolicy::SightEscapeV7
+        } else {
+            MobNavigationPolicy::TimedEscapeV3
+        },
+    };
+    let mut runtime = if current_protocol {
+        RosterRuntime::new_spike_v21_opportunity_with_navigation(
+            identity,
+            settings,
+            environment,
+            seeds(),
+            simulation(),
+        )
+    } else {
+        RosterRuntime::new_spike_v19_with_navigation(
+            identity,
+            settings,
+            environment.cloud,
+            environment.lairs,
+            environment.spike_pits,
+            seeds(),
+            simulation(),
+            environment.navigation,
+        )
+    }
     .unwrap();
     for seat in [SeatId::One, SeatId::Two] {
         let admission = runtime.prepare_join(seat).unwrap();
@@ -221,14 +254,14 @@ pub(super) fn driver(lairs: bool) -> (Driver, CpuPlanner) {
             SeatId::Three,
             INSTANCE,
             [44; 32],
-            CpuProfile::CONTINUATION_V44_STANDARD,
+            profiles[0],
         ),
         CpuController::new(
             planner.clone(),
             SeatId::Four,
             INSTANCE,
             [45; 32],
-            CpuProfile::HARD_V45,
+            profiles[1],
         ),
     ]
     .into_iter()
@@ -249,120 +282,4 @@ pub(super) fn driver(lairs: bool) -> (Driver, CpuPlanner) {
     );
     owner.publish(notice);
     (owner, planner)
-}
-
-fn controlled_state(basis: &State, settings: RoomSettings) -> State {
-    let fixed = fixed_arena();
-    let terrain = std::array::from_fn(|index| {
-        fixed
-            .terrain(CellId::new((index % 15) as u16, (index / 15) as u16))
-            .unwrap()
-    });
-    let arena = Arena::new(
-        terrain,
-        blocks(),
-        [
-            CellId::new(1, 1),
-            CellId::new(13, 1),
-            CellId::new(1, 11),
-            CellId::new(13, 11),
-        ],
-    )
-    .unwrap();
-    let pickups = BTreeMap::from([
-        (STARTS[2], PickupKind::ShortFuse),
-        (STARTS[3], PickupKind::ShortFuse),
-    ]);
-    let world = World::with_pickups(arena, BTreeMap::new(), BTreeMap::new(), pickups).unwrap();
-    let actors = SeatId::ALL.map(|seat| ActorInit {
-        id: EntityId(seat.index() as u32 + 1),
-        seat,
-        position: Position::center(STARTS[seat.index()]),
-        heading: Direction::South,
-        speed: settings.starting_speed(),
-    });
-    State::new_at_tick_with_assignment_and_seed(
-        *basis.rules(),
-        world,
-        actors,
-        basis.tick(),
-        RoundAssignment::first(),
-        SimulationSeed::new([35; 32]),
-    )
-    .unwrap()
-}
-
-fn blocks() -> BTreeSet<CellId> {
-    const RAW: &[(u16, u16)] = &[
-        (3, 1),
-        (4, 1),
-        (6, 1),
-        (7, 1),
-        (8, 1),
-        (10, 1),
-        (3, 2),
-        (5, 2),
-        (9, 2),
-        (11, 2),
-        (1, 3),
-        (2, 3),
-        (5, 3),
-        (6, 3),
-        (8, 3),
-        (9, 3),
-        (12, 3),
-        (1, 4),
-        (5, 4),
-        (7, 4),
-        (9, 4),
-        (13, 4),
-        (2, 5),
-        (3, 5),
-        (5, 5),
-        (6, 5),
-        (7, 5),
-        (8, 5),
-        (9, 5),
-        (11, 5),
-        (12, 5),
-        (1, 6),
-        (3, 6),
-        (5, 6),
-        (7, 6),
-        (9, 6),
-        (11, 6),
-        (13, 6),
-        (2, 7),
-        (3, 7),
-        (5, 7),
-        (6, 7),
-        (7, 7),
-        (8, 7),
-        (9, 7),
-        (11, 7),
-        (12, 7),
-        (1, 8),
-        (5, 8),
-        (7, 8),
-        (9, 8),
-        (13, 8),
-        (2, 9),
-        (5, 9),
-        (6, 9),
-        (8, 9),
-        (9, 9),
-        (12, 9),
-        (3, 10),
-        (5, 10),
-        (9, 10),
-        (11, 10),
-        (4, 11),
-        (6, 11),
-        (7, 11),
-        (8, 11),
-        (10, 11),
-    ];
-    RAW.iter()
-        .map(|&(column, row)| CellId::new(column, row))
-        .collect()
 }

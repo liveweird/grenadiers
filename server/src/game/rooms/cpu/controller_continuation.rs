@@ -1,5 +1,3 @@
-use std::sync::mpsc::TryRecvError;
-
 use grenadiers_core::cpu::routing::CONTINUATION_RENEWAL_ALLOWANCE;
 use grenadiers_core::cpu::survival::{
     ContinuationCommand, ContinuationPublication, ContinuationStatus, PendingContinuation,
@@ -7,11 +5,11 @@ use grenadiers_core::cpu::survival::{
 };
 use grenadiers_core::cpu::{MovementIntent, Observation, WorkBudget};
 use grenadiers_core::game::Tick;
+use std::sync::mpsc::TryRecvError;
 
 use super::super::worker::WorkerPlan;
 use super::continuation_types::{ContinuationAuthority, PreparedAdmission};
 use super::{CpuController, Pending};
-
 pub(in crate::game::rooms) enum ContinuationService {
     Idle,
     Controlled,
@@ -54,7 +52,7 @@ impl CpuController {
             .and_then(|pending| pending.continuation.as_mut())
             .is_none_or(|clock| clock.observe(sequence, observation));
         if !pending_valid {
-            self.cancel_continuation_attempt();
+            self.cancel();
             return false;
         }
         if self.prepared_continuation.is_some() {
@@ -89,6 +87,8 @@ impl CpuController {
             .prepare_grant(current, publication, &mut work)
         {
             Ok(prepared) => {
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                let diagnostic = self.observation_diagnostics.begin();
                 #[cfg(test)]
                 {
                     self.continuation_trace.maximum_renewal_work = self
@@ -96,6 +96,8 @@ impl CpuController {
                         .maximum_renewal_work
                         .max(work.spent());
                 }
+                #[cfg(all(test, feature = "cpu-experiments"))]
+                self.observation_diagnostics.finish(diagnostic);
                 authority.renewal = Some(prepared);
                 true
             }
@@ -289,7 +291,7 @@ impl CpuController {
                 Ok(result) => pending.completed = Some(result),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    self.cancel_continuation_attempt();
+                    self.cancel();
                     return;
                 }
             }
@@ -388,11 +390,6 @@ impl CpuController {
             key,
         });
     }
-
-    fn cancel_continuation_attempt(&mut self) {
-        self.cancel();
-    }
-
     fn recover_cancelled_continuation(&mut self) {
         self.prepared_continuation = None;
     }

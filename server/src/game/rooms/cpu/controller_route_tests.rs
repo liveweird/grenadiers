@@ -224,6 +224,19 @@ pub(super) fn committed_wait_controller() -> (CpuController, grenadiers_core::cp
     )
 }
 
+#[cfg(feature = "cpu-experiments")]
+#[test]
+fn committed_route_observation_records_all_three_diagnostic_regions() {
+    let (mut controller, observation) = committed_wait_controller();
+    controller.begin_observation_diagnostics(true, std::time::Instant::now);
+
+    let status = controller.observe_route(&observation);
+    let cost = controller.take_observation_diagnostics();
+
+    assert!(status.is_some());
+    assert_eq!(cost.exclusions, 3);
+}
+
 fn detonation_fixture() -> (
     grenadiers_core::cpu::Observation,
     grenadiers_core::cpu::Observation,

@@ -232,6 +232,9 @@ mod continuation_owner_support;
 #[cfg(test)]
 mod continuation_owner_tests;
 
+#[cfg(all(test, feature = "cpu-experiments"))]
+mod observation_cost_renewal_tests;
+
 #[cfg(test)]
 mod continuation_perturbation_tests;
 

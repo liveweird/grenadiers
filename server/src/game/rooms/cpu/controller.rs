@@ -15,6 +15,8 @@ pub(in crate::game::rooms) use self::continuation_types::ContinuationTrace;
 use self::continuation_types::{ContinuationAuthority, ContinuationClock, PreparedAdmission};
 #[cfg(test)]
 pub(in crate::game::rooms) use self::easy68_cadence::Easy68CadenceMetrics;
+#[cfg(all(test, feature = "cpu-experiments"))]
+use self::observation_cost::ObservationDiagnosticProbe;
 pub(in crate::game::rooms) use self::teleporter::TeleporterService;
 pub(in crate::game::rooms) use self::types::AcceptedPlan;
 use self::types::{Pending, StopAdmission};
@@ -62,6 +64,8 @@ pub(in crate::game::rooms) struct CpuController {
     admission_trace: admission::AdmissionTrace,
     #[cfg(test)]
     route_trace: Vec<route::RouteTrace>,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    observation_diagnostics: ObservationDiagnosticProbe,
 }
 
 impl CpuController {
@@ -113,6 +117,8 @@ impl CpuController {
             admission_trace: admission::AdmissionTrace::default(),
             #[cfg(test)]
             route_trace: Vec::new(),
+            #[cfg(all(test, feature = "cpu-experiments"))]
+            observation_diagnostics: ObservationDiagnosticProbe::new(),
         }
     }
 
@@ -283,6 +289,9 @@ mod debug;
 mod lifecycle;
 #[path = "controller_observation.rs"]
 mod observation;
+#[cfg(all(test, feature = "cpu-experiments"))]
+#[path = "controller_observation_cost.rs"]
+mod observation_cost;
 #[path = "controller_route.rs"]
 mod route;
 #[cfg(test)]

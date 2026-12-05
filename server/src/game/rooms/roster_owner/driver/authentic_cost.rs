@@ -31,11 +31,37 @@ pub(in crate::game::rooms::roster_owner) struct PhaseProjectionCost {
     pub failed: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::game::rooms::roster_owner) struct PhaseObservationCost {
+    pub gross_nanos: u64,
+    pub diagnostic_excluded_nanos: u64,
+    pub native_admission_excluded_nanos: u64,
+    pub elapsed_nanos: u64,
+    pub calls: u64,
+    pub diagnostic_exclusions: u64,
+    pub native_admission_exclusions: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::game::rooms::roster_owner) struct AuthenticCostSnapshot {
     pub seats: [SeatSubmissionCost; 4],
     pub projection: [PhaseProjectionCost; 4],
+    pub observation: [PhaseObservationCost; 4],
     pub active: [bool; 4],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::game::rooms::roster_owner) struct ObservationExclusions {
+    pub diagnostic_nanos: u64,
+    pub diagnostic_exclusions: u64,
+}
+
+struct ActiveObservation {
+    seat: SeatId,
+    started: Instant,
+    native_admission_excluded_nanos: u64,
+    native_admission_exclusions: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -48,7 +74,10 @@ pub(in crate::game::rooms::roster_owner) struct AuthenticCost {
     enabled: bool,
     seats: [SeatSubmissionCost; 4],
     projection: [PhaseProjectionCost; 4],
+    observation: [PhaseObservationCost; 4],
     active: [bool; 4],
+    active_observation: Option<ActiveObservation>,
+    observation_clock: fn() -> Instant,
 }
 
 impl AuthenticCost {
@@ -57,12 +86,131 @@ impl AuthenticCost {
             enabled: false,
             seats: [SeatSubmissionCost::default(); 4],
             projection: [PhaseProjectionCost::default(); 4],
+            observation: [PhaseObservationCost::default(); 4],
             active: [false; 4],
+            active_observation: None,
+            observation_clock: Instant::now,
         }
     }
 
     pub(in crate::game::rooms::roster_owner) fn begin(&self, seat: SeatId) -> Option<Instant> {
         self.begin_with(seat, Instant::now)
+    }
+
+    pub(in crate::game::rooms::roster_owner) fn begin_observation(&mut self, seat: SeatId) -> bool {
+        self.begin_observation_with(seat, self.observation_clock)
+    }
+
+    fn begin_observation_with(&mut self, seat: SeatId, clock: impl FnOnce() -> Instant) -> bool {
+        if !self.enabled || !self.active[seat.index()] {
+            return false;
+        }
+        debug_assert!(self.active_observation.is_none());
+        self.active_observation = Some(ActiveObservation {
+            seat,
+            started: clock(),
+            native_admission_excluded_nanos: 0,
+            native_admission_exclusions: 0,
+        });
+        true
+    }
+
+    pub(in crate::game::rooms::roster_owner) fn finish_observation(
+        &mut self,
+        exclusions: ObservationExclusions,
+    ) {
+        self.finish_observation_with(exclusions, self.observation_clock);
+    }
+
+    fn finish_observation_with(
+        &mut self,
+        exclusions: ObservationExclusions,
+        clock: impl FnOnce() -> Instant,
+    ) {
+        let Some(active) = self.active_observation.take() else {
+            return;
+        };
+        let gross = nanos(clock().saturating_duration_since(active.started).as_nanos());
+        let phase = &mut self.observation[active.seat.index()];
+        phase.gross_nanos = phase.gross_nanos.saturating_add(gross);
+        phase.diagnostic_excluded_nanos = phase
+            .diagnostic_excluded_nanos
+            .saturating_add(exclusions.diagnostic_nanos);
+        phase.native_admission_excluded_nanos = phase
+            .native_admission_excluded_nanos
+            .saturating_add(active.native_admission_excluded_nanos);
+        phase.elapsed_nanos = phase.elapsed_nanos.saturating_add(
+            gross.saturating_sub(
+                exclusions
+                    .diagnostic_nanos
+                    .saturating_add(active.native_admission_excluded_nanos),
+            ),
+        );
+        phase.calls = phase.calls.saturating_add(1);
+        phase.diagnostic_exclusions = phase
+            .diagnostic_exclusions
+            .saturating_add(exclusions.diagnostic_exclusions);
+        phase.native_admission_exclusions = phase
+            .native_admission_exclusions
+            .saturating_add(active.native_admission_exclusions);
+    }
+
+    pub(in crate::game::rooms::roster_owner) fn begin_native_admission(
+        &self,
+        seat: SeatId,
+    ) -> Option<Instant> {
+        self.begin_native_admission_with(seat, self.observation_clock)
+    }
+
+    fn begin_native_admission_with(
+        &self,
+        seat: SeatId,
+        clock: impl FnOnce() -> Instant,
+    ) -> Option<Instant> {
+        self.active_observation
+            .as_ref()
+            .is_some_and(|active| active.seat == seat)
+            .then(clock)
+    }
+
+    pub(in crate::game::rooms::roster_owner) fn finish_native_admission(
+        &mut self,
+        seat: SeatId,
+        started: Option<Instant>,
+    ) {
+        self.finish_native_admission_with(seat, started, self.observation_clock);
+    }
+
+    pub(in crate::game::rooms::roster_owner) const fn observation_clock(&self) -> fn() -> Instant {
+        self.observation_clock
+    }
+
+    #[cfg(test)]
+    fn set_observation_clock_for_test(&mut self, clock: fn() -> Instant) {
+        self.observation_clock = clock;
+    }
+
+    fn finish_native_admission_with(
+        &mut self,
+        seat: SeatId,
+        started: Option<Instant>,
+        clock: impl FnOnce() -> Instant,
+    ) {
+        let Some(started) = started else {
+            return;
+        };
+        let Some(active) = self
+            .active_observation
+            .as_mut()
+            .filter(|active| active.seat == seat)
+        else {
+            return;
+        };
+        let elapsed = nanos(clock().saturating_duration_since(started).as_nanos());
+        active.native_admission_excluded_nanos = active
+            .native_admission_excluded_nanos
+            .saturating_add(elapsed);
+        active.native_admission_exclusions = active.native_admission_exclusions.saturating_add(1);
     }
 
     fn begin_with(&self, seat: SeatId, clock: impl FnOnce() -> Instant) -> Option<Instant> {
@@ -155,6 +303,8 @@ impl AuthenticCost {
         self.active = active;
         self.seats = [SeatSubmissionCost::default(); 4];
         self.projection = [PhaseProjectionCost::default(); 4];
+        self.observation = [PhaseObservationCost::default(); 4];
+        self.active_observation = None;
     }
 
     fn disable_without_snapshot(&mut self) {
@@ -162,6 +312,8 @@ impl AuthenticCost {
         self.active = [false; 4];
         self.seats = [SeatSubmissionCost::default(); 4];
         self.projection = [PhaseProjectionCost::default(); 4];
+        self.observation = [PhaseObservationCost::default(); 4];
+        self.active_observation = None;
     }
 
     fn take(&mut self) -> Option<AuthenticCostSnapshot> {
@@ -169,13 +321,19 @@ impl AuthenticCost {
             let snapshot = AuthenticCostSnapshot {
                 seats: self.seats,
                 projection: self.projection,
+                observation: self.observation,
                 active: self.active,
             };
             self.seats = [SeatSubmissionCost::default(); 4];
             self.projection = [PhaseProjectionCost::default(); 4];
+            self.observation = [PhaseObservationCost::default(); 4];
             snapshot
         })
     }
+}
+
+fn nanos(value: u128) -> u64 {
+    value.min(u128::from(u64::MAX)) as u64
 }
 
 impl Driver {
@@ -216,95 +374,16 @@ impl Driver {
         self.authentic_cost.disable_without_snapshot();
         snapshot
     }
+
+    #[cfg(test)]
+    pub(in crate::game::rooms::roster_owner) fn set_authentic_observation_clock_for_test(
+        &mut self,
+        clock: fn() -> Instant,
+    ) {
+        self.authentic_cost.set_observation_clock_for_test(clock);
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{cell::Cell, time::Duration};
-
-    use super::*;
-
-    #[test]
-    fn fixed_ledger_accumulates_exact_elapsed_and_outcomes_by_physical_seat() {
-        let mut ledger = AuthenticCost::new();
-        ledger.enable([false, false, true, false]);
-        let origin = Instant::now();
-
-        let first = ledger.begin_with(SeatId::Three, || origin);
-        ledger.finish_with(SeatId::Three, SubmissionKind::Ordinary, first, true, || {
-            origin + Duration::from_nanos(17)
-        });
-        let second = ledger.begin_with(SeatId::Three, || origin + Duration::from_nanos(20));
-        ledger.finish_with(
-            SeatId::Three,
-            SubmissionKind::Ordinary,
-            second,
-            false,
-            || origin + Duration::from_nanos(29),
-        );
-
-        assert_eq!(
-            ledger.take().unwrap().seats[SeatId::Three.index()].ordinary,
-            PhaseSubmissionCost {
-                elapsed_nanos: 26,
-                attempts: 2,
-                enqueued: 1,
-                declined: 1,
-            }
-        );
-    }
-
-    #[test]
-    fn disabled_or_inactive_ledger_never_calls_the_clock() {
-        let mut ledger = AuthenticCost::new();
-        let calls = Cell::new(0);
-        let started = ledger.begin_with(SeatId::One, || {
-            calls.set(calls.get() + 1);
-            Instant::now()
-        });
-        ledger.finish_with(
-            SeatId::One,
-            SubmissionKind::Ordinary,
-            started,
-            false,
-            || {
-                calls.set(calls.get() + 1);
-                Instant::now()
-            },
-        );
-        ledger.enable([false, true, false, false]);
-        let inactive = ledger.begin_with(SeatId::One, || {
-            calls.set(calls.get() + 1);
-            Instant::now()
-        });
-
-        assert!(started.is_none());
-        assert!(inactive.is_none());
-        assert_eq!(calls.get(), 0);
-    }
-
-    #[test]
-    fn take_resets_counts_but_preserves_enablement_and_active_seats() {
-        let mut ledger = AuthenticCost::new();
-        ledger.enable([false, true, false, true]);
-        let origin = Instant::now();
-        let started = ledger.begin_with(SeatId::Two, || origin);
-        ledger.finish_with(SeatId::Two, SubmissionKind::Refuge, started, true, || {
-            origin + Duration::from_nanos(5)
-        });
-        let projection_started = ledger.begin_with(SeatId::Four, || origin);
-        ledger.finish_projection_with(SeatId::Four, projection_started, false, || {
-            origin + Duration::from_nanos(7)
-        });
-
-        let first = ledger.take().unwrap();
-        let second = ledger.take().unwrap();
-        assert_eq!(first.active, [false, true, false, true]);
-        assert_eq!(first.seats[1].refuge.attempts, 1);
-        assert_eq!(first.projection[3].attempts, 1);
-        assert_eq!(first.projection[3].failed, 1);
-        assert_eq!(second.active, first.active);
-        assert_eq!(second.seats, [SeatSubmissionCost::default(); 4]);
-        assert_eq!(second.projection, [PhaseProjectionCost::default(); 4]);
-    }
-}
+#[path = "authentic_cost_observation_tests.rs"]
+mod tests;

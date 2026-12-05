@@ -1,4 +1,6 @@
-use grenadiers_core::cpu::{BombKnowledge, Observation, ObservedActor};
+use grenadiers_core::cpu::{
+    BombKnowledge, MemoryKey, Observation, ObservedActor, policy::UtilityMemory,
+};
 use grenadiers_core::game::{SeatId, Tick};
 use grenadiers_core::room::CpuProfile;
 use std::{cell::Cell, time::Duration};
@@ -6,8 +8,74 @@ use std::{cell::Cell, time::Duration};
 use super::super::refuge_handoff_owner_support::{EPOCH, driver, terminal_refuge_for_profile};
 use crate::game::rooms::cpu::{CpuController, CpuPlanner};
 use crate::game::rooms::roster_owner::driver::authentic_cost::{
-    AuthenticCostSnapshot, PhaseProjectionCost, PhaseSubmissionCost,
+    AuthenticCostSnapshot, ObservationExclusions, PhaseProjectionCost, PhaseSubmissionCost,
 };
+
+#[test]
+fn actual_escape_submission_is_one_complete_native_admission_exclusion() {
+    let fixture = terminal_refuge_for_profile(CpuProfile::HARD_V70);
+    let key = MemoryKey {
+        world: fixture.observation.parts().world,
+        cpu_seat: SeatId::Two,
+    };
+    let mut owner = driver(fixture.controller);
+    owner.enable_authentic_cost_for_experiment().unwrap();
+    let active = owner.authentic_cost.begin_observation(SeatId::Two);
+    assert!(active);
+
+    let result = owner.apply_escape_for_observation_cost_test(
+        0,
+        grenadiers_core::cpu::policy::ControlPlan::stop(UtilityMemory::new(key)),
+    );
+    owner
+        .authentic_cost
+        .finish_observation(ObservationExclusions::default());
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
+
+    assert!(result.is_ok());
+    assert_eq!(
+        snapshot.observation[SeatId::Two.index()].native_admission_exclusions,
+        1
+    );
+}
+
+#[test]
+fn rejected_escape_submission_still_closes_one_native_admission_exclusion() {
+    let fixture = terminal_refuge_for_profile(CpuProfile::HARD_V70);
+    let controller = CpuController::new(
+        fixture.planner,
+        SeatId::Four,
+        fixture.observation.parts().world.room_instance,
+        [93; 32],
+        CpuProfile::HARD_V70,
+    );
+    let key = MemoryKey {
+        world: fixture.observation.parts().world,
+        cpu_seat: SeatId::Four,
+    };
+    let mut owner = driver(controller);
+    owner.enable_authentic_cost_for_experiment().unwrap();
+    owner.runtime.enable_evaluation_trace_for_test();
+    let active = owner.authentic_cost.begin_observation(SeatId::Four);
+    assert!(active);
+
+    let result = owner.apply_escape_for_observation_cost_test(
+        0,
+        grenadiers_core::cpu::policy::ControlPlan::stop(UtilityMemory::new(key)),
+    );
+    owner
+        .authentic_cost
+        .finish_observation(ObservationExclusions::default());
+    let trace = owner.runtime.drain_evaluation_trace_for_test().unwrap();
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
+
+    assert!(result.is_ok());
+    assert!(trace.is_empty());
+    assert_eq!(
+        snapshot.observation[SeatId::Four.index()].native_admission_exclusions,
+        1
+    );
+}
 
 #[test]
 fn projection_ledger_fake_clock_records_exact_success_failure_and_inactive_cost() {
@@ -164,6 +232,7 @@ fn empty(seat_two_active: bool) -> AuthenticCostSnapshot {
     AuthenticCostSnapshot {
         seats: Default::default(),
         projection: Default::default(),
+        observation: Default::default(),
         active: [false, seat_two_active, false, false],
     }
 }

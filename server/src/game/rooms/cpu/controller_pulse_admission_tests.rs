@@ -128,6 +128,24 @@ fn rules_ten_pulse_waits_for_current_publication_then_admits_unchanged_plan() {
     assert_eq!(controller.admission_trace_for_test(), Default::default());
 }
 
+#[cfg(feature = "cpu-experiments")]
+#[test]
+fn actual_committed_pulse_authority_update_is_excluded_once() {
+    let (mut controller, basis, intent, _, _) = queued_rules_ten_pulse();
+    assert!(controller.poll(Tick(21), 4).is_none());
+    let publication = next_publication(&basis);
+    assert!(controller.accept_observation(&publication));
+    let accepted = controller.poll(Tick(21), 4).unwrap();
+    controller.commit(accepted, intent);
+    controller.begin_observation_diagnostics(true, std::time::Instant::now);
+
+    let status = controller.validate_pulse(&publication, Tick(21));
+    let cost = controller.take_observation_diagnostics();
+
+    assert!(status.is_some());
+    assert_eq!(cost.exclusions, 1);
+}
+
 #[test]
 fn deferred_rules_ten_pulse_does_not_outlive_the_existing_age_limit() {
     let (mut controller, _, _, _, window_end) = queued_rules_ten_pulse();

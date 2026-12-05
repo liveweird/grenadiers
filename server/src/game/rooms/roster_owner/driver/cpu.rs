@@ -247,37 +247,6 @@ impl Driver {
         }
     }
 
-    fn apply_escape(
-        &mut self,
-        index: usize,
-        plan: grenadiers_core::cpu::policy::ControlPlan,
-    ) -> Result<(), RosterRuntimeError> {
-        let seat = self.cpus[index].seat();
-        let tick = self.runtime.lifecycle().tick();
-        let direction = movement(plan.intent.movement);
-        match self.submit_cpu_output(
-            seat,
-            self.runtime.lifecycle().round_attempt(),
-            RosterAction::Movement(direction),
-        ) {
-            Ok(_) => {}
-            Err(error) if fatal(error) => return Err(error),
-            Err(_) => return Ok(()),
-        }
-        self.cpu_stationary[seat.index()] = direction.is_none();
-        self.cpu_stop_at[seat.index()] = direction
-            .is_some()
-            .then(|| tick.0.checked_add(u64::from(plan.hold_ticks)).map(Tick))
-            .flatten();
-        if direction.is_some() {
-            self.cpus[index].on_movement_admitted();
-        } else {
-            self.cpus[index].on_stop_admitted(tick);
-        }
-        self.cpus[index].commit_escape(plan);
-        Ok(())
-    }
-
     fn apply_stop(&mut self, index: usize) -> Result<(), RosterRuntimeError> {
         let seat = self.cpus[index].seat();
         let tick = self.runtime.lifecycle().tick();
@@ -393,6 +362,9 @@ mod refuge_handoff_owner_tests;
 
 #[path = "../driver_cpu_observation.rs"]
 mod observation;
+
+#[path = "cpu_observation_admission.rs"]
+mod observation_admission;
 
 #[path = "../driver_cpu_teleporter.rs"]
 mod teleporter;

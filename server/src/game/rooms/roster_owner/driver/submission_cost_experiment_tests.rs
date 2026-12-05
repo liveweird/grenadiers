@@ -2,12 +2,13 @@ use grenadiers_core::{
     game::{EnabledItems, SeatId},
     room::{CpuDifficulty, CpuProfile, SeatControl},
 };
+use std::{cell::RefCell, time::Duration};
 use tokio::time::Instant;
 
 use super::{driver, running_driver_with_planner};
 use crate::game::rooms::{
     cpu::{CpuController, CpuPlanner},
-    roster_owner::driver::authentic_cost::PhaseProjectionCost,
+    roster_owner::driver::authentic_cost::{PhaseObservationCost, PhaseProjectionCost},
     roster_runtime::RosterRuntimeError,
 };
 
@@ -124,7 +125,24 @@ fn enabling_authentic_cost_preserves_native_tape_state_rng_and_work() {
     let snapshot = measured.disable_authentic_cost_for_experiment().unwrap();
     assert!(snapshot.seats[SeatId::Two.index()].ordinary.attempts > 0);
     assert!(snapshot.projection[SeatId::Two.index()].attempts > 0);
-    assert_eq!(measured.take_authentic_cost_for_experiment(), None);
+    assert!(snapshot.observation[SeatId::Two.index()].calls > 0);
+    let disabled = measured.take_authentic_cost_for_experiment();
+    assert_eq!(disabled, None);
+}
+
+#[test]
+fn service_cpu_alone_does_not_create_an_observation_sample() {
+    let (mut measured, _) = running_driver_with_planner(
+        &[SeatControl::Human, SeatControl::Cpu],
+        Some(CpuDifficulty::Hard),
+        &[SeatId::Two],
+    );
+    measured.enable_authentic_cost_for_experiment().unwrap();
+
+    measured.service_cpu().unwrap();
+
+    let snapshot = measured.take_authentic_cost_for_experiment().unwrap();
+    assert_eq!(snapshot.observation, [PhaseObservationCost::default(); 4]);
 }
 
 #[test]
@@ -143,11 +161,15 @@ fn authentic_projection_records_physical_seats_and_failures_but_skips_early_retu
     assert_eq!(snapshot.projection[SeatId::Two.index()].succeeded, 1);
     assert_eq!(snapshot.projection[SeatId::Three.index()].attempts, 1);
     assert_eq!(snapshot.projection[SeatId::Three.index()].succeeded, 1);
+    assert_eq!(snapshot.observation[SeatId::Two.index()].calls, 1);
+    assert_eq!(snapshot.observation[SeatId::Three.index()].calls, 1);
 
     measured.publication_sequence = None;
     measured.observe_cpus(&notice);
     let skipped = measured.take_authentic_cost_for_experiment().unwrap();
     assert_eq!(skipped.projection, [PhaseProjectionCost::default(); 4]);
+    assert_eq!(skipped.observation[SeatId::Two.index()].calls, 1);
+    assert_eq!(skipped.observation[SeatId::Three.index()].calls, 1);
 
     let (mut failed, _) = running_driver_with_planner(
         &[SeatControl::Human, SeatControl::Cpu],
@@ -167,4 +189,51 @@ fn authentic_projection_records_physical_seats_and_failures_but_skips_early_retu
     let failure = failed.take_authentic_cost_for_experiment().unwrap();
     assert_eq!(failure.projection[SeatId::Four.index()].attempts, 1);
     assert_eq!(failure.projection[SeatId::Four.index()].failed, 1);
+    assert_eq!(failure.observation[SeatId::Four.index()].calls, 1);
+}
+
+thread_local! {
+    static OBSERVATION_CLOCK: RefCell<(Option<std::time::Instant>, u64)> =
+        const { RefCell::new((None, 0)) };
+}
+
+fn deterministic_observation_clock() -> std::time::Instant {
+    OBSERVATION_CLOCK.with(|state| {
+        let mut state = state.borrow_mut();
+        let origin = *state.0.get_or_insert_with(std::time::Instant::now);
+        let current = state.1;
+        state.1 += 1;
+        origin + Duration::from_nanos(current * 10)
+    })
+}
+
+#[test]
+fn actual_observation_route_diagnostic_uses_shared_fake_clock_and_reconciles() {
+    let (mut measured, _) = running_driver_with_planner(
+        &[SeatControl::Human, SeatControl::Cpu],
+        Some(CpuDifficulty::Hard),
+        &[SeatId::Two],
+    );
+    measured.enable_authentic_cost_for_experiment().unwrap();
+    measured.set_authentic_observation_clock_for_test(deterministic_observation_clock);
+    OBSERVATION_CLOCK.with(|state| *state.borrow_mut() = (None, 0));
+    for _ in 0..3 {
+        measured.tick(Instant::now()).unwrap();
+    }
+
+    let snapshot = measured.take_authentic_cost_for_experiment().unwrap();
+    let observation = snapshot.observation[SeatId::Two.index()];
+    assert_eq!(observation.calls, 1);
+    assert!(observation.diagnostic_exclusions >= 1);
+    assert_eq!(
+        observation.gross_nanos,
+        observation
+            .elapsed_nanos
+            .saturating_add(observation.diagnostic_excluded_nanos)
+            .saturating_add(observation.native_admission_excluded_nanos)
+    );
+    assert_eq!(
+        observation.diagnostic_excluded_nanos,
+        observation.diagnostic_exclusions * 10
+    );
 }

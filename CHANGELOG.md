@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.54 — 2026-12-05
+
+- Add conservative experiment-only finite-wait witnesses and non-exempt stationary classification without changing gameplay.
+
 ## 1.3.53 — 2026-12-05
 
 - Expose selected experimental Search programs, expected chain timing and renewal phases without changing policy decisions.

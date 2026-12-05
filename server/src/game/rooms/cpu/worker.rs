@@ -226,6 +226,13 @@ impl CpuPlanner {
     }
 
     #[cfg(all(test, feature = "cpu-experiments"))]
+    pub(in crate::game::rooms) fn snapshot_worker_cost_for_experiment(
+        &self,
+    ) -> Option<WorkerCostSnapshot> {
+        self.inner.snapshot_worker_cost()
+    }
+
+    #[cfg(all(test, feature = "cpu-experiments"))]
     pub(in crate::game::rooms) fn disable_worker_cost_for_experiment(
         &self,
     ) -> Option<WorkerCostSnapshot> {

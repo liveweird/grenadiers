@@ -7,7 +7,7 @@ use crate::game::{BlastKind, CellId, Direction, EntityId, SpeedLevel, Tick};
 use super::pair::MovementOrder;
 use super::program::RivalProgram;
 use super::recovery::{rollout_observed, search_continuation};
-use super::rollout::build_scenario;
+use super::scenario_build::build_scenario;
 use super::scene::TacticalScene;
 use super::tests::{confirmed_history, observation, rebuild};
 use super::{Diagnostics, EscapeContinuation, NoPlan, decide};
@@ -86,6 +86,8 @@ fn continuation(root: Direction, end_at: Tick) -> EscapeContinuation {
         switch_at: end_at,
         end_at,
         retire_at: Tick(62),
+        expected_detonation: None,
+        observed_bomb: None,
         speed: SpeedLevel::Base,
         initial_residual: 0,
     }

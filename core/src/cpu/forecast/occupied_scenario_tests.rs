@@ -78,6 +78,20 @@ fn existing_bomb_chains_a_new_bomb_in_the_same_simulation() {
             .unwrap(),
         Some(Tick(22))
     );
+    let mut measured = WorkBudget::new(65_536);
+    assert_eq!(
+        result
+            .observed_detonation(EntityId(1), &mut measured)
+            .unwrap(),
+        Some(Tick(22))
+    );
+    let exact = measured.spent();
+    let mut below = WorkBudget::new(exact - 1);
+    assert_eq!(
+        result.observed_detonation(EntityId(1), &mut below),
+        Err(ForecastFailure::WorkExhausted)
+    );
+    assert_eq!(below.spent(), 0);
 
     let mut world = World::new(open_arena());
     for (id, cell, deadline) in [

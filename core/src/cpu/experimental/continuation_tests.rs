@@ -287,6 +287,8 @@ fn continuation() -> EscapeContinuation {
         switch_at: Tick(34),
         end_at: Tick(73),
         retire_at: Tick(235),
+        expected_detonation: None,
+        observed_bomb: None,
         speed: crate::game::SpeedLevel::Base,
         initial_residual: 0,
     }

@@ -14,6 +14,8 @@ pub struct EscapeContinuation {
     pub(crate) switch_at: Tick,
     pub(crate) end_at: Tick,
     pub(crate) retire_at: Tick,
+    pub(crate) expected_detonation: Option<Tick>,
+    pub(crate) observed_bomb: Option<EntityId>,
     pub(crate) speed: SpeedLevel,
     pub(crate) initial_residual: u16,
 }

@@ -1,16 +1,13 @@
-use crate::cpu::forecast::scenario::{
-    OwnedBombContext, ScenarioForecast, forecast_owned_scenario, forecast_scenario,
-};
-use crate::cpu::forecast::{
-    ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHazardMemory,
-};
-use crate::cpu::{BombKnowledge, MemoryKey, Observation, WorkBudget};
+use crate::cpu::forecast::ForecastFailure;
+use crate::cpu::forecast::scenario::ScenarioForecast;
+use crate::cpu::{BombKnowledge, Observation, WorkBudget};
 use crate::game::{Direction, Tick};
 
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
 use super::placement::{cross_owner_overlap_at_publication, resolve_placements};
 use super::program::{OwnProgram, RivalProgram, approach_direction, own_intent, rival_intent};
+use super::scenario_build::ScenarioCache;
 use super::scene::TacticalScene;
 use super::{Diagnostics, NoPlan};
 
@@ -25,56 +22,11 @@ pub(super) struct BranchResult {
     pub(super) own_upgrade: u16,
     pub(super) own_bomb_cell: Option<crate::game::CellId>,
     pub(super) own_bomb_range: Option<u16>,
+    pub(super) own_bomb_detonation: Option<Tick>,
     pub(super) own_speed_changed_during_escape: bool,
     pub(super) own_committed_endpoint: crate::game::Position,
     pub(super) own_endpoint: crate::game::Position,
     pub(super) rival_endpoint: crate::game::Position,
-}
-
-#[derive(Default)]
-pub(super) struct ScenarioCache {
-    entries: Vec<(Vec<HypotheticalPlacement>, ScenarioForecast)>,
-}
-
-impl ScenarioCache {
-    #[cfg(test)]
-    pub(super) fn placement_ranges(&self) -> Vec<(crate::game::EntityId, u16)> {
-        self.entries
-            .iter()
-            .flat_map(|(placements, _)| placements.iter().map(|p| (p.owner, p.range)))
-            .collect()
-    }
-
-    fn get_index(
-        &mut self,
-        observation: &Observation,
-        placements: &[HypotheticalPlacement],
-        origin_grace: Option<(crate::game::EntityId, crate::game::CellId)>,
-        observed_owned_bomb: bool,
-        work: &mut WorkBudget,
-    ) -> Result<usize, NoPlan> {
-        let scans = self
-            .entries
-            .iter()
-            .map(|(key, _)| key.len().max(placements.len()) + 1)
-            .sum::<usize>();
-        work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
-            .map_err(|_| NoPlan::WorkExhausted)?;
-        if let Some(index) = self.entries.iter().position(|(key, _)| key == placements) {
-            return Ok(index);
-        }
-        let scenario = build_owned_scenario(
-            observation,
-            placements,
-            origin_grace,
-            observed_owned_bomb,
-            work,
-        )?;
-        work.try_take(u32::try_from(placements.len()).map_err(|_| NoPlan::WorkExhausted)?)
-            .map_err(|_| NoPlan::WorkExhausted)?;
-        self.entries.push((placements.to_vec(), scenario));
-        Ok(self.entries.len() - 1)
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -188,11 +140,28 @@ pub(super) fn rollout_branch(
                 .ok_or(NoPlan::UnsupportedScene)
         })
         .transpose()?;
-    if matches!(own_program, OwnProgram::BentPlant(_)) {
+    if own_safety_end.is_some_and(|end| end >= scenario.hazards().horizon_end()) {
+        return Ok(None);
+    }
+    if let OwnProgram::BentPlant(bend) = own_program {
         let Some(own_bomb) = own_bomb else {
             return Ok(None);
         };
-        if own_detonation != Some(own_bomb.detonates_at) {
+        let public_activation = Tick(
+            execution_tick
+                .0
+                .checked_add(2)
+                .ok_or(NoPlan::UnsupportedScene)?,
+        );
+        let movement_end = Tick(
+            execution_tick
+                .0
+                .checked_add(u64::from(bend.end_offset))
+                .ok_or(NoPlan::UnsupportedScene)?,
+        );
+        if own_detonation.is_none_or(|actual| {
+            actual <= public_activation || actual > own_bomb.detonates_at || movement_end > actual
+        }) {
             return Ok(None);
         }
     }
@@ -220,6 +189,7 @@ pub(super) fn rollout_branch(
             own_upgrade: duel.own_upgrades,
             own_bomb_cell: own_bomb.map(|placement| placement.cell),
             own_bomb_range: own_bomb.map(|placement| placement.range),
+            own_bomb_detonation: own_detonation,
             own_speed_changed_during_escape,
             own_committed_endpoint,
             own_endpoint: duel.own.position,
@@ -281,6 +251,7 @@ pub(super) fn rollout_branch(
                 own_upgrade: duel.own_upgrades,
                 own_bomb_cell: own_bomb.map(|placement| placement.cell),
                 own_bomb_range: own_bomb.map(|placement| placement.range),
+                own_bomb_detonation: own_detonation,
                 own_speed_changed_during_escape,
                 own_committed_endpoint,
                 own_endpoint: duel.own.position,
@@ -291,12 +262,16 @@ pub(super) fn rollout_branch(
             return Ok(nominal_win);
         }
         if offset == END_OFFSET {
+            if own_safety_end.is_some_and(|end| tick < end) {
+                return Ok(None);
+            }
             return Ok(nominal_win.or(Some(BranchResult {
                 win: false,
                 own_demolition,
                 own_upgrade: duel.own_upgrades,
                 own_bomb_cell: own_bomb.map(|placement| placement.cell),
                 own_bomb_range: own_bomb.map(|placement| placement.range),
+                own_bomb_detonation: own_detonation,
                 own_speed_changed_during_escape,
                 own_committed_endpoint,
                 own_endpoint: duel.own.position,
@@ -322,62 +297,6 @@ pub(super) fn rollout_branch(
 fn occupied(observation: &Observation) -> bool {
     !observation.parts().flames.is_empty()
         || matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
-}
-
-pub(super) fn build_scenario(
-    observation: &Observation,
-    placements: &[HypotheticalPlacement],
-    work: &mut WorkBudget,
-) -> Result<ScenarioForecast, NoPlan> {
-    let key = MemoryKey {
-        world: observation.parts().world,
-        cpu_seat: observation.parts().recipient,
-    };
-    forecast_scenario(
-        observation,
-        &ObservedHazardMemory::new(key),
-        placements,
-        ForecastLimits {
-            horizon_ticks: 224,
-            max_intervals_per_cell: 32,
-        },
-        work,
-    )
-    .map_err(|error| match error {
-        ForecastFailure::WorkExhausted => NoPlan::WorkExhausted,
-        _ => NoPlan::UnsupportedScene,
-    })
-}
-
-pub(super) fn build_owned_scenario(
-    observation: &Observation,
-    placements: &[HypotheticalPlacement],
-    origin_grace: Option<(crate::game::EntityId, crate::game::CellId)>,
-    observed_owned_bomb: bool,
-    work: &mut WorkBudget,
-) -> Result<ScenarioForecast, NoPlan> {
-    if !observed_owned_bomb {
-        return build_scenario(observation, placements, work);
-    }
-    let key = MemoryKey {
-        world: observation.parts().world,
-        cpu_seat: observation.parts().recipient,
-    };
-    forecast_owned_scenario(
-        observation,
-        &ObservedHazardMemory::new(key),
-        placements,
-        OwnedBombContext::new(origin_grace),
-        ForecastLimits {
-            horizon_ticks: 224,
-            max_intervals_per_cell: 32,
-        },
-        work,
-    )
-    .map_err(|error| match error {
-        ForecastFailure::WorkExhausted => NoPlan::WorkExhausted,
-        _ => NoPlan::UnsupportedScene,
-    })
 }
 
 fn map_forecast(error: ForecastFailure) -> NoPlan {

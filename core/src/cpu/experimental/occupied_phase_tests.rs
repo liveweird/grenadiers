@@ -14,7 +14,8 @@ use crate::room::{RespawnLairConfig, RoomSettings, SpikePitConfig};
 use super::Diagnostics;
 use super::pair::MovementOrder;
 use super::program::{OwnProgram, RivalProgram};
-use super::rollout::{ScenarioCache, build_scenario, rollout_branch};
+use super::rollout::rollout_branch;
+use super::scenario_build::{ScenarioCache, build_scenario};
 use super::scene::TacticalScene;
 use super::tests::{confirmed_history, observation, rebuild};
 

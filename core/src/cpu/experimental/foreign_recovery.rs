@@ -11,7 +11,6 @@ use super::scene::TacticalScene;
 use super::scoring::score;
 use super::search::Completed;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
-
 const HOLD_UPDATES: u8 = 3;
 
 #[derive(Clone, Copy)]
@@ -287,6 +286,8 @@ fn continuation(
         switch_at,
         end_at,
         retire_at,
+        expected_detonation: None,
+        observed_bomb: None,
         speed: scene.own.speed,
         initial_residual: scene.residual,
     })

@@ -1,12 +1,13 @@
 use crate::cpu::{ObservedPickup, WorkBudget};
 use crate::game::{CellId, Direction, PickupKind, Tick};
 
+use super::continuation_binding::bind_plant_continuation;
 use super::navigation::{StrategicGoal, TerrainCache};
 use super::pair::MovementOrder;
 use super::program::{BendProgram, OwnProgram, RivalProgram, retreat_direction};
-use super::rollout::{BranchResult, ScenarioCache, build_scenario, rollout_branch};
+use super::rollout::{BranchResult, rollout_branch};
+use super::scenario_build::{ScenarioCache, build_scenario};
 use super::scoring::score;
-use super::search::continuation;
 use super::tests::{confirmed_history, observation, rebuild};
 use super::{Diagnostics, TacticalScene};
 
@@ -88,6 +89,7 @@ fn approach_score_targets_each_simulated_rival_endpoint_not_the_observed_start()
         own_upgrade: 0,
         own_bomb_cell: None,
         own_bomb_range: None,
+        own_bomb_detonation: None,
         own_speed_changed_during_escape: false,
         own_committed_endpoint: crate::game::Position::center(crate::game::CellId::new(8, 7)),
         own_endpoint: crate::game::Position::center(crate::game::CellId::new(8, 7)),
@@ -127,6 +129,7 @@ fn own_demolition_precedes_equal_terminal_and_approach_scores() {
         own_upgrade: 0,
         own_bomb_cell: None,
         own_bomb_range: None,
+        own_bomb_detonation: None,
         own_speed_changed_during_escape: false,
         own_committed_endpoint: endpoint,
         own_endpoint: endpoint,
@@ -176,6 +179,7 @@ fn committed_progress_precedes_a_better_late_approach_endpoint() {
         own_upgrade: 0,
         own_bomb_cell: None,
         own_bomb_range: None,
+        own_bomb_detonation: None,
         own_speed_changed_during_escape: false,
         own_committed_endpoint: start,
         own_endpoint: crate::game::Position { x: 2_752, y: 1_536 },
@@ -221,6 +225,7 @@ fn bent_candidate_binding_refuses_disagreeing_fair_branch_placement_cells() {
         own_upgrade: 0,
         own_bomb_cell: Some(CellId::new(7, 7)),
         own_bomb_range: Some(2),
+        own_bomb_detonation: Some(Tick(193)),
         own_speed_changed_during_escape: false,
         own_committed_endpoint: scene.own.position,
         own_endpoint: scene.own.position,
@@ -229,7 +234,8 @@ fn bent_candidate_binding_refuses_disagreeing_fair_branch_placement_cells() {
     let first = branch;
     branch.own_bomb_cell = Some(CellId::new(6, 7));
     assert_eq!(
-        continuation(
+        bind_plant_continuation(
+            &observed,
             &[first, branch],
             &scene,
             Tick(13),
@@ -285,7 +291,10 @@ fn bent_candidate_refuses_speed_pickups_at_birth_and_on_the_escape_leg() {
         .unwrap()
         .unwrap();
         assert!(branch.own_speed_changed_during_escape);
-        assert_eq!(continuation(&[branch; 4], &scene, Tick(13), bend), Ok(None));
+        assert_eq!(
+            bind_plant_continuation(&observed, &[branch; 4], &scene, Tick(13), bend),
+            Ok(None)
+        );
     }
 }
 

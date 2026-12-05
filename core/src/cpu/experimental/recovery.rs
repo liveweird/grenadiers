@@ -1,6 +1,3 @@
-use crate::cpu::forecast::scenario::{
-    OwnedBombContext, RivalBombGrace, ScenarioForecast, forecast_owned_scenario,
-};
 use crate::cpu::forecast::{ForecastFailure, ForecastLimits, ObservedHazardMemory, forecast};
 use crate::cpu::{BombKnowledge, Intent, MemoryKey, Observation, WorkBudget};
 use crate::game::{Direction, Tick};
@@ -8,6 +5,7 @@ use crate::game::{Direction, Tick};
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
 use super::program::{OwnProgram, RivalProgram, own_intent, rival_intent};
+use super::renewal_scenario::{continuation_scenario, validate_expected_chain};
 use super::rollout::BranchResult;
 use super::scene::TacticalScene;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
@@ -20,7 +18,8 @@ pub(super) fn search_continuation(
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Proposal, NoPlan> {
-    let scenario = build_continuation_scenario(observation, scene, work)?;
+    let scenario = continuation_scenario(observation, scene, work)?;
+    validate_expected_chain(observation, &scenario, continuation, work)?;
     diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(3);
     let stationary = if matches!(
         continuation.movement_at(execution_tick),
@@ -81,63 +80,6 @@ pub(super) fn search_continuation(
         }),
         hold_ticks: 3,
         execution_tick,
-    })
-}
-
-fn build_continuation_scenario(
-    observation: &Observation,
-    scene: &TacticalScene,
-    work: &mut WorkBudget,
-) -> Result<ScenarioForecast, NoPlan> {
-    match build_renewal_scenario(observation, scene, work) {
-        Ok(scenario) => return Ok(scenario),
-        Err(NoPlan::UnsupportedScene)
-            if !scene.observed_owned_bomb
-                && !scene.observed_bomb_overlap
-                && observed_bomb_count(observation) <= 4 => {}
-        Err(error) => return Err(error),
-    }
-    build_observed_scenario(observation, work)
-}
-
-fn observed_bomb_count(observation: &Observation) -> usize {
-    match &observation.parts().bombs {
-        BombKnowledge::Visible(bombs) => bombs.len(),
-        BombKnowledge::Unavailable => usize::MAX,
-    }
-}
-
-fn build_renewal_scenario(
-    observation: &Observation,
-    scene: &TacticalScene,
-    work: &mut WorkBudget,
-) -> Result<ScenarioForecast, NoPlan> {
-    let key = MemoryKey {
-        world: observation.parts().world,
-        cpu_seat: observation.parts().recipient,
-    };
-    let rival_grace = scene.rival_origin_grace.map(|grace| RivalBombGrace {
-        bomb: grace.bomb,
-        cell: grace.cell,
-        owner: grace.owner,
-        placed_at: grace.placed_at,
-        range: grace.range,
-        remaining: grace.remaining,
-    });
-    forecast_owned_scenario(
-        observation,
-        &ObservedHazardMemory::new(key),
-        &[],
-        OwnedBombContext::renewal(scene.origin_grace, rival_grace),
-        ForecastLimits {
-            horizon_ticks: 224,
-            max_intervals_per_cell: 32,
-        },
-        work,
-    )
-    .map_err(|error| match error {
-        ForecastFailure::WorkExhausted => NoPlan::WorkExhausted,
-        _ => NoPlan::UnsupportedScene,
     })
 }
 
@@ -366,6 +308,7 @@ fn result(
         own_upgrade: duel.own_upgrades,
         own_bomb_cell: None,
         own_bomb_range: None,
+        own_bomb_detonation: None,
         own_speed_changed_during_escape: false,
         own_committed_endpoint,
         own_endpoint: duel.own.position,

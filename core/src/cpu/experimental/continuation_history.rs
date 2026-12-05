@@ -1,5 +1,5 @@
-use crate::cpu::{BombKnowledge, MovementIntent};
-use crate::game::{EntityId, Tick};
+use crate::cpu::{BombKnowledge, MovementIntent, ObservedBombTrigger};
+use crate::game::{BlastKind, EntityId, Tick};
 
 use super::history::{History, Record};
 use super::{Decision, EscapeContinuation};
@@ -57,8 +57,8 @@ impl History {
             if !cadence_matches
                 || !admission_matches
                 || (active.placed_at == active.started_at && owner != active.owner)
-                || tick > active.retire_at
-                || !hazard_matches(active, bombs, visible_flames)
+                || tick >= active.retire_at
+                || !hazard_matches(active, tick, bombs, visible_flames)
             {
                 self.clear_active_continuation();
             } else {
@@ -82,15 +82,24 @@ impl History {
                     movement == Some(MovementIntent::Direction(proposed.root))
                         && (!own_plant || bomb)
                 });
-        let placed = matches!(bombs, BombKnowledge::Visible(bombs) if bombs.iter().any(|bomb| {
-            bomb.owner == proposed.owner
-                && bomb.placed_at == proposed.placed_at
-                && bomb.cell == proposed.bomb_cell
-                && bomb.range == proposed.bomb_range
-        }));
+        let placed = match bombs {
+            BombKnowledge::Visible(bombs) => bombs.iter().find(|bomb| {
+                bomb.owner == proposed.owner
+                    && bomb.placed_at == proposed.placed_at
+                    && bomb.cell == proposed.bomb_cell
+                    && bomb.range == proposed.bomb_range
+                    && bomb.blast == BlastKind::Standard
+                    && canonical_timer(*bomb, tick)
+            }),
+            BombKnowledge::Unavailable => None,
+        };
         self.proposed_continuation = None;
-        if admitted && placed && (!own_plant || owner == proposed.owner) {
-            self.active_continuation = Some(proposed);
+        if admitted && placed.is_some() && (!own_plant || owner == proposed.owner) {
+            let mut active = proposed;
+            if active.expected_detonation.is_some() {
+                active.observed_bomb = placed.map(|bomb| bomb.id);
+            }
+            self.active_continuation = Some(active);
             self.continuation_observed_at = Some(tick);
             self.expected_continuation_admission = None;
         }
@@ -131,12 +140,23 @@ impl History {
 
 fn hazard_matches(
     continuation: EscapeContinuation,
+    tick: crate::game::Tick,
     bombs: &BombKnowledge,
     visible_flames: bool,
 ) -> bool {
     let BombKnowledge::Visible(bombs) = bombs else {
         return false;
     };
+    if let Some(expected) = continuation.expected_detonation {
+        let present = bombs.iter().any(|bomb| anchor_identity(continuation, bomb));
+        return if tick < expected {
+            bombs
+                .iter()
+                .any(|bomb| anchor_matches(continuation, bomb, tick))
+        } else {
+            !present
+        };
+    }
     if bombs.is_empty() {
         return visible_flames;
     }
@@ -146,4 +166,36 @@ fn hazard_matches(
             && bomb.cell == continuation.bomb_cell
             && bomb.range == continuation.bomb_range
     })
+}
+
+fn anchor_matches(
+    continuation: EscapeContinuation,
+    bomb: &crate::cpu::ObservedBomb,
+    tick: crate::game::Tick,
+) -> bool {
+    continuation.observed_bomb.is_none_or(|id| id == bomb.id)
+        && bomb.owner == continuation.owner
+        && bomb.placed_at == continuation.placed_at
+        && bomb.cell == continuation.bomb_cell
+        && bomb.range == continuation.bomb_range
+        && bomb.blast == BlastKind::Standard
+        && canonical_timer(bomb, tick)
+}
+
+fn anchor_identity(continuation: EscapeContinuation, bomb: &crate::cpu::ObservedBomb) -> bool {
+    continuation.observed_bomb == Some(bomb.id)
+        || (bomb.owner == continuation.owner
+            && bomb.placed_at == continuation.placed_at
+            && bomb.cell == continuation.bomb_cell)
+}
+
+fn canonical_timer(bomb: &crate::cpu::ObservedBomb, tick: crate::game::Tick) -> bool {
+    let ObservedBombTrigger::Timed {
+        remaining_ticks,
+        paused: false,
+    } = bomb.trigger
+    else {
+        return false;
+    };
+    bomb.placed_at.0.checked_add(180) == tick.0.checked_add(u64::from(remaining_ticks))
 }

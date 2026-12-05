@@ -56,6 +56,7 @@ identifies the active network contract. Check a record's status and later decisi
 | [0047](0047-laboratory-projection-cost.md) | Separate laboratory recipient-projection cost |
 | [0048](0048-laboratory-control-cost.md) | Separate laboratory application and lease-check cost |
 | [0049](0049-per-update-resource-distributions.md) | Checked per-update resource series and nearest-rank distributions |
+| [0050](0050-isolated-process-memory.md) | Isolated whole-process peak RSS with explicit attribution limits |
 
 For a new decision, use the next numeric prefix and a descriptive filename. State the context,
 decision, consequences and acceptance requirements. When replacing an earlier decision, link

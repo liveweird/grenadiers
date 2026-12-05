@@ -332,13 +332,19 @@ and accepted-input Replay43. A cap-only ending is censored, not a draw.
 Equal-delivery development uses eight frozen maps × two seat assignments × two simulation
 streams × Hard70/Standard62/reactive opponents: 96 episodes per contender, 192 total. The original
 128 episodes retain their order; the reactive cases append. The deterministic independent
-`aggressive-reactive-v1` policy uses fair observations and accepted-input history to escape
+`aggressive-reactive-v2` policy uses fair observations and accepted-input history to escape
 hazards, pressure visible rivals, demolish useful blocks and approach visible basic upgrades.
 It plants only with a complete nominal escape and confirms physical placement before retaining
 own-bomb origin grace. Its conservative heuristic follower does not promise safety against all
 future rival actions. The older clock-driven reference remains an input-boundary fixture.
 See [ADR 0034](../decisions/0034-reactive-league-opponent.md) for the frozen policy and work limits.
 A frozen reference identity establishes reproducibility, not aggressiveness or playing strength.
+When a cramped position has no complete planting escape, reuse that traversal for safe movement
+without planting. Retain frontier targets across publications and center before placement;
+escape refuges instead stop once the full footprint is safe. A supported newer same-world/seat
+view can recover from a rejected publication by rebuilding hazard memory from public facts and
+discarding pending placement, route and origin-grace assumptions. Reject wrong recipients before
+binding identity. See [ADR 0035](../decisions/0035-reactive-opponent-resilience.md).
 Pair contenders on complete case keys, aggregate within maps and expose duplicate physical
 trajectories instead of treating seed labels as independence. Keep cold held-out maps untouched
 until candidate freeze. This laboratory still requires authentic production-worker integration,
@@ -357,6 +363,8 @@ Search and reactive cost include decision/history ingestion and planning; authen
 worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Continuation counters describe authentic references; they do not measure Search's chain usage.
+Reactive sidecars classify refusals as unsupported scene, strategic, work exhaustion or other
+boundary refusal. Their counters must sum to total refusals and are omitted from other policies.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated expanded-league comparison](../history/cpu-reactive-league-2026-12-05.md) for retained evidence.
+[dated reactive-reference comparison](../history/cpu-reactive-resilience-2026-12-05.md) for retained evidence.

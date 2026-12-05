@@ -10,6 +10,8 @@ use super::{
     AcceptedAdmission, AcceptedHistory, ChallengerController, ControllerDecision, ControllerRefusal,
 };
 
+#[path = "cpu_challenger_reactive_alignment.rs"]
+mod reactive_alignment;
 #[path = "cpu_challenger_reactive_plan.rs"]
 mod reactive_plan;
 #[path = "cpu_challenger_reactive_route.rs"]
@@ -26,7 +28,7 @@ pub(super) struct ReactiveController {
     memory: Option<ObservedHazardMemory>,
     accepted_snapshot: Vec<AcceptedAdmission>,
     last_tick: Option<Tick>,
-    escape_goal: Option<CellId>,
+    escape_goal: Option<reactive_plan::RetainedGoal>,
     pending_plant: Option<reactive_plan::PendingPlant>,
     origin_grace: Option<(EntityId, CellId)>,
     work_spent: u64,
@@ -98,17 +100,22 @@ impl ReactiveController {
         work: &mut WorkBudget,
     ) -> Result<(), ControllerRefusal> {
         let parts = observation.parts();
+        if parts.recipient != self.seat {
+            return Err(ControllerRefusal::UnsupportedScene);
+        }
         let key = MemoryKey {
             world: parts.world,
             cpu_seat: parts.recipient,
         };
-        if self.key.is_some_and(|bound| bound != key)
-            || self
-                .last_tick
-                .is_some_and(|last| last.0.checked_add(3).map(Tick) != Some(parts.tick))
-        {
+        if self.key.is_some_and(|bound| bound != key) {
             return Err(ControllerRefusal::UnsupportedScene);
         }
+        let recovering = match self.last_tick {
+            None => false,
+            Some(last) if last.0.checked_add(3).map(Tick) == Some(parts.tick) => false,
+            Some(last) if parts.tick > last => true,
+            Some(_) => return Err(ControllerRefusal::UnsupportedScene),
+        };
         let comparisons = self
             .accepted_snapshot
             .len()
@@ -150,22 +157,31 @@ impl ReactiveController {
         let BombKnowledge::Visible(bombs) = &parts.bombs else {
             unreachable!("visible bombs checked before charged ingestion")
         };
-        self.resolve_pending(parts.tick, own.id, own.position, bombs, accepted);
-        if let Some((id, cell)) = self.origin_grace
-            && (!grenadiers_core::game::geometry::position_overlaps_cell(own.position, cell)
-                || !bombs
-                    .iter()
-                    .any(|bomb| bomb.id == id && bomb.owner == own.id && bomb.cell == cell))
-        {
-            self.origin_grace = None;
-        }
-        let mut memory = self
-            .memory
-            .clone()
-            .unwrap_or_else(|| ObservedHazardMemory::new(key));
+        let mut memory = if recovering {
+            ObservedHazardMemory::new(key)
+        } else {
+            self.memory
+                .clone()
+                .unwrap_or_else(|| ObservedHazardMemory::new(key))
+        };
         memory
             .observe(observation)
             .map_err(|_| ControllerRefusal::UnsupportedScene)?;
+        if recovering {
+            self.escape_goal = None;
+            self.pending_plant = None;
+            self.origin_grace = None;
+        } else {
+            self.resolve_pending(parts.tick, own.id, own.position, bombs, accepted);
+            if let Some((id, cell)) = self.origin_grace
+                && (!grenadiers_core::game::geometry::position_overlaps_cell(own.position, cell)
+                    || !bombs
+                        .iter()
+                        .any(|bomb| bomb.id == id && bomb.owner == own.id && bomb.cell == cell))
+            {
+                self.origin_grace = None;
+            }
+        }
         self.key = Some(key);
         self.memory = Some(memory);
         self.accepted_snapshot = current;
@@ -231,7 +247,7 @@ impl ReactiveController {
 
 impl ChallengerController for ReactiveController {
     fn identity(&self) -> &'static str {
-        "aggressive-reactive-v1"
+        "aggressive-reactive-v2"
     }
 
     fn decide(
@@ -258,6 +274,14 @@ fn take(work: &mut WorkBudget, units: usize) -> Result<(), ControllerRefusal> {
 #[cfg(test)]
 #[path = "cpu_challenger_reactive_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cpu_challenger_reactive_test_support.rs"]
+mod test_support;
+
+#[cfg(test)]
+#[path = "cpu_challenger_reactive_resilience_tests.rs"]
+mod resilience_tests;
 
 #[cfg(test)]
 #[path = "cpu_challenger_reactive_physical_tests.rs"]

@@ -16,7 +16,7 @@ assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 REFERENCES = (
-    "hard-v70-authentic-driver", "standard-v62-authentic-driver", "aggressive-reactive-v1",
+    "hard-v70-authentic-driver", "standard-v62-authentic-driver", "aggressive-reactive-v2",
 )
 
 
@@ -25,7 +25,7 @@ def report(focal, arena, seat, simulation, reference):
     identities = [reference, reference]
     focal_index = 0 if seat == "one" else 1
     identities[focal_index] = focal_identity
-    reactive = reference == "aggressive-reactive-v1"
+    reactive = reference == "aggressive-reactive-v2"
     fingerprints = [None, None]
     fingerprints[focal_index] = None if focal == "search" else 47
     fingerprints[1 - focal_index] = None if reactive else 31
@@ -51,7 +51,7 @@ def report(focal, arena, seat, simulation, reference):
         "physicalSubsetFingerprint": f"{arena:02x}{simulation:04x}{0 if seat == 'one' else 1:01x}000000000",
         "spawns": [{"seat": "one", "x": 1, "y": 1}, {"seat": "two", "x": 2, "y": 2}],
         "sides": [
-            {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0,
+            {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0, "refusals": 0,
              "controllerWork": 0, "controllerTimeNanos": 0, "plannerJobsDequeued": 1,
              "rngDraws": 0, "continuationLaterAdmissionObserved": False,
              "plannerJobsTimed": 1, "routeTiming": [{"tick": 181, "phase": "Poll",
@@ -61,7 +61,7 @@ def report(focal, arena, seat, simulation, reference):
              "continuationCumulativeRenewalCommits": 0,
              "continuationCumulativeMaximumRenewalWork": 0,
              "continuationCumulativeCommandCommits": 0},
-            {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0,
+            {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0, "refusals": 0,
              "controllerWork": 0, "controllerTimeNanos": 0, "plannerJobsDequeued": 1,
              "rngDraws": 0, "continuationLaterAdmissionObserved": False,
              "plannerJobsTimed": 1, "routeTiming": [{"tick": 181, "phase": "Poll",
@@ -84,6 +84,8 @@ def report(focal, arena, seat, simulation, reference):
         )
         value["sides"][1 - focal_index].update({
             "plannerJobsDequeued": 0, "plannerJobsTimed": 0, "routeTiming": [],
+            "controllerRefusalReasons": {"unsupportedScene": 0, "strategic": 0,
+                                         "workExhausted": 0, "boundaryOther": 0},
         })
     return value
 
@@ -110,6 +112,10 @@ def output(reports, passed=1):
 assert len(MODULE.parse_reports(output(REPORTS))) == 192
 assert MODULE.summarize(REPORTS)["completeTerminalPairs"] == 96
 assert set(MODULE.REFERENCES) == set(REFERENCES)
+classified = copy.deepcopy(REPORTS)
+classified[-1]["sides"][0]["refusals"] = 7
+classified[-1]["sides"][0]["controllerRefusalReasons"]["strategic"] = 7
+assert len(MODULE.parse_reports(output(classified))) == 192
 
 # Opposite per-reference effects must remain visible when the combined score ties.
 contrasting = copy.deepcopy(REPORTS)
@@ -166,6 +172,16 @@ rejected(lambda values: values[-1]["sides"][0].update({
     "plannerJobsDequeued": 1, "plannerJobsTimed": 1,
 }), "dishonest")
 rejected(lambda values: values[-1]["sides"][0].__setitem__("rngDraws", 7), "dishonest")
+rejected(lambda values: values[-1]["sides"][0].pop("controllerRefusalReasons"), "dishonest")
+rejected(lambda values: values[-1]["sides"][0]["controllerRefusalReasons"].pop("strategic"), "dishonest")
+rejected(lambda values: values[-1]["sides"][0]["controllerRefusalReasons"].__setitem__("strategic", 1), "dishonest")
+rejected(lambda values: values[-1]["sides"][0]["controllerRefusalReasons"].__setitem__("strategic", -1), "dishonest")
+rejected(lambda values: values[-1]["sides"][0]["controllerRefusalReasons"].__setitem__("strategic", False), "dishonest")
+rejected(lambda values: values[-1]["sides"][0].__setitem__("refusals", False), "dishonest")
+rejected(lambda values: values[-2]["sides"][0].__setitem__("controllerRefusalReasons", {
+    "unsupportedScene": 0, "strategic": 0, "workExhausted": 0, "boundaryOther": 0,
+}), "dishonest")
+rejected(lambda values: values[-2]["sides"][0].__setitem__("controllerRefusalReasons", None), "dishonest")
 for name in ("continuationFirstAdmissionTick", "continuationFirstMovementTick",
              "continuationFirstCompletionTick", "continuationCumulativeRenewalCommits",
              "continuationCumulativeMaximumRenewalWork", "continuationCumulativeCommandCommits",

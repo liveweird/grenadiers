@@ -4,12 +4,15 @@ use grenadiers_core::{
 };
 
 use super::super::super::driver::Driver;
-use super::super::{ChallengerController, ControllerDecision, reactive::ReactiveController};
-use super::{SideMetrics, input::HumanActionBoundary};
+use super::super::{
+    ChallengerController, ControllerDecision, ControllerRefusal, reactive::ReactiveController,
+};
+use super::{ControllerRefusalReasons, SideMetrics, input::HumanActionBoundary};
 
 pub(super) struct ReactiveSide {
     controller: ReactiveController,
     boundary: HumanActionBoundary,
+    refusal_reasons: ControllerRefusalReasons,
     pub(super) metrics: SideMetrics,
 }
 
@@ -18,6 +21,7 @@ impl ReactiveSide {
         Self {
             controller: ReactiveController::new(seat),
             boundary: HumanActionBoundary::new(seat),
+            refusal_reasons: ControllerRefusalReasons::default(),
             metrics: SideMetrics::default(),
         }
     }
@@ -32,6 +36,15 @@ impl ReactiveSide {
                 .unwrap_or(0)
                 .saturating_add(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)),
         );
+        if let ControllerDecision::Refusal(refusal) = decision {
+            match refusal {
+                ControllerRefusal::UnsupportedScene => {
+                    self.refusal_reasons.unsupported_scene += 1;
+                }
+                ControllerRefusal::Strategic => self.refusal_reasons.strategic += 1,
+                ControllerRefusal::WorkExhausted => self.refusal_reasons.work_exhausted += 1,
+            }
+        }
         decision
     }
 
@@ -64,12 +77,21 @@ impl ReactiveSide {
 
     pub(super) fn finish(mut self, target: &mut SideMetrics) {
         self.metrics.controller_work = Some(self.controller.work_spent());
+        let known_refusals = self.refusal_reasons.unsupported_scene
+            + self.refusal_reasons.strategic
+            + self.refusal_reasons.work_exhausted;
+        self.refusal_reasons.boundary_other = self
+            .metrics
+            .refusals
+            .checked_sub(known_refusals)
+            .expect("reactive refusal reasons exceed boundary refusals");
         target.movement_admitted = self.metrics.movement_admitted;
         target.bombs_admitted = self.metrics.bombs_admitted;
         target.rejected_actions = self.metrics.rejected_actions;
         target.lease_stops = self.metrics.lease_stops;
         target.fallback_stops = self.metrics.fallback_stops;
         target.refusals = self.metrics.refusals;
+        target.controller_refusal_reasons = Some(self.refusal_reasons);
         target.decisions = self.metrics.decisions;
         target.controller_work = self.metrics.controller_work;
         target.controller_time_nanos = self.metrics.controller_time_nanos;

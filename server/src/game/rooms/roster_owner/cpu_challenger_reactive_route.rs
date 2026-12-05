@@ -11,7 +11,7 @@ use grenadiers_core::{
     },
 };
 
-use super::{ControllerRefusal, reactive_scene::Scene};
+use super::{ControllerRefusal, reactive_alignment, reactive_scene::Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Route {
@@ -26,6 +26,16 @@ pub(super) fn refuge(
     start: Tick,
     work: &mut WorkBudget,
 ) -> Result<Option<Route>, ControllerRefusal> {
+    Ok(traverse(observation, scene, hazards, start, None, true, work)?.0)
+}
+
+pub(super) fn refuge_or_progress(
+    observation: &grenadiers_core::cpu::Observation,
+    scene: &Scene,
+    hazards: &HazardForecast,
+    start: Tick,
+    work: &mut WorkBudget,
+) -> Result<(Option<Route>, Option<Route>), ControllerRefusal> {
     traverse(observation, scene, hazards, start, None, true, work)
 }
 
@@ -37,7 +47,7 @@ pub(super) fn refuge_preferring(
     preferred: CellId,
     work: &mut WorkBudget,
 ) -> Result<Option<Route>, ControllerRefusal> {
-    traverse(
+    Ok(traverse(
         observation,
         scene,
         hazards,
@@ -45,7 +55,8 @@ pub(super) fn refuge_preferring(
         Some(preferred),
         true,
         work,
-    )
+    )?
+    .0)
 }
 
 pub(super) fn toward(
@@ -56,7 +67,7 @@ pub(super) fn toward(
     goal: CellId,
     work: &mut WorkBudget,
 ) -> Result<Option<Route>, ControllerRefusal> {
-    traverse(observation, scene, hazards, start, Some(goal), false, work)
+    Ok(traverse(observation, scene, hazards, start, Some(goal), false, work)?.0)
 }
 
 pub(super) fn threatened(
@@ -80,6 +91,98 @@ pub(super) fn threatened(
             .any(|uncertain| unresolved(hazards, uncertain.reason)))
 }
 
+pub(super) fn center_progress(
+    scene: &Scene,
+    hazards: &HazardForecast,
+    start: Tick,
+    tolerance: u32,
+    work: &mut WorkBudget,
+) -> Result<Option<Route>, ControllerRefusal> {
+    let center = grenadiers_core::game::Position::center(scene.origin);
+    let x = scene.own.position.x.abs_diff(center.x);
+    let y = scene.own.position.y.abs_diff(center.y);
+    let (distance, direction) = if x >= y {
+        (
+            x,
+            if scene.own.position.x > center.x {
+                Direction::West
+            } else {
+                Direction::East
+            },
+        )
+    } else {
+        (
+            y,
+            if scene.own.position.y > center.y {
+                Direction::North
+            } else {
+                Direction::South
+            },
+        )
+    };
+    if distance <= tolerance {
+        return Ok(None);
+    }
+    let speed = EffectiveSpeed::from_modifiers(scene.own.speed, 0, false);
+    let ticks = (u64::from(distance - tolerance) * u64::from(TICKS_PER_SECOND))
+        .div_ceil(u64::from(speed.units_per_second()));
+    let end = start
+        .0
+        .checked_add(ticks)
+        .and_then(|tick| tick.checked_add(3))
+        .map(Tick)
+        .ok_or(ControllerRefusal::UnsupportedScene)?;
+    if !footprint_clear_until(scene, hazards, start, end, work)? {
+        return Ok(None);
+    }
+    Ok(Some(Route {
+        first: Some(direction),
+        goal: scene.origin,
+    }))
+}
+
+pub(super) fn footprint_safe_through(
+    scene: &Scene,
+    hazards: &HazardForecast,
+    start: Tick,
+    work: &mut WorkBudget,
+) -> Result<bool, ControllerRefusal> {
+    footprint_clear_until(scene, hazards, start, hazards.horizon_end(), work)
+}
+
+fn footprint_clear_until(
+    scene: &Scene,
+    hazards: &HazardForecast,
+    start: Tick,
+    end: Tick,
+    work: &mut WorkBudget,
+) -> Result<bool, ControllerRefusal> {
+    take(work, 9)?;
+    let columns = scene.origin.column.saturating_sub(1)
+        ..=scene
+            .origin
+            .column
+            .saturating_add(1)
+            .min(scene.width.saturating_sub(1));
+    let rows = scene.origin.row.saturating_sub(1)
+        ..=scene
+            .origin
+            .row
+            .saturating_add(1)
+            .min(scene.height.saturating_sub(1));
+    for row in rows {
+        for column in columns.clone() {
+            let cell = CellId::new(column, row);
+            if grenadiers_core::game::geometry::position_overlaps_cell(scene.own.position, cell)
+                && !clear_during(hazards, cell, start, end, work)?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn traverse(
     observation: &grenadiers_core::cpu::Observation,
     scene: &Scene,
@@ -88,7 +191,7 @@ fn traverse(
     target: Option<CellId>,
     refuge: bool,
     work: &mut WorkBudget,
-) -> Result<Option<Route>, ControllerRefusal> {
+) -> Result<(Option<Route>, Option<Route>), ControllerRefusal> {
     let count = usize::from(scene.width)
         .checked_mul(usize::from(scene.height))
         .ok_or(ControllerRefusal::WorkExhausted)?;
@@ -101,6 +204,7 @@ fn traverse(
     arrivals[origin_index] = Some(start);
     queue.push(Reverse((start, scene.origin.row, scene.origin.column)));
     let mut fallback = None;
+    let mut progress = None;
     while let Some(Reverse((queued_at, row, column))) = queue.pop() {
         take(work, 1)?;
         let cell = CellId::new(column, row);
@@ -113,13 +217,16 @@ fn traverse(
             first: first[index(scene, cell).expect("reached cell is in bounds")],
             goal: cell,
         };
+        if route.first.is_some() {
+            progress.get_or_insert(route);
+        }
         if refuge && safe_through(hazards, cell, at, hazards.horizon_end(), work)? {
             if target == Some(cell) || target.is_none() {
-                return Ok(Some(route));
+                return Ok((Some(route), progress));
             }
             fallback.get_or_insert(route);
         } else if !refuge && target == Some(cell) {
-            return Ok(Some(route));
+            return Ok((Some(route), progress));
         }
         for direction in [
             Direction::North,
@@ -138,7 +245,7 @@ fn traverse(
                 continue;
             }
             let alignment = if cell == scene.origin {
-                steering(
+                reactive_alignment::steering(
                     scene,
                     direction,
                     observation.parts().rules.settings.turn_assist_units() as u32,
@@ -169,7 +276,7 @@ fn traverse(
             queue.push(Reverse((arrival, next.row, next.column)));
         }
     }
-    Ok(fallback)
+    Ok((fallback, progress))
 }
 
 fn lethal_clear(
@@ -241,50 +348,6 @@ fn travel_ticks(speed: grenadiers_core::game::SpeedLevel) -> u64 {
     let effective = EffectiveSpeed::from_modifiers(speed, 0, false);
     let numerator = u64::try_from(UNITS_PER_CELL).unwrap() * u64::from(TICKS_PER_SECOND);
     numerator.div_ceil(u64::from(effective.units_per_second()))
-}
-
-pub(super) fn steering(scene: &Scene, desired: Direction, tolerance: u32) -> (Direction, u64) {
-    let same_axis = matches!(
-        (scene.own.heading, desired),
-        (
-            Direction::North | Direction::South,
-            Direction::North | Direction::South
-        ) | (
-            Direction::East | Direction::West,
-            Direction::East | Direction::West
-        )
-    );
-    if same_axis {
-        return (desired, 0);
-    }
-    let center = grenadiers_core::game::Position::center(scene.origin);
-    let (coordinate, target, negative, positive) = match scene.own.heading {
-        Direction::North | Direction::South => (
-            scene.own.position.y,
-            center.y,
-            Direction::North,
-            Direction::South,
-        ),
-        Direction::East | Direction::West => (
-            scene.own.position.x,
-            center.x,
-            Direction::West,
-            Direction::East,
-        ),
-    };
-    let distance = coordinate.abs_diff(target);
-    if distance <= tolerance {
-        return (desired, 0);
-    }
-    let correction = if coordinate > target {
-        negative
-    } else {
-        positive
-    };
-    let units = u64::from(distance - tolerance);
-    let speed = EffectiveSpeed::from_modifiers(scene.own.speed, 0, false);
-    let ticks = (units * u64::from(TICKS_PER_SECOND)).div_ceil(u64::from(speed.units_per_second()));
-    (correction, ticks)
 }
 
 fn index(scene: &Scene, cell: CellId) -> Option<usize> {

@@ -24,6 +24,12 @@ def validate_schedule(report: dict[str, Any]) -> None:
 
 
 def validate_reactive_side(side: dict[str, Any]) -> None:
+    reasons = side.get("controllerRefusalReasons")
+    if (type(side.get("refusals")) is not int or not isinstance(reasons, dict)
+            or set(reasons) != {"unsupportedScene", "strategic", "workExhausted", "boundaryOther"}
+            or any(type(value) is not int or value < 0 for value in reasons.values())
+            or sum(reasons.values()) != side.get("refusals")):
+        raise ValueError("reactive refusal-reason attribution is dishonest")
     if (any(side.get(name) != 0 for name in (
             "rngDraws", "plannerJobsDequeued", "plannerJobsTimed",
             "continuationCumulativeRenewalCommits", "continuationCumulativeMaximumRenewalWork",

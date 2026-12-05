@@ -69,7 +69,7 @@ impl ReferenceProfile {
         match self {
             Self::Hard70 => "hard-v70-authentic-driver",
             Self::Standard62 => "standard-v62-authentic-driver",
-            Self::AggressiveReactive => "aggressive-reactive-v1",
+            Self::AggressiveReactive => "aggressive-reactive-v2",
         }
     }
 }
@@ -116,6 +116,8 @@ pub(super) struct SideMetrics {
     pub lease_stops: u64,
     pub fallback_stops: u64,
     pub refusals: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller_refusal_reasons: Option<ControllerRefusalReasons>,
     pub decisions: u64,
     pub alive_updates: u64,
     pub raw_stationary_updates: u64,
@@ -138,6 +140,15 @@ pub(super) struct SideMetrics {
     pub continuation_cumulative_renewal_commits: u32,
     pub continuation_cumulative_maximum_renewal_work: u32,
     pub continuation_cumulative_command_commits: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ControllerRefusalReasons {
+    pub unsupported_scene: u64,
+    pub strategic: u64,
+    pub work_exhausted: u64,
+    pub boundary_other: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

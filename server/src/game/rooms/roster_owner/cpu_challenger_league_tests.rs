@@ -83,6 +83,17 @@ fn frozen_hard70_focal_uses_the_authentic_driver_on_both_human_seats() {
     assert_eq!(report.outstanding_controllers, 0);
     assert_eq!(report.pending_queue_after_drain, 0);
     assert!(report.shadow_exact && report.replay_exact);
+    assert!(
+        report
+            .sides
+            .iter()
+            .all(|side| side.controller_refusal_reasons.is_none())
+    );
+    let serialized = serde_json::to_value(&report).expect("serialize authentic league report");
+    assert!(serialized["sides"].as_array().unwrap().iter().all(|side| {
+        side.as_object()
+            .is_some_and(|side| !side.contains_key("controllerRefusalReasons"))
+    }));
 }
 
 #[test]
@@ -118,7 +129,7 @@ fn reactive_reference_rotates_seats_with_paired_public_views_and_no_cpu_provenan
 
         assert_eq!(
             report.controller_identities[reference_seat.index()],
-            "aggressive-reactive-v1"
+            "aggressive-reactive-v2"
         );
         assert_eq!(
             report.controller_rng_fingerprints[reference_seat.index()],
@@ -148,6 +159,43 @@ fn reactive_reference_rotates_seats_with_paired_public_views_and_no_cpu_provenan
         assert!(reactive.route_timing.is_empty());
         assert_eq!(reactive.continuation_first_admission_tick, None);
         assert_eq!(reactive.continuation_cumulative_command_commits, 0);
+        let reasons = reactive
+            .controller_refusal_reasons
+            .as_ref()
+            .expect("reactive refusal attribution");
+        assert_eq!(
+            reasons.unsupported_scene
+                + reasons.strategic
+                + reasons.work_exhausted
+                + reasons.boundary_other,
+            reactive.refusals
+        );
+        assert!(
+            report.sides[focal_seat.index()]
+                .controller_refusal_reasons
+                .is_none()
+        );
+        let serialized = serde_json::to_value(&report).expect("serialize reactive league report");
+        let sides = serialized["sides"].as_array().unwrap();
+        assert!(
+            sides[focal_seat.index()]
+                .as_object()
+                .is_some_and(|side| !side.contains_key("controllerRefusalReasons"))
+        );
+        assert_eq!(
+            sides[reference_seat.index()]["controllerRefusalReasons"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "boundaryOther",
+                "strategic",
+                "unsupportedScene",
+                "workExhausted",
+            ])
+        );
     }
 }
 

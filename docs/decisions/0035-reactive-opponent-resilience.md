@@ -26,6 +26,12 @@ reproduction, not assumptions about the aggregate outcome.
 
 ## Acceptance
 
+The sidecar must answer which refusal class occurred and how many decisions it affected. Use
+fixed unsupported-scene, strategic, work-exhaustion and other-boundary counters, joined to the
+existing case identity and activity counts. Compute them outside policy timing, require their
+sum to equal total refusals and omit them from authentic/Search sides; no unbounded labels or
+new production telemetry service is needed.
+
 Prove sustained authored activity after the reproduced transition: ordinary movement, useful
 demolition/pressure and successful supported bomb escapes across consecutive publications.
 Retain stale/world/seat rejection, resource exhaustion, hidden-input twins, chain/alignment and

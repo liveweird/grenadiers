@@ -30,7 +30,7 @@ ARENAS = (11, 17, 23, 29, 31, 37, 41, 43)
 SIMULATIONS = (101, 211)
 FOCALS = ("search", "hard70")
 SEATS = ("one", "two")
-REACTIVE = "aggressive-reactive-v1"
+REACTIVE = "aggressive-reactive-v2"
 REFERENCES = ("hard-v70-authentic-driver", "standard-v62-authentic-driver", REACTIVE)
 EXPECTED_REPORTS = 192
 
@@ -178,6 +178,9 @@ def validate_report(report: dict[str, Any]) -> None:
         raise ValueError("league controller RNG manifest drifted")
     if reactive:
         validate_reactive_side(reference_side)
+    for index, side in enumerate(report["sides"]):
+        if not (reactive and index == 1 - focal_index) and "controllerRefusalReasons" in side:
+            raise ValueError("non-reactive refusal-reason attribution is dishonest")
     attribution = str(report.get("controllerCostAttribution"))
     coverage = str(report.get("controllerCostCoverage"))
     if (report.get("referenceDelaysAreIntrinsic") is not (not reactive)

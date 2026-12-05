@@ -10,7 +10,7 @@ use grenadiers_core::{
 
 use super::super::ControllerProposal;
 use super::{
-    ControllerRefusal,
+    ControllerRefusal, reactive_alignment,
     reactive_route::{self, Route},
     reactive_scene::Scene,
 };
@@ -26,15 +26,43 @@ pub(super) struct PendingPlant {
 
 pub(super) struct Plan {
     pub(super) proposal: ControllerProposal,
-    pub(super) escape_goal: Option<CellId>,
+    pub(super) escape_goal: Option<RetainedGoal>,
     pub(super) pending_plant: Option<PendingPlant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RetainedGoal {
+    cell: CellId,
+    purpose: GoalPurpose,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoalPurpose {
+    Frontier,
+    Refuge,
+}
+
+impl RetainedGoal {
+    pub(super) const fn refuge(cell: CellId) -> Self {
+        Self {
+            cell,
+            purpose: GoalPurpose::Refuge,
+        }
+    }
+
+    const fn frontier(cell: CellId) -> Self {
+        Self {
+            cell,
+            purpose: GoalPurpose::Frontier,
+        }
+    }
 }
 
 pub(super) fn decide(
     observation: &Observation,
     memory: &ObservedHazardMemory,
     scene: &Scene,
-    retained_goal: Option<CellId>,
+    retained_goal: Option<RetainedGoal>,
     work: &mut WorkBudget,
 ) -> Result<Plan, ControllerRefusal> {
     let execution = Tick(
@@ -46,20 +74,70 @@ pub(super) fn decide(
             .ok_or(ControllerRefusal::UnsupportedScene)?,
     );
     let hazards = forecast(observation, memory, None, limits(), work).map_err(map_forecast)?;
-    if let Some(goal) = retained_goal
-        && goal != scene.origin
-    {
-        let route =
-            reactive_route::refuge_preferring(observation, scene, &hazards, execution, goal, work)?
-                .ok_or(ControllerRefusal::Strategic)?;
-        return Ok(movement(observation, scene, route, Some(route.goal)));
+    if let Some(goal) = retained_goal {
+        if goal.cell != scene.origin {
+            let route = reactive_route::refuge_preferring(
+                observation,
+                scene,
+                &hazards,
+                execution,
+                goal.cell,
+                work,
+            )?
+            .ok_or(ControllerRefusal::Strategic)?;
+            return Ok(movement(
+                observation,
+                scene,
+                route,
+                Some(RetainedGoal {
+                    cell: route.goal,
+                    purpose: goal.purpose,
+                }),
+            ));
+        }
+        let tolerance = reactive_alignment::placement_tolerance(observation);
+        let needs_center = match goal.purpose {
+            GoalPurpose::Frontier => !reactive_alignment::centered_for_placement(scene, tolerance),
+            GoalPurpose::Refuge => {
+                !reactive_route::footprint_safe_through(scene, &hazards, execution, work)?
+            }
+        };
+        if needs_center {
+            let route =
+                reactive_route::center_progress(scene, &hazards, execution, tolerance, work)?
+                    .ok_or(ControllerRefusal::Strategic)?;
+            return Ok(movement(observation, scene, route, Some(goal)));
+        }
+        if goal.purpose == GoalPurpose::Refuge && known_hazards_remain(observation) {
+            return Ok(movement(
+                observation,
+                scene,
+                Route {
+                    first: None,
+                    goal: goal.cell,
+                },
+                Some(goal),
+            ));
+        }
     }
     if reactive_route::threatened(&hazards, scene.origin, execution, work)? {
         let route = reactive_route::refuge(observation, scene, &hazards, execution, work)?
             .ok_or(ControllerRefusal::Strategic)?;
-        return Ok(movement(observation, scene, route, Some(route.goal)));
+        return Ok(movement(
+            observation,
+            scene,
+            route,
+            Some(RetainedGoal::refuge(route.goal)),
+        ));
     }
     if can_plant(observation, scene, work)? && pressure_or_demolition(observation, scene, work)? {
+        let tolerance = reactive_alignment::placement_tolerance(observation);
+        if !reactive_alignment::centered_for_placement(scene, tolerance) {
+            let route =
+                reactive_route::center_progress(scene, &hazards, execution, tolerance, work)?
+                    .ok_or(ControllerRefusal::Strategic)?;
+            return Ok(movement(observation, scene, route, None));
+        }
         return plant_escape(observation, memory, scene, execution, work)?
             .ok_or(ControllerRefusal::Strategic);
     }
@@ -67,6 +145,14 @@ pub(super) fn decide(
     let route = reactive_route::toward(observation, scene, &hazards, execution, goal, work)?
         .ok_or(ControllerRefusal::Strategic)?;
     Ok(movement(observation, scene, route, None))
+}
+
+fn known_hazards_remain(observation: &Observation) -> bool {
+    !observation.parts().flames.is_empty()
+        || match &observation.parts().bombs {
+            grenadiers_core::cpu::BombKnowledge::Visible(bombs) => !bombs.is_empty(),
+            grenadiers_core::cpu::BombKnowledge::Unavailable => true,
+        }
 }
 
 fn plant_escape(
@@ -97,13 +183,22 @@ fn plant_escape(
         work,
     )
     .map_err(map_forecast)?;
-    let Some(route) = reactive_route::refuge(observation, scene, &hazards, execution, work)? else {
-        return Ok(None);
+    let (refuge, progress) =
+        reactive_route::refuge_or_progress(observation, scene, &hazards, execution, work)?;
+    let Some(route) = refuge else {
+        return Ok(progress.map(|route| {
+            movement(
+                observation,
+                scene,
+                route,
+                Some(RetainedGoal::frontier(route.goal)),
+            )
+        }));
     };
     let Some(desired) = route.first else {
         return Ok(None);
     };
-    let direction = reactive_route::steering(
+    let direction = reactive_alignment::steering(
         scene,
         desired,
         observation.parts().rules.settings.turn_assist_units() as u32,
@@ -114,7 +209,7 @@ fn plant_escape(
             intent: grenadiers_core::cpu::Intent::moving(direction).with_manual(ManualIntent::Bomb),
             hold_updates: HOLD_UPDATES,
         },
-        escape_goal: Some(route.goal),
+        escape_goal: Some(RetainedGoal::refuge(route.goal)),
         pending_plant: Some(PendingPlant {
             execution_tick: execution,
             cell: scene.origin,
@@ -126,12 +221,12 @@ fn movement(
     observation: &Observation,
     scene: &Scene,
     route: Route,
-    escape_goal: Option<CellId>,
+    escape_goal: Option<RetainedGoal>,
 ) -> Plan {
     let movement = route
         .first
         .map(|desired| {
-            reactive_route::steering(
+            reactive_alignment::steering(
                 scene,
                 desired,
                 observation.parts().rules.settings.turn_assist_units() as u32,

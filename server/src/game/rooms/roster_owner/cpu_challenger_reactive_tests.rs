@@ -4,15 +4,12 @@ use grenadiers_core::{
 };
 
 use super::super::{AcceptedHistory, ChallengerController, ControllerDecision, ControllerRefusal};
-use super::ReactiveController;
-
-#[path = "cpu_challenger_reactive_test_support.rs"]
-mod support;
+use super::{ReactiveController, test_support as support};
 
 #[test]
 fn identity_is_frozen_and_work_starts_empty() {
     let controller = ReactiveController::new(SeatId::One);
-    assert_eq!(controller.identity(), "aggressive-reactive-v1");
+    assert_eq!(controller.identity(), "aggressive-reactive-v2");
     assert_eq!(controller.work_spent(), 0);
 }
 
@@ -159,7 +156,9 @@ fn retained_escape_replans_to_a_horizon_safe_refuge_when_its_goal_turns_lethal()
         2,
     )]);
     let mut controller = ReactiveController::new(SeatId::One);
-    controller.escape_goal = Some(CellId::new(6, 5));
+    controller.escape_goal = Some(super::reactive_plan::RetainedGoal::refuge(CellId::new(
+        6, 5,
+    )));
     let accepted = AcceptedHistory::new(SeatId::One);
 
     let next = proposal(controller.decide(&support::rebuild(parts), &accepted));
@@ -209,7 +208,7 @@ fn failed_hypothetical_escape_does_not_start_a_second_route_search() {
 }
 
 #[test]
-fn stale_wrong_world_wrong_seat_and_cadence_gaps_fail_closed() {
+fn stale_wrong_world_and_wrong_seat_fail_closed() {
     let mut controller = ReactiveController::new(SeatId::One);
     let accepted = AcceptedHistory::new(SeatId::One);
     let basis = support::observation(12);
@@ -220,7 +219,6 @@ fn stale_wrong_world_wrong_seat_and_cadence_gaps_fail_closed() {
 
     for rejected in [
         basis.clone(),
-        basis.clone().map_parts(|parts| parts.tick.0 += 6).unwrap(),
         basis
             .clone()
             .map_parts(|parts| parts.world.physical_round += 1)

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.68 — 2026-12-05
+
+- Add an offline assessment of accepted AI resource evidence, separating measured coverage from undefined acceptance budgets without new profiling.
+
 ## 1.3.67 — 2026-12-05
 
 - Add isolated whole-process peak-RSS capture for fixed development episodes, retaining raw per-child evidence without claiming controller heap attribution.

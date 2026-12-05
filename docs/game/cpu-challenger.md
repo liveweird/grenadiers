@@ -463,7 +463,8 @@ identity, and run without competing builds. The private summary uses `authentic-
 and includes `updateCost` raw series and per-update percentiles. Existing episode totals do not
 become per-update percentiles; neither view establishes complete controller cost.
 For isolated whole-process peak RSS, use the separate [process-memory capture](cpu-process-memory.md).
-Its reports do not establish controller heap or per-phase memory.
+Its reports do not establish controller heap or per-phase memory. The [resource assessment](cpu-resource-assessment.md)
+keeps measured coverage separate from acceptance criteria and numerical thresholds.
 Authentic continuation counters remain separate from Search's `searchProgramDiagnostics`.
 Search-only counters classify selected programs, missing selection, actual renewal results and
 command phases. Unknown phase includes decisions without selection. Counts describe decision

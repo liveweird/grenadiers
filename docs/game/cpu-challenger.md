@@ -318,8 +318,9 @@ default-disabled Driver output sink. A reduced core planner is not the frozen re
 Publish both recipient-filtered views at the same physical tick, every three running updates.
 Controllers receive only their own immutable view and bounded history. Available ordinary inputs
 enter the mailbox before the next physical update; peer queued inputs are never observations.
-Reference route/certificate delays are intrinsic controller behavior and must be reported
-separately from shared transport timing. Search currently plans for observation tick plus one;
+Authentic reference route/certificate delays are intrinsic controller behavior and are reported
+separately from shared transport timing. The reactive laboratory policy has no such worker delay.
+Search currently plans for observation tick plus one;
 additional configurable delivery delays require a new explicit execution contract.
 
 Rotate contender assignment between physical seats on the same generated board. Record map,
@@ -328,9 +329,15 @@ identity. Each side owns its action IDs, accepted history, leases and diagnostic
 first natural result or 10,800 running updates, cancel outstanding work and check exact shadow
 and accepted-input Replay43. A cap-only ending is censored, not a draw.
 
-Initial equal-delivery development: eight frozen maps × two seat assignments × two simulation
-streams × Hard70/Standard62 opponents, for 64 episodes per contender. A separately implemented
-reactive aggressive opponent expands this to 96; the clock-driven reference is not that opponent.
+Equal-delivery development uses eight frozen maps × two seat assignments × two simulation
+streams × Hard70/Standard62/reactive opponents: 96 episodes per contender, 192 total. The original
+128 episodes retain their order; the reactive cases append. The deterministic independent
+`aggressive-reactive-v1` policy uses fair observations and accepted-input history to escape
+hazards, pressure visible rivals, demolish useful blocks and approach visible basic upgrades.
+It plants only with a complete nominal escape and confirms physical placement before retaining
+own-bomb origin grace. Its conservative heuristic follower does not promise safety against all
+future rival actions. The older clock-driven reference remains an input-boundary fixture.
+See [ADR 0034](../decisions/0034-reactive-league-opponent.md) for the frozen policy and work limits.
 Pair contenders on complete case keys, aggregate within maps and expose duplicate physical
 trajectories instead of treating seed labels as independence. Keep cold held-out maps untouched
 until candidate freeze. This laboratory still requires authentic production-worker integration,
@@ -338,12 +345,14 @@ broader mechanics and human acceptance before promotion.
 
 Run the opt-in release comparison with
 `python3 scripts/measure-cpu-league.py --release --output target/cpu-league.json`.
-The wrapper freezes a content-addressed executable and records source, toolchain and report
-identity. `measure-cpu-search.py` retains the earlier asymmetric capability screen; its results
+The wrapper requires committed source, freezes a content-addressed executable and verifies source
+hashes before and after the run. Schema 2 records frozen reactive policy files, build inputs and
+per-opponent paired outcomes alongside the combined comparison. `measure-cpu-search.py` retains
+the earlier asymmetric capability screen; its results
 must not be treated as equal-delivery league evidence.
 
 Current laboratory fields disclose raw stationary updates separately from non-exempt stalls.
-Search cost includes decision/history work; authentic reference cost covers worker execution
+Search and reactive cost include decision/history ingestion and planning; authentic cost covers worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Continuation counters describe authentic references; they do not measure Search's chain usage.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are

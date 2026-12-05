@@ -17,6 +17,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from cpu_league_contract import validate_reactive_side, validate_schedule
+
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT_PREFIX = "GRENADIERS_CPU_LEAGUE_REPORT="
@@ -63,7 +65,7 @@ def source_identity() -> dict[str, Any]:
     rust_sources += sorted((ROOT / "server/src").rglob("*.rs"))
     inputs = [ROOT / name for name in (
         "Cargo.toml", "Cargo.lock", "core/Cargo.toml", "server/Cargo.toml",
-        "rust-toolchain.toml", "scripts/measure-cpu-league.py",
+        "rust-toolchain.toml", "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py",
     )]
     return {"commit": commit, "dirty": False,
             "rustFiles": {str(path.relative_to(ROOT)): sha256(path) for path in rust_sources},
@@ -154,21 +156,18 @@ def validate_report(report: dict[str, Any]) -> None:
     terminal, censored = report.get("terminal"), report.get("censored")
     focal_side = report.get("sides", [None, None])[focal_index]
     reference_side = report.get("sides", [None, None])[1 - focal_index]
-    schedule = report.get("schedule")
     if (report.get("shadowExact") is not True or report.get("replayExact") is not True
             or report.get("emptyCpuProvenance") is not True
             or report.get("cpuActions") != 0
             or report.get("outstandingControllers") != 0
             or report.get("pendingQueueAfterDrain") != 0
             or queue.get("dequeued") != accounted
-            or not isinstance(schedule, list) or not schedule
-            or any(item.get("earliestMailboxTick") != item.get("observedTick") + 1
-                   or "executionTick" in item for item in schedule)
             or terminal is censored
             or (censored and report.get("roundResult") is not None)
             or (terminal and report.get("roundResult") is None)
             or re.fullmatch(r"[0-9a-f]{16}", str(report.get("physicalSubsetFingerprint"))) is None):
         raise ValueError("league replay, queue, schedule, censor, or trajectory evidence failed")
+    validate_schedule(report)
     if report.get("referenceSeed") != 31 or report.get("focalSeed") != 47:
         raise ValueError("league controller RNG manifest drifted")
     reactive = reference == REACTIVE
@@ -177,16 +176,15 @@ def validate_report(report: dict[str, Any]) -> None:
     expected_rng[1 - focal_index] = None if reactive else 31
     if report.get("controllerRngFingerprints") != expected_rng:
         raise ValueError("league controller RNG manifest drifted")
+    if reactive:
+        validate_reactive_side(reference_side)
     attribution = str(report.get("controllerCostAttribution"))
     coverage = str(report.get("controllerCostCoverage"))
     if (report.get("referenceDelaysAreIntrinsic") is not (not reactive)
             or report.get("observationIntervalUpdates") != 3
             or report.get("sharedMailboxDelayUpdates") != 1
             or (reactive and ("decision-local" not in attribution
-                             or "ingestion" not in attribution or "ingestion" not in coverage
-                             or reference_side.get("plannerJobsDequeued") != 0
-                             or reference_side.get("plannerJobsTimed") != 0
-                             or reference_side.get("routeTiming") != []))
+                             or "ingestion" not in attribution or "ingestion" not in coverage))
             or (not reactive and ("per-seat worker execution" not in attribution
                                   or "excludes queue wait" not in coverage))):
         raise ValueError("league delivery or cost attribution is dishonest")
@@ -302,7 +300,13 @@ def summarize(reports: list[dict[str, Any]], *, by_reference: bool = True) -> di
         "mapScoreDifferences": {str(key): value for key, value in sorted(map_means.items())},
         "mapClustered95Interval": interval,
         "promotionGates": {
-            "resourceCost": "pending: per-seat worker execution excludes queue wait and synchronous renewals; continuation ticks are first-lifecycle and counters cumulative",
+            "resourceCost": (
+                "pending: laboratory ingestion/planning is decision-local; authentic focal costs "
+                "exclude queue wait and synchronous renewals; these scopes do not establish parity"
+                if all(item["referenceIdentity"] == REACTIVE for item in reports) else
+                "pending: laboratory costs include ingestion/planning; authentic per-seat worker "
+                "execution excludes queue wait and synchronous renewals; no resource parity"
+            ),
             "nonExemptStallRegression": "pending: only raw alive exact-position counts exist",
             "status": "not evaluated",
         },

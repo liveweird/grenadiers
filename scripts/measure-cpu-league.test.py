@@ -40,7 +40,10 @@ def report(focal, arena, seat, simulation, reference):
         "cpuActions": 0, "outstandingControllers": 0, "pendingQueueAfterDrain": 0,
         "queue": {"dequeued": 2, "delivered": 2, "cancelled": 0, "failed": 0,
                   "dropped": 0, "work": 10, "timeNanos": 20},
-        "schedule": [{"observedTick": 180, "earliestMailboxTick": 181}],
+        "runningUpdates": 4,
+        "schedule": [{"seat": physical, "publicationTick": tick,
+                      "observedTick": tick, "earliestMailboxTick": tick + 1}
+                     for tick in (180, 183) for physical in ("one", "two")],
         "controllerCostAttribution": "search is decision-local; authentic reference planning is per-seat worker execution",
         "controllerCostCoverage": "reference excludes queue wait and synchronous route/continuation renewal work",
         "nonExemptStallMetricsAvailable": False,
@@ -50,6 +53,7 @@ def report(focal, arena, seat, simulation, reference):
         "sides": [
             {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0,
              "controllerWork": 0, "controllerTimeNanos": 0, "plannerJobsDequeued": 1,
+             "rngDraws": 0, "continuationLaterAdmissionObserved": False,
              "plannerJobsTimed": 1, "routeTiming": [{"tick": 181, "phase": "Poll",
                                                        "status": "Controlled"}],
              "continuationFirstAdmissionTick": None, "continuationFirstMovementTick": None,
@@ -59,6 +63,7 @@ def report(focal, arena, seat, simulation, reference):
              "continuationCumulativeCommandCommits": 0},
             {"rawStationaryUpdates": 1, "bombsPlaced": 1, "pickups": 0,
              "controllerWork": 0, "controllerTimeNanos": 0, "plannerJobsDequeued": 1,
+             "rngDraws": 0, "continuationLaterAdmissionObserved": False,
              "plannerJobsTimed": 1, "routeTiming": [{"tick": 181, "phase": "Poll",
                                                        "status": "Controlled"}],
              "continuationFirstAdmissionTick": None, "continuationFirstMovementTick": None,
@@ -125,6 +130,8 @@ for reference, expected in zip(REFERENCES, (1.0, -1.0, 0.0)):
     assert group["completeTerminalPairs"] == 32
     assert group["byFocal"]["search"]["episodes"] == 32
     assert group["mapClustered95Interval"]["mean"] == expected
+assert "per-seat worker execution" not in summary["byReference"][REFERENCES[2]][
+    "promotionGates"]["resourceCost"]
 
 
 def rejected(mutator, expected):
@@ -146,12 +153,25 @@ rejected(lambda values: values[-1].__setitem__("replayExact", False), "evidence"
 rejected(lambda values: values[-1].__setitem__("censored", True), "evidence")
 rejected(lambda values: values[-1]["sides"][0].__setitem__("controllerWork", None), "dishonest")
 rejected(lambda values: values[-1]["schedule"][0].pop("earliestMailboxTick"), "evidence")
+rejected(lambda values: values[-1]["schedule"].pop(), "schedule")
+rejected(lambda values: values[-1]["schedule"][1].__setitem__("seat", "one"), "schedule")
+rejected(lambda values: values[-1]["schedule"][1].__setitem__("observedTick", 181), "schedule")
+rejected(lambda values: values[-1].__setitem__("runningUpdates", 7), "schedule")
+rejected(lambda values: values[-1]["schedule"][2].update({
+    "publicationTick": 184, "observedTick": 184, "earliestMailboxTick": 185,
+}), "schedule")
 rejected(lambda values: values[-1].__setitem__("referenceDelaysAreIntrinsic", True), "dishonest")
 rejected(lambda values: values[-1]["controllerRngFingerprints"].__setitem__(0, 31), "RNG")
 rejected(lambda values: values[-1]["sides"][0].update({
     "plannerJobsDequeued": 1, "plannerJobsTimed": 1,
 }), "dishonest")
-rejected(lambda values: values[-1]["sides"][0].update({
+rejected(lambda values: values[-1]["sides"][0].__setitem__("rngDraws", 7), "dishonest")
+for name in ("continuationFirstAdmissionTick", "continuationFirstMovementTick",
+             "continuationFirstCompletionTick", "continuationCumulativeRenewalCommits",
+             "continuationCumulativeMaximumRenewalWork", "continuationCumulativeCommandCommits",
+             "continuationLaterAdmissionObserved"):
+    rejected(lambda values, name=name: values[-1]["sides"][0].__setitem__(name, 7), "dishonest")
+rejected(lambda values: values[-2]["sides"][0].update({
     "continuationFirstAdmissionTick": 50,
     "continuationFirstMovementTick": 23,
 }), "incompatible lifecycles")
@@ -178,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
     root = Path(temporary)
     paths = ("core/src/lib.rs", "server/src/lib.rs", "Cargo.toml", "Cargo.lock",
              "core/Cargo.toml", "server/Cargo.toml", "rust-toolchain.toml",
-             "scripts/measure-cpu-league.py")
+             "scripts/measure-cpu-league.py", "scripts/cpu_league_contract.py")
     for name in paths:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -192,7 +212,8 @@ with tempfile.TemporaryDirectory(prefix="cpu-league-source-") as temporary:
         MODULE.require_frozen_source(frozen)
         assert frozen["dirty"] is False
         assert set(frozen["rustFiles"]) == {"core/src/lib.rs", "server/src/lib.rs"}
-        for name in ("core/src/lib.rs", "Cargo.lock", "scripts/measure-cpu-league.py"):
+        for name in ("core/src/lib.rs", "Cargo.lock", "scripts/measure-cpu-league.py",
+                     "scripts/cpu_league_contract.py"):
             path = root / name
             path.write_text("mutated input\n")
             try:

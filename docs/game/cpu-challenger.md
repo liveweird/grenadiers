@@ -302,4 +302,4 @@ Search cost includes decision/history work; authentic reference cost covers work
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated development comparisons](../history/cpu-search-development-2026-12-04.md) for retained evidence.
+[dated recovery comparisons](../history/cpu-supported-recovery-2026-12-05.md) for retained evidence.

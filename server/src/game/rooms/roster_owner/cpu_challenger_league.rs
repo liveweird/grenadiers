@@ -54,6 +54,11 @@ mod intervention_tapes;
 #[cfg(test)]
 #[path = "cpu_challenger_league_intervention_test_support.rs"]
 mod intervention_test_support;
+#[path = "cpu_challenger_league_observation_cost.rs"]
+mod observation_cost;
+#[cfg(test)]
+#[path = "cpu_challenger_league_observation_cost_tests.rs"]
+mod observation_cost_tests;
 #[path = "cpu_challenger_league_program.rs"]
 mod program;
 #[path = "cpu_challenger_league_publish.rs"]
@@ -86,6 +91,7 @@ mod worker_cost;
 mod worker_cost_tests;
 
 pub(super) use authentic_cost::{AuthenticProjectionCost, AuthenticSubmissionCost};
+pub(super) use observation_cost::AuthenticObservationCost;
 pub(super) use worker_cost::AuthenticWorkerCost;
 
 pub(super) const LEAGUE_UPDATE_CAP: u64 = 10_800;
@@ -284,6 +290,8 @@ pub(super) struct LeagueReport {
     pub authentic_submission_cost: Option<AuthenticSubmissionCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentic_projection_cost: Option<AuthenticProjectionCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authentic_observation_cost: Option<AuthenticObservationCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentic_worker_cost: Option<AuthenticWorkerCost>,
     pub spawns: [SpawnRecord; 2],

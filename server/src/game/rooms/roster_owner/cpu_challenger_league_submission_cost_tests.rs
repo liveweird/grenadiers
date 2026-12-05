@@ -32,6 +32,7 @@ fn assert_nontiming_parity(enabled: &LeagueReport, disabled: &LeagueReport) {
         let root = value.as_object_mut().expect("league report object");
         root.remove("authenticSubmissionCost");
         root.remove("authenticProjectionCost");
+        root.remove("authenticObservationCost");
         root.remove("authenticWorkerCost");
         root.remove("waitMetricStartCaptureTimeNanos");
         root["queue"]
@@ -167,9 +168,11 @@ fn mismatched_lifecycle_seat_coverage_disables_the_addon() {
     let reports = super::authentic_cost::reports(Some(setup), Some(running));
     assert!(reports.submission.is_none());
     assert!(reports.projection.is_none());
+    assert!(super::observation_cost::report(Some(setup), Some(running)).is_none());
     let missing = super::authentic_cost::reports(None, Some(running));
     assert!(missing.submission.is_none());
     assert!(missing.projection.is_none());
+    assert!(super::observation_cost::report(None, Some(running)).is_none());
 }
 
 #[test]
@@ -183,6 +186,7 @@ fn hard70_standard62_reports_two_physical_seats_in_order_and_both_lifecycles() {
 
     assert!(disabled.authentic_submission_cost.is_none());
     assert!(disabled.authentic_projection_cost.is_none());
+    assert!(disabled.authentic_observation_cost.is_none());
     assert!(disabled.authentic_worker_cost.is_none());
     let cost = enabled
         .authentic_submission_cost
@@ -199,6 +203,7 @@ fn hard70_standard62_reports_two_physical_seats_in_order_and_both_lifecycles() {
         .as_ref()
         .expect("two authentic worker seats");
     assert_worker_reconciles(&enabled, worker);
+    assert!(enabled.authentic_observation_cost.is_some());
     assert_eq!(
         cost.seats.iter().map(|seat| seat.seat).collect::<Vec<_>>(),
         ["one", "two"]
@@ -265,6 +270,15 @@ fn search_hard70_attributes_only_the_physical_reference_seat() {
     assert_projection_balanced(projection);
     assert_eq!(projection.seats.len(), 1);
     assert_eq!(projection.seats[0].seat, "two");
+    assert_eq!(
+        enabled
+            .authentic_observation_cost
+            .as_ref()
+            .expect("authentic reference observation cost")
+            .seats[0]
+            .seat,
+        "two"
+    );
     let worker = enabled
         .authentic_worker_cost
         .as_ref()
@@ -297,6 +311,15 @@ fn hard70_reactive_attributes_only_the_physical_focal_seat() {
     assert_projection_balanced(projection);
     assert_eq!(projection.seats.len(), 1);
     assert_eq!(projection.seats[0].seat, "one");
+    assert_eq!(
+        enabled
+            .authentic_observation_cost
+            .as_ref()
+            .expect("authentic focal observation cost")
+            .seats[0]
+            .seat,
+        "one"
+    );
     assert!(disabled.authentic_worker_cost.is_none());
     let worker = enabled
         .authentic_worker_cost
@@ -318,13 +341,16 @@ fn search_reactive_omits_the_inapplicable_addon() {
     ));
     assert!(enabled.authentic_submission_cost.is_none());
     assert!(enabled.authentic_projection_cost.is_none());
+    assert!(enabled.authentic_observation_cost.is_none());
     assert!(enabled.authentic_worker_cost.is_none());
     assert!(disabled.authentic_submission_cost.is_none());
     assert!(disabled.authentic_projection_cost.is_none());
+    assert!(disabled.authentic_observation_cost.is_none());
     assert!(disabled.authentic_worker_cost.is_none());
     let json = serde_json::to_value(enabled).expect("serialize inapplicable report");
     assert!(json.get("authenticSubmissionCost").is_none());
     assert!(json.get("authenticProjectionCost").is_none());
+    assert!(json.get("authenticObservationCost").is_none());
     assert!(json.get("authenticWorkerCost").is_none());
 }
 

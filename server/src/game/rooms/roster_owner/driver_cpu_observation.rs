@@ -39,61 +39,96 @@ impl Driver {
             room_instance,
             physical_round,
         };
+        let cpus = &self.cpus;
+        #[cfg(all(test, feature = "cpu-experiments"))]
+        let authentic_cost = &mut self.authentic_cost;
         let observations: Vec<Option<_>> =
             if let Some(publication) = notice.spike_v21_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v21::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v21::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.spike_v20_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v20::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v20::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.spike_v19_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v19::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v19::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.spike_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v18::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v18::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.respawn_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v17::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v17::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.lair_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v16::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v16::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.environment_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v15::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v15::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else if let Some(publication) = notice.legacy_cpu_publication() {
-                self.cpus
-                    .iter()
+                cpus.iter()
                     .map(|cpu| {
-                        v14::observe_cpu_recipient(publication, wire_seat(cpu.seat()), world).ok()
+                        project_for_cpu(
+                            cpu.seat(),
+                            |seat| v14::observe_cpu_recipient(publication, wire_seat(seat), world),
+                            #[cfg(all(test, feature = "cpu-experiments"))]
+                            authentic_cost,
+                        )
                     })
                     .collect()
             } else {
@@ -204,12 +239,12 @@ impl Driver {
                 #[cfg(all(test, feature = "cpu-experiments"))]
                 let seat = self.cpus[index].seat();
                 #[cfg(all(test, feature = "cpu-experiments"))]
-                let started = self.submission_cost.begin(seat);
+                let started = self.authentic_cost.begin(seat);
                 let _enqueued = self.cpus[index].submit((*observation).clone(), epoch);
                 #[cfg(all(test, feature = "cpu-experiments"))]
-                self.submission_cost.finish(
+                self.authentic_cost.finish(
                     seat,
-                    super::super::submission_cost::SubmissionKind::Ordinary,
+                    super::super::authentic_cost::SubmissionKind::Ordinary,
                     started,
                     _enqueued,
                 );
@@ -224,13 +259,13 @@ impl Driver {
                 #[cfg(all(test, feature = "cpu-experiments"))]
                 let seat = self.cpus[index].seat();
                 #[cfg(all(test, feature = "cpu-experiments"))]
-                let started = self.submission_cost.begin(seat);
+                let started = self.authentic_cost.begin(seat);
                 let _enqueued =
                     self.cpus[index].submit_refuge_handoff((*observation).clone(), epoch);
                 #[cfg(all(test, feature = "cpu-experiments"))]
-                self.submission_cost.finish(
+                self.authentic_cost.finish(
                     seat,
-                    super::super::submission_cost::SubmissionKind::Refuge,
+                    super::super::authentic_cost::SubmissionKind::Refuge,
                     started,
                     _enqueued,
                 );
@@ -255,4 +290,17 @@ impl Driver {
         self.cpu_stop_at[seat.index()] = Some(self.runtime.lifecycle().tick());
         true
     }
+}
+
+fn project_for_cpu<E>(
+    seat: grenadiers_core::game::SeatId,
+    project: impl FnOnce(grenadiers_core::game::SeatId) -> Result<grenadiers_core::cpu::Observation, E>,
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    authentic_cost: &mut super::super::authentic_cost::AuthenticCost,
+) -> Option<grenadiers_core::cpu::Observation> {
+    #[cfg(all(test, feature = "cpu-experiments"))]
+    let result = authentic_cost.measure_projection(seat, || project(seat));
+    #[cfg(not(all(test, feature = "cpu-experiments")))]
+    let result = project(seat);
+    result.ok()
 }

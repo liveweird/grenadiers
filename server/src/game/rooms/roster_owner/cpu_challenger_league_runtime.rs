@@ -36,7 +36,7 @@ pub(super) fn run(
     .map(|(report, _)| report)
 }
 
-pub(super) fn run_with_submission_cost(
+pub(super) fn run_with_authentic_cost(
     case: LeagueCase,
     update_cap: u64,
 ) -> Result<LeagueReport, String> {
@@ -57,7 +57,7 @@ fn run_internal(
     diagnostic_limit: Option<usize>,
     finite_wait_metrics_enabled: bool,
     intervention_capture: bool,
-    submission_cost_enabled: bool,
+    authentic_cost_enabled: bool,
 ) -> Result<
     (
         LeagueReport,
@@ -124,10 +124,10 @@ fn run_internal(
             .enable_human_cpu_output_for_experiment()
             .map_err(|error| format!("enable league driver output: {error:?}"))?;
     }
-    if submission_cost_enabled && !driver.cpus.is_empty() {
+    if authentic_cost_enabled && !driver.cpus.is_empty() {
         driver
-            .enable_submission_cost_for_experiment()
-            .map_err(|error| format!("enable league submission cost: {error:?}"))?;
+            .enable_authentic_cost_for_experiment()
+            .map_err(|error| format!("enable league authentic cost: {error:?}"))?;
     }
     driver.publish(notice);
 
@@ -172,8 +172,8 @@ fn run_internal(
         &mut action_counts,
         None,
     )?;
-    let setup_submission_cost = submission_cost_enabled
-        .then(|| driver.take_submission_cost_for_experiment())
+    let setup_authentic_cost = authentic_cost_enabled
+        .then(|| driver.take_authentic_cost_for_experiment())
         .flatten();
 
     for _ in 0..update_cap {
@@ -246,8 +246,8 @@ fn run_internal(
             driver.runtime.state_for_test().unwrap(),
         );
     }
-    let running_submission_cost = submission_cost_enabled
-        .then(|| driver.disable_submission_cost_for_experiment())
+    let running_authentic_cost = authentic_cost_enabled
+        .then(|| driver.disable_authentic_cost_for_experiment())
         .flatten();
 
     let capture_outcome = capture.map(super::intervention_capture::CaptureState::finish);
@@ -314,6 +314,8 @@ fn run_internal(
     let terminal = state.result().is_some();
     let identities = fixture::physical_identities(case);
     let rng = fixture::physical_rng_fingerprints(case);
+    let authentic_cost =
+        super::authentic_cost::reports(setup_authentic_cost, running_authentic_cost);
     let report = LeagueReport {
         experiment_identity: case.focal.identity(),
         delivery_mode: "paired-human-actions-next-update",
@@ -339,10 +341,8 @@ fn run_internal(
             "start capture measures native next-update freeze plus actor identity/position/alive reads once per update; per-side evaluator time measures resulting actor reads, receipt/witness lookup and classification; excludes admission and authority-tracker overhead, Driver.tick and controller work",
         ),
         wait_metric_start_capture_time_nanos,
-        authentic_submission_cost: super::submission_cost::report(
-            setup_submission_cost,
-            running_submission_cost,
-        ),
+        authentic_submission_cost: authentic_cost.submission,
+        authentic_projection_cost: authentic_cost.projection,
         spawns,
         schedule,
         sides,

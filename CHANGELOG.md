@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.60 — 2026-12-05
+
+- Add opt-in authentic recipient-projection elapsed costs alongside submission accounting, excluding paired evaluator views and preserving live AI behavior.
+
 ## 1.3.59 — 2026-12-05
 
 - Add opt-in, per-seat planner-submission elapsed costs with separate setup/running accounting and explicit partial coverage. Keep controller behavior and legacy timing scopes unchanged.

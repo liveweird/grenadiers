@@ -397,17 +397,22 @@ work. See [ADR 0037](../decisions/0037-finite-wait-metrics.md).
 Search and reactive cost include decision/history ingestion and planning; authentic cost covers
 worker execution
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
-An explicit measurement runner additionally records the authentic submission phase: observation
-clone through validation/channel allocation and enqueue return, including declined attempts.
+An explicit measurement runner records separate authentic submission and recipient-projection
+phases. Submission covers observation clone through validation/channel allocation and enqueue
+return, including declined attempts. Projection covers each native per-CPU protocol call through
+its Result return, counting success/failure; paired laboratory views and Search/Reactive
+projection costs are excluded.
 The optional `authenticSubmissionCost` sidecar separates setup/running and ordinary/refuge costs
-by physical seat for Hard70/Standard62. Disabled/default reports omit it, and production builds
-omit the instrument. This is partial elapsed cost, with complete-compute coverage false, memory
-unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md).
+by physical seat for Hard70/Standard62. `authenticProjectionCost` separately records per-seat
+setup/running projection attempts, successes and failures. Disabled/default reports omit both
+sidecars, and production builds omit the instrument. This is partial elapsed cost, with complete
+compute coverage false, memory unmeasured and acceptance pending-threshold; see [ADR 0042](../decisions/0042-authentic-submission-cost.md) and
+[ADR 0043](../decisions/0043-authentic-projection-cost.md).
 Run the compact opt-in probe with a release test executable and one test thread:
 
 ```sh
 cargo test -p grenadiers-server --locked --release --features cpu-experiments --lib \
-  game::rooms::roster_owner::cpu_challenger::league::submission_cost_tests::authentic_submission_cost_compact_release_probe \
+  game::rooms::roster_owner::cpu_challenger::league::authentic_cost_tests::authentic_cost_compact_release_probe \
   -- --exact --ignored --show-output --test-threads=1
 ```
 

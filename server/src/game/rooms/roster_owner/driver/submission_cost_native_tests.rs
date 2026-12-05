@@ -1,28 +1,94 @@
 use grenadiers_core::cpu::{BombKnowledge, Observation, ObservedActor};
 use grenadiers_core::game::{SeatId, Tick};
 use grenadiers_core::room::CpuProfile;
+use std::{cell::Cell, time::Duration};
 
 use super::super::refuge_handoff_owner_support::{EPOCH, driver, terminal_refuge_for_profile};
 use crate::game::rooms::cpu::{CpuController, CpuPlanner};
-use crate::game::rooms::roster_owner::driver::submission_cost::{
-    PhaseSubmissionCost, SubmissionSnapshot,
+use crate::game::rooms::roster_owner::driver::authentic_cost::{
+    AuthenticCostSnapshot, PhaseProjectionCost, PhaseSubmissionCost,
 };
+
+#[test]
+fn projection_ledger_fake_clock_records_exact_success_failure_and_inactive_cost() {
+    let fixture = terminal_refuge_for_profile(CpuProfile::HARD_V70);
+    let observation = fixture.observation.clone();
+    let mut owner = driver(fixture.controller);
+    owner.enable_authentic_cost_for_experiment().unwrap();
+    let origin = std::time::Instant::now();
+
+    let success_times = [origin, origin + Duration::from_nanos(13)];
+    let mut success_index = 0;
+    let success = owner.authentic_cost.measure_projection_with(
+        SeatId::Two,
+        || Ok::<_, u8>(observation),
+        || {
+            let now = success_times[success_index];
+            success_index += 1;
+            now
+        },
+    );
+    assert!(success.is_ok());
+
+    let failure_times = [
+        origin + Duration::from_nanos(20),
+        origin + Duration::from_nanos(29),
+    ];
+    let mut failure_index = 0;
+    let failure = owner.authentic_cost.measure_projection_with(
+        SeatId::Two,
+        || Err::<Observation, _>(7_u8),
+        || {
+            let now = failure_times[failure_index];
+            failure_index += 1;
+            now
+        },
+    );
+    assert!(matches!(failure, Err(7)));
+
+    let inactive_clock_calls = Cell::new(0);
+    let inactive = owner.authentic_cost.measure_projection_with(
+        SeatId::One,
+        || Err::<Observation, _>(9_u8),
+        || {
+            inactive_clock_calls.set(inactive_clock_calls.get() + 1);
+            origin
+        },
+    );
+    assert!(matches!(inactive, Err(9)));
+    assert_eq!(inactive_clock_calls.get(), 0);
+
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
+    assert_eq!(
+        snapshot.projection[SeatId::Two.index()],
+        PhaseProjectionCost {
+            elapsed_nanos: 22,
+            attempts: 2,
+            succeeded: 1,
+            failed: 1,
+        }
+    );
+    assert_eq!(
+        snapshot.projection[SeatId::One.index()],
+        PhaseProjectionCost::default()
+    );
+}
 
 #[test]
 fn actual_submission_hooks_record_enqueued_refuge_and_skip_absent_candidates() {
     let fixture = terminal_refuge_for_profile(CpuProfile::HARD_V70);
     let mut owner = driver(fixture.controller);
-    owner.enable_submission_cost_for_experiment().unwrap();
+    owner.enable_authentic_cost_for_experiment().unwrap();
 
     owner.submit_cpu_candidates(&[None], &[true], &[true], EPOCH);
     owner.submit_cpu_candidates(&[Some(&fixture.observation)], &[false], &[false], EPOCH);
     assert_eq!(
-        owner.take_submission_cost_for_experiment(),
+        owner.take_authentic_cost_for_experiment(),
         Some(empty(true))
     );
 
     owner.submit_cpu_candidates(&[Some(&fixture.observation)], &[false], &[true], EPOCH);
-    let snapshot = owner.take_submission_cost_for_experiment().unwrap();
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
     assert_eq!(
         snapshot.seats[SeatId::Two.index()].refuge,
         PhaseSubmissionCost {
@@ -49,7 +115,7 @@ fn urgent_work_keeps_queue_priority_and_costs_use_physical_seats() {
     let urgent = stopped_controller(planner, three_observation.clone(), [99; 32]);
     let mut owner = driver(fixture.controller);
     owner.cpus.push(urgent);
-    owner.enable_submission_cost_for_experiment().unwrap();
+    owner.enable_authentic_cost_for_experiment().unwrap();
 
     owner.submit_cpu_candidates(
         &[Some(&fixture.observation), Some(&three_observation)],
@@ -60,7 +126,7 @@ fn urgent_work_keeps_queue_priority_and_costs_use_physical_seats() {
 
     assert!(owner.cpus[1].has_pending());
     assert!(!owner.cpus[0].has_pending());
-    let snapshot = owner.take_submission_cost_for_experiment().unwrap();
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
     assert_eq!(snapshot.seats[SeatId::Three.index()].ordinary.enqueued, 1);
     assert_eq!(snapshot.seats[SeatId::Three.index()].ordinary.declined, 0);
     assert_eq!(snapshot.seats[SeatId::Two.index()].refuge.enqueued, 0);
@@ -80,7 +146,7 @@ fn vector_order_does_not_change_physical_seat_attribution() {
     let three = stopped_controller(fixture.planner.clone(), three_observation.clone(), [82; 32]);
     let mut owner = driver(two);
     owner.cpus = vec![three, owner.cpus.remove(0)];
-    owner.enable_submission_cost_for_experiment().unwrap();
+    owner.enable_authentic_cost_for_experiment().unwrap();
 
     owner.submit_cpu_candidates(
         &[Some(&three_observation), Some(&fixture.observation)],
@@ -89,14 +155,15 @@ fn vector_order_does_not_change_physical_seat_attribution() {
         EPOCH,
     );
 
-    let snapshot = owner.take_submission_cost_for_experiment().unwrap();
+    let snapshot = owner.take_authentic_cost_for_experiment().unwrap();
     assert_eq!(snapshot.seats[SeatId::Two.index()].ordinary.enqueued, 1);
     assert_eq!(snapshot.seats[SeatId::Three.index()].ordinary.enqueued, 1);
 }
 
-fn empty(seat_two_active: bool) -> SubmissionSnapshot {
-    SubmissionSnapshot {
+fn empty(seat_two_active: bool) -> AuthenticCostSnapshot {
+    AuthenticCostSnapshot {
         seats: Default::default(),
+        projection: Default::default(),
         active: [false, seat_two_active, false, false],
     }
 }

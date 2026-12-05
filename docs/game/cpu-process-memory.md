@@ -11,7 +11,8 @@ Use Python 3.9 or newer on Darwin or Linux with `posix_spawn`/`wait4`. Keep the 
 artifact at `target/cpu-update-distributions66-measurement.json`, or supply its path with `--baseline`.
 The runner requires its fixed accepted hash; another file is not a compatible baseline.
 
-Commit the candidate first, then run without competing builds or measurements:
+Use the primary checkout, commit the candidate first, then run without competing builds or
+measurements:
 
 ```sh
 /Library/Developer/CommandLineTools/usr/bin/python3 -B scripts/measure-cpu-memory.py \
@@ -19,7 +20,7 @@ Commit the candidate first, then run without competing builds or measurements:
 ```
 
 That interpreter is the local macOS reference; use an explicit supported interpreter on Linux.
-The runner enforces the primary checkout's absolute shared Cargo target, builds a release test
+The runner measures its own checkout and uses its absolute shared Cargo target, builds a release test
 executable and freezes a content-addressed copy. It rejects optimized Python and existing output
 or raw-log directories. Choose fresh paths for another run; preserve the previous evidence.
 
@@ -38,7 +39,8 @@ and untimed parity with v1.3.66, then retains raw logs and per-child resource us
 
 The separate `league-process-peak-rss-v1` artifact records raw OS `ru_maxrss`, its unit, normalized
 `peakResidentBytes`, PID, arguments, sanitized environment, source/capture/build/binary/log hashes
-and machine/toolchain identity. Cases retain all repetitions and separate median/min/max summaries
+and machine/toolchain identity. Rust output and launcher response logs are separate; outer
+launcher RSS is discarded. Cases retain all repetitions and separate median/min/max summaries
 for their five measured children. Source, executable, scripts and logs must remain unchanged;
 failed or incomplete captures are never published as accepted samples.
 

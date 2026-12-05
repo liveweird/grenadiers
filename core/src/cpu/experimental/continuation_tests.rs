@@ -356,6 +356,10 @@ fn admission(
 
 fn observed_bomb(tick: u64) -> crate::cpu::Observation {
     let mut parts = observation(tick).into_parts();
+    let crate::cpu::ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.live_bomb_count = 1;
     parts.bombs = BombKnowledge::Visible(vec![ObservedBomb {
         id: EntityId(30),
         placed_at: Tick(13),

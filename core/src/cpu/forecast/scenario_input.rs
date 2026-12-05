@@ -11,6 +11,7 @@ use crate::room::BoardSize;
 
 use super::intervals::take;
 use super::model::{ForecastBomb, Trigger, terrain, unused_id};
+use super::scenario::OwnedBombContext;
 use super::{ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHazardMemory};
 
 const MAX_EXISTING_BOMBS: usize = 2;
@@ -29,6 +30,7 @@ pub(super) fn prepare(
     observation: &Observation,
     memory: &ObservedHazardMemory,
     placements: &[HypotheticalPlacement],
+    owned: Option<OwnedBombContext>,
     limits: ForecastLimits,
     work: &mut WorkBudget,
 ) -> Result<PreparedScenario, ForecastFailure> {
@@ -77,6 +79,7 @@ pub(super) fn prepare(
     let mut owner_counts = BTreeMap::<EntityId, usize>::new();
     let mut bombs = Vec::with_capacity(observed.len() + placements.len());
     let mut stationary_assumptions = Vec::with_capacity(observed.len());
+    let mut recipient_overlaps_existing_owned = false;
 
     for bomb in observed {
         let ObservedBombTrigger::Timed {
@@ -88,7 +91,23 @@ pub(super) fn prepare(
         };
         let owner = visible_actor(observation, bomb.owner)
             .ok_or(ForecastFailure::InvalidObservedHazards)?;
-        if bomb.owner == recipient_id
+        let overlaps = parts
+            .actors
+            .iter()
+            .filter_map(|actor| match actor {
+                ObservedActor::Visible(actor)
+                    if position_overlaps_cell(actor.position, bomb.cell) =>
+                {
+                    Some(actor.id)
+                }
+                ObservedActor::Visible(_) | ObservedActor::Hidden { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        let recipient_overlap = overlaps.as_slice() == [recipient_id];
+        let owned_overlap_allowed = bomb.owner == recipient_id
+            && recipient_overlap
+            && owned.is_some_and(|context| context.origin_grace == Some((bomb.id, bomb.cell)));
+        if (bomb.owner == recipient_id && owned.is_none())
             || bomb.blast != BlastKind::Standard
             || remaining_ticks == 0
             || bomb.range == 0
@@ -98,14 +117,12 @@ pub(super) fn prepare(
             || parts.arena.blocks.contains(&bomb.cell)
             || !existing_ids.insert(bomb.id)
             || !existing_cells.insert(bomb.cell)
-            || parts.actors.iter().any(|actor| match actor {
-                ObservedActor::Visible(actor) => position_overlaps_cell(actor.position, bomb.cell),
-                ObservedActor::Hidden { .. } => false,
-            })
+            || (!overlaps.is_empty() && !owned_overlap_allowed)
             || owner.live_bomb_count > owner.bomb_capacity
         {
             return Err(ForecastFailure::InvalidObservedHazards);
         }
+        recipient_overlaps_existing_owned |= owned_overlap_allowed;
         *owner_counts.entry(bomb.owner).or_default() += 1;
         let detonates_at = Tick(
             parts
@@ -168,6 +185,7 @@ pub(super) fn prepare(
                     || actor.live_bomb_count >= actor.bomb_capacity
                     || placement.range != actor.bomb_range
             })
+            || (placement.owner == recipient_id && recipient_overlaps_existing_owned)
         {
             return Err(ForecastFailure::InvalidHypothetical);
         }

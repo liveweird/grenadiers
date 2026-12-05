@@ -7,7 +7,7 @@ use super::program::{
     BendProgram, OwnProgram, RivalProgram, bend_program, retreat_direction, root_direction,
 };
 use super::recovery::{search_continuation, stationary_program_progresses};
-use super::rollout::{BranchResult, ScenarioCache, build_scenario, rollout_branch};
+use super::rollout::{BranchResult, ScenarioCache, build_owned_scenario, rollout_branch};
 use super::scene::TacticalScene;
 use super::scoring::{Score, score};
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
@@ -43,10 +43,7 @@ pub(super) fn search(
             work,
             &mut diagnostics,
         );
-        // A validated escape remains the fallback. Only a fully completed plant
-        // may interrupt a foreign-hazard program; ordinary movement keeps it.
         if proposal.is_ok()
-            && continuation.owner != scene.own.id
             && continuation.placed_at < continuation.started_at
             && let Ok(completed) = search_inner(
                 observation,
@@ -94,9 +91,17 @@ fn search_inner(
     diagnostics.objective_target = goal.target.and_then(crate::game::Position::cell);
     diagnostics.rival_reachable = goal.objective == super::Objective::Rival;
     let occupied = has_observed_hazards(observation);
-    let empty = match build_scenario(observation, &[], work) {
+    let empty = match build_owned_scenario(
+        observation,
+        &[],
+        scene.origin_grace,
+        scene.observed_owned_bomb,
+        work,
+    ) {
         Ok(scenario) => scenario,
-        Err(NoPlan::UnsupportedScene) if occupied && allow_recovery => {
+        Err(NoPlan::UnsupportedScene)
+            if occupied && allow_recovery && !scene.observed_owned_bomb =>
+        {
             return super::foreign_recovery::search_observed(
                 observation,
                 scene,
@@ -264,8 +269,7 @@ fn evaluate(
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<Completed>, NoPlan> {
     let program = match program {
-        // A zero-length second leg reuses the admitted, canonical-deadline
-        // plant commitment. Its stop tail matches the actual rollout exactly.
+        // A zero-length second leg reuses the canonical plant commitment and stop tail.
         OwnProgram::Plant(root) if has_observed_hazards(observation) => {
             OwnProgram::BentPlant(BendProgram {
                 root,

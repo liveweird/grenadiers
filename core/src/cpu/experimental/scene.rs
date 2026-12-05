@@ -34,6 +34,7 @@ pub(crate) struct TacticalScene {
     pub(crate) rival: TacticalActor,
     pub(crate) residual: u16,
     pub(crate) origin_grace: Option<(EntityId, crate::game::CellId)>,
+    pub(crate) observed_owned_bomb: bool,
 }
 
 impl TacticalScene {
@@ -79,6 +80,7 @@ impl TacticalScene {
             parts
                 .actors
                 .len()
+                .saturating_add(bombs.len())
                 .saturating_add(bombs.len())
                 .saturating_add(parts.pickups.len()),
         )?;
@@ -136,6 +138,7 @@ impl TacticalScene {
             }
         }
         let own = own.ok_or(SceneError::Unsupported)?;
+        let observed_owned_bomb = bombs.iter().any(|bomb| bomb.owner == own.id);
         let residual = if let Some(continuation) = history.continuation() {
             continuation
                 .residual_at(parts.tick, own.position, own.speed)
@@ -154,6 +157,7 @@ impl TacticalScene {
             rival: rival.ok_or(SceneError::Unsupported)?,
             residual,
             origin_grace: history.origin_grace(),
+            observed_owned_bomb,
         })
     }
 }

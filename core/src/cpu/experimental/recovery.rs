@@ -5,7 +5,7 @@ use crate::game::{Direction, Tick};
 use super::duel::DuelMotion;
 use super::pair::MovementOrder;
 use super::program::{OwnProgram, RivalProgram, own_intent, rival_intent};
-use super::rollout::{BranchResult, build_scenario};
+use super::rollout::{BranchResult, build_owned_scenario};
 use super::scene::TacticalScene;
 use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
 
@@ -17,7 +17,7 @@ pub(super) fn search_continuation(
     work: &mut WorkBudget,
     diagnostics: &mut Diagnostics,
 ) -> Result<Proposal, NoPlan> {
-    let scenario = build_continuation_scenario(observation, work)?;
+    let scenario = build_continuation_scenario(observation, scene, work)?;
     diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(3);
     let stationary = if matches!(
         continuation.movement_at(execution_tick),
@@ -83,11 +83,18 @@ pub(super) fn search_continuation(
 
 fn build_continuation_scenario(
     observation: &Observation,
+    scene: &TacticalScene,
     work: &mut WorkBudget,
 ) -> Result<crate::cpu::forecast::scenario::ScenarioForecast, NoPlan> {
-    match build_scenario(observation, &[], work) {
+    match build_owned_scenario(
+        observation,
+        &[],
+        scene.origin_grace,
+        scene.observed_owned_bomb,
+        work,
+    ) {
         Ok(scenario) => return Ok(scenario),
-        Err(NoPlan::UnsupportedScene) => {}
+        Err(NoPlan::UnsupportedScene) if !scene.observed_owned_bomb => {}
         Err(error) => return Err(error),
     }
     build_observed_scenario(observation, work)

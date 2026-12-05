@@ -1,4 +1,6 @@
-use crate::cpu::forecast::scenario::{ScenarioForecast, forecast_scenario};
+use crate::cpu::forecast::scenario::{
+    OwnedBombContext, ScenarioForecast, forecast_owned_scenario, forecast_scenario,
+};
 use crate::cpu::forecast::{
     ForecastFailure, ForecastLimits, HypotheticalPlacement, ObservedHazardMemory,
 };
@@ -47,6 +49,8 @@ impl ScenarioCache {
         &mut self,
         observation: &Observation,
         placements: &[HypotheticalPlacement],
+        origin_grace: Option<(crate::game::EntityId, crate::game::CellId)>,
+        observed_owned_bomb: bool,
         work: &mut WorkBudget,
     ) -> Result<usize, NoPlan> {
         let scans = self
@@ -59,7 +63,13 @@ impl ScenarioCache {
         if let Some(index) = self.entries.iter().position(|(key, _)| key == placements) {
             return Ok(index);
         }
-        let scenario = build_scenario(observation, placements, work)?;
+        let scenario = build_owned_scenario(
+            observation,
+            placements,
+            origin_grace,
+            observed_owned_bomb,
+            work,
+        )?;
         work.try_take(u32::try_from(placements.len()).map_err(|_| NoPlan::WorkExhausted)?)
             .map_err(|_| NoPlan::WorkExhausted)?;
         self.entries.push((placements.to_vec(), scenario));
@@ -131,9 +141,21 @@ pub(super) fn rollout_branch(
     let baseline_index = if foreign_placements.is_empty() {
         None
     } else {
-        Some(cache.get_index(observation, &foreign_placements, work)?)
+        Some(cache.get_index(
+            observation,
+            &foreign_placements,
+            scene.origin_grace,
+            scene.observed_owned_bomb,
+            work,
+        )?)
     };
-    let scenario_index = cache.get_index(observation, &placements, work)?;
+    let scenario_index = cache.get_index(
+        observation,
+        &placements,
+        scene.origin_grace,
+        scene.observed_owned_bomb,
+        work,
+    )?;
     let baseline = baseline_index.map_or(empty, |index| &cache.entries[index].1);
     let scenario = &cache.entries[scenario_index].1;
     let own_bomb = placements
@@ -314,6 +336,37 @@ pub(super) fn build_scenario(
         observation,
         &ObservedHazardMemory::new(key),
         placements,
+        ForecastLimits {
+            horizon_ticks: 224,
+            max_intervals_per_cell: 32,
+        },
+        work,
+    )
+    .map_err(|error| match error {
+        ForecastFailure::WorkExhausted => NoPlan::WorkExhausted,
+        _ => NoPlan::UnsupportedScene,
+    })
+}
+
+pub(super) fn build_owned_scenario(
+    observation: &Observation,
+    placements: &[HypotheticalPlacement],
+    origin_grace: Option<(crate::game::EntityId, crate::game::CellId)>,
+    observed_owned_bomb: bool,
+    work: &mut WorkBudget,
+) -> Result<ScenarioForecast, NoPlan> {
+    if !observed_owned_bomb {
+        return build_scenario(observation, placements, work);
+    }
+    let key = MemoryKey {
+        world: observation.parts().world,
+        cpu_seat: observation.parts().recipient,
+    };
+    forecast_owned_scenario(
+        observation,
+        &ObservedHazardMemory::new(key),
+        placements,
+        OwnedBombContext::new(origin_grace),
         ForecastLimits {
             horizon_ticks: 224,
             max_intervals_per_cell: 32,

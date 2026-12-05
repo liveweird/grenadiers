@@ -367,4 +367,4 @@ Reactive sidecars classify refusals as unsupported scene, strategic, work exhaus
 boundary refusal. Their counters must sum to total refusals and are omitted from other policies.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated expanded-league comparison](../history/cpu-reactive-league-2026-12-05.md) for retained evidence.
+[dated reactive-reference comparison](../history/cpu-reactive-resilience-2026-12-05.md) for retained evidence.

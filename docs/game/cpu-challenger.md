@@ -186,7 +186,12 @@ bomb timeline, Continue/Counter rival hypotheses and both movement priorities th
 prediction of private inputs. Supported existing own and foreign hazards admit joint planting; other
 occupied scenes retain movement recovery.
 
-Reachable visible pickups, destructible-block approaches and rivals provide strategic targets.
+The nearest reachable useful visible basic upgrade takes strategic priority over automatic
+rival pursuit. Capacity/range at their configured caps and maximum speed are not useful targets.
+Without such a drop, a reachable rival precedes destructible-block approaches. Rival reachability
+diagnostics describe geometry independently of the chosen objective. Existing completed winning
+candidates still outrank upgrade or approach progress; goal priority is not a safety exemption.
+See [ADR 0040](../decisions/0040-useful-upgrade-goals.md).
 If supported baseline planning has no completed returnable candidate, a bounded non-plant
 approach-and-turn pass considers the nearest admissible junction within three forward cells.
 Cadence-rounded turns, including immediate assisted turns, share the existing work allowance;

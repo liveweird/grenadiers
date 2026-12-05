@@ -306,7 +306,7 @@ impl SearchMap {
     }
 }
 
-pub(super) fn pickup_value(
+pub(crate) fn pickup_value(
     observation: &Observation,
     actor: &VisibleActor,
     kind: PickupKind,

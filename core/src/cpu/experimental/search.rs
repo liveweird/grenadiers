@@ -103,7 +103,7 @@ fn search_inner(
     let goal = StrategicGoal::select(observation, scene, work)?;
     diagnostics.objective = goal.objective;
     diagnostics.objective_target = goal.target.and_then(crate::game::Position::cell);
-    diagnostics.rival_reachable = goal.objective == super::Objective::Rival;
+    diagnostics.rival_reachable = goal.rival_reachable;
     let occupied = has_observed_hazards(observation);
     let empty = match build_owned_scenario(
         observation,

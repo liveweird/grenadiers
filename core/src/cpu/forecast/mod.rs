@@ -8,6 +8,8 @@ mod model;
 mod punch;
 #[cfg(feature = "cpu-experiments")]
 pub(crate) mod scenario;
+#[cfg(feature = "cpu-experiments")]
+mod scenario_input;
 mod stationary;
 mod uncertainty;
 
@@ -382,3 +384,6 @@ mod dimension_tests;
 
 #[cfg(test)]
 mod rules9_mine_tests;
+
+#[cfg(all(test, feature = "cpu-experiments"))]
+mod occupied_scenario_tests;

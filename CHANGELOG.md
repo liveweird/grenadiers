@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 1.3.48 — 2026-12-05
+
+- Extend the optional challenger to jointly model supported foreign bombs, flames and new planting, preserving phase ordering, canonical escape commitments and the shared work ceiling. Live CPU behavior is unchanged.
+- Require a complete own-bomb escape even when the experimental forecast predicts an earlier opponent death, retaining the actual terminal value separately.
+- Reuse admitted stationary-bomb predictions during experimental escape planning and revalidation, with bounded alignment turns and complete hazard checks beyond predicted opponent deaths.
+
 ## 1.3.47 — 2026-12-04
 
 - Add an opt-in equal-delivery CPU league with authentic reference controllers, reproducible reports and bounded public-policy/physical diagnostics. Retain the current live AI while challenger promotion gates remain unmet.

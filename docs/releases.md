@@ -97,6 +97,22 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.48 — 2026-12-05
+
+Complete the optional occupied-board model and recovery milestone: joint foreign hazards,
+phase-correct placement, full own-bomb safety beyond predicted wins, consistent recovery models
+and bounded alignment turns. Live Hard70 is unchanged; the development result does not authorize
+promotion. See the [dated recovery and acceptance record](history/cpu-supported-recovery-2026-12-05.md).
+
+- Tested source: `1ce3aa531406acd68a4f2da8c7eb2d6d0c00696d`; final edits update evidence only.
+- Image: `sha256:52d0ab004759eb2467c2e672485d9b81907a6f032724903fc3ecfc843d5e03a6`.
+  Server SHA-256: `0cac3541ecea3264df5df36a376514e225b189298cf9d567059469a7279fd89d`.
+- Native core debug/release 2,210 each, server 37 each; Linux 99 model/10 forecast/37 server;
+  strict lint/repository checks, independent source/result review, exact 128-match replay,
+  native multiplayer 2/2, isolated Kubernetes and pinned image scan pass.
+- Ten web assets equal v1.3.47. Reuse unchanged frontend, dependency and default-policy evidence.
+  Counter-bomb shielding, stronger difficulty and production-worker promotion remain separate work.
+
 ## v1.3.47 — 2026-12-04
 
 Add the opt-in equal-delivery comparison lab, reproducible measurement wrappers and bounded

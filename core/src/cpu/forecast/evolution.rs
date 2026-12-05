@@ -229,6 +229,11 @@ impl ForecastEvolution {
     }
 
     #[cfg(feature = "cpu-experiments")]
+    pub(super) fn bomb_removal_changes(&self) -> &[(EntityId, Tick)] {
+        &self.bomb_removals
+    }
+
+    #[cfg(feature = "cpu-experiments")]
     pub(super) fn flame_changes(&self) -> &[FlameChange] {
         &self.flame_changes
     }

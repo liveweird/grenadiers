@@ -196,7 +196,7 @@ fn validate_observed(
     Ok(())
 }
 
-fn add_existing_hazards(
+pub(super) fn add_existing_hazards(
     observation: &Observation,
     horizon_end: Tick,
     limits: ForecastLimits,

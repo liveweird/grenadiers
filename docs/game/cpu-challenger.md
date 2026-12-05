@@ -100,12 +100,14 @@ support coverage rather than counting unsupported real scenes as successes.
 Each decision shares at most 65,536 logical units across all attempts. History ingestion has a
 separate allowance at most 8,192. Charge variable scans, motion, blast visits and hypothesis
 expansion before work; a nominal model step cannot hide uncharged board scans.
-Initial ceilings: eight root programs, beam width four, two rival response hypotheses and
+Initial ceilings: eight root programs, beam width four, two fresh-board response hypotheses and
 256 physics updates. Include approach/plant/escape/re-engage and continue versus evade/counter-bomb
 rival responses. They are hypotheses, never future inputs. Default fuse/flames are 180+30 updates;
 a short prefix alone cannot establish bomb value. Require complete nominal plant escape under
 named assumptions, reject tails beyond the horizon, score only completed comparable rollouts,
 and retain the best completed fallback on exhaustion. Execute the first short chunk and replan.
+Occupied-board planting additionally checks a stationary rival, requiring all six response/order
+branches within the same allowance; the work ceiling is not increased for that extra hypothesis.
 Measure actual feasibility and isolated elapsed percentiles; ceilings are not strength claims.
 
 Reuse small pure blast/fixed-point geometry kernels. Avoid a general simulation rewrite. Verify
@@ -177,7 +179,8 @@ The model admits two living actors with ordinary mechanics and supported basic u
 fresh board, eight movement/plant roots share one work allowance. Plant roots model one joint
 bomb timeline, Continue/Counter rival hypotheses and both movement priorities through the full
 180-update fuse and 30-update flame lifetime. A rival response is a declared hypothesis, not a
-prediction of private inputs. Initial bombs or flames use movement-only observed-hazard recovery.
+prediction of private inputs. Supported existing foreign hazards admit joint planting; other
+occupied scenes retain movement recovery.
 
 Reachable visible pickups, destructible-block approaches and rivals provide strategic targets.
 Candidate ranking favors actual progress during the three updates being committed before
@@ -213,8 +216,49 @@ Flame-only scenes retain movement recovery without inventing a bomb anchor.
 
 Each decision revalidates the retained route against all currently observed hazards. Hazard
 selection is charged once and reused; exhaustion during a later prefix, bend, rollout or score
-retains an earlier fully completed candidate. Existing bombs still select movement-only recovery;
-this capability does not enable planting on occupied boards or replace live Hard70.
+retains an earlier fully completed candidate. A validated foreign escape may yield only to a
+fully completed plant with its own bound escape; ordinary movement and exhausted attempts keep
+the validated route. Live Hard70 is unchanged.
+
+## Supported occupied-board planting
+
+Joint search admits at most two foreign ordinary, unpaused timed bombs and finite visible
+flames. Existing own bombs, any actor footprint overlapping an existing bomb, unsupported
+mechanics or missing required facts retain observed-hazard recovery. These restrictions avoid
+inventing origin grace or hidden motion. Historical bomb range is independent of its owner's
+current upgraded range. All old and hypothetical bombs share one chain/shielding timeline.
+
+E0 follows movement against old occupancy, old-flame swept damage, pre-pickup/pre-explosion
+placement eligibility, joint newborn endpoint damage and pickups. Dead/full/occupied rival
+Counter attempts place nothing while retaining their movement hypothesis. Eligible same-cell
+requests veto both. Nominal terminal value and endpoints stop in that update. Occupied rollouts
+visit every update, including deadlines within the fresh-board shortcuts; demolition value
+subtracts the foreign-only baseline and never claims causal ownership.
+
+Occupied plant roots retain a cadence-aligned 60-update movement program and a stop tail through
+flame expiry. Canonical detonation, common placement/range and unchanged escape speed are required
+for binding; early-chain commitments are refused. Continue, Counter and Stationary must each
+complete under both movement priorities. Prefix-only stationary checks cannot prove a later
+escape will remain unblocked. Owned programs may deliberately wait behind cover when both model
+orders also predict no immediate progress; intentional Stop remains valid. Only complete work is
+scored within the original shared ceiling, and the validated recovery survives partial attempts.
+
+A predicted rival death cannot certify an unfinished own-bomb escape. For a new own plant,
+retain the nominal terminal value separately and continue the committed own escape against the
+same hazard timeline through detonation and flame expiry. The modeled dead rival stays stationary
+and no longer blocks movement. Own death rejects the candidate; budget exhaustion cannot turn an
+unfinished safety check into a win. This counterfactual safety check also applies to an E0 predicted
+win and does not change the real engine's same-update terminal behavior.
+
+Recovery reuses the admitted stationary hazard scenario rather than rebuilding a broader model
+that might mark the actor's current cell as possibly occupied by a moving bomb. Continuation
+revalidation makes the same model choice from each new observation. Unsupported contexts retain
+the general uncertain forecast; work exhaustion propagates without silently changing assumptions.
+If the existing straight and adjacent-cell turns find no escape, recovery may align toward the
+current cell center before turning either way. The switch respects exact movement residual and
+the three-update cadence; full motion/hazard checks and later observation revalidation still apply.
+Recovery also validates its declared hazard lifetime beyond a predicted rival death, retaining
+the nominal value separately.
 
 ## Equal-delivery laboratory contract
 
@@ -258,4 +302,4 @@ Search cost includes decision/history work; authentic reference cost covers work
 and excludes queue wait and synchronous renewals. Those scopes cannot establish resource parity.
 Optional bounded death traces are evaluator diagnostics, never controller observations, and are
 omitted from ordinary reports. Diagnostic copying is excluded from controller timing. See the
-[dated development comparisons](../history/cpu-search-development-2026-12-04.md) for retained evidence.
+[dated recovery comparisons](../history/cpu-supported-recovery-2026-12-05.md) for retained evidence.

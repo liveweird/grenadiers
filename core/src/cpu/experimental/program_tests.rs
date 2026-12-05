@@ -1,10 +1,10 @@
-use crate::cpu::{MovementIntent, WorkBudget};
+use crate::cpu::{MovementIntent, ObservedActor, WorkBudget};
 use crate::game::{CellId, Direction, Position, Terrain};
 
 use super::TacticalScene;
 use super::program::{
-    BendProgram, OwnProgram, RivalProgram, approach_direction, bend_program, own_intent,
-    retreat_direction, rival_intent,
+    BendProgram, OwnProgram, RivalProgram, alignment_programs, approach_direction, bend_program,
+    own_intent, retreat_direction, rival_intent,
 };
 use super::tests::{confirmed_history, observation, rebuild};
 
@@ -104,6 +104,71 @@ fn seed17_frontier_derives_only_the_west_then_south_bend() {
             Ok(None)
         );
     }
+}
+
+#[test]
+fn alignment_keeps_the_second_perpendicular_exit_when_the_first_is_blocked() {
+    let mut parts = observation(20).into_parts();
+    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.position = Position {
+        x: Position::center(CellId::new(7, 7)).x,
+        y: Position::center(CellId::new(7, 7)).y + 345,
+    };
+    own.heading = Direction::North;
+    parts.arena.blocks.push(CellId::new(6, 7));
+    let observed = rebuild(parts);
+    let scene = TacticalScene::new(
+        &observed,
+        &confirmed_history(&observed),
+        &mut WorkBudget::new(1_000),
+    )
+    .unwrap();
+
+    assert_eq!(
+        alignment_programs(&observed, &scene, &mut WorkBudget::new(1_000)),
+        Ok([
+            None,
+            Some(BendProgram {
+                root: Direction::North,
+                turn: Direction::East,
+                switch_offset: 9,
+                end_offset: 60,
+            }),
+        ])
+    );
+}
+
+#[test]
+fn upgraded_alignment_uses_the_earlier_safe_cadence_boundary() {
+    let mut parts = observation(20).into_parts();
+    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
+        unreachable!()
+    };
+    own.position = Position {
+        x: Position::center(CellId::new(7, 7)).x,
+        y: Position::center(CellId::new(7, 7)).y + 345,
+    };
+    own.heading = Direction::North;
+    own.speed = crate::game::SpeedLevel::One;
+    let observed = rebuild(parts);
+    let scene = TacticalScene::new(
+        &observed,
+        &confirmed_history(&observed),
+        &mut WorkBudget::new(1_000),
+    )
+    .unwrap();
+
+    let programs = alignment_programs(&observed, &scene, &mut WorkBudget::new(1_000)).unwrap();
+    assert_eq!(
+        programs.map(|program| program.map(|program| program.switch_offset)),
+        [Some(6), Some(6)]
+    );
+    assert_eq!(
+        programs.map(|program| program.map(|program| program.turn)),
+        [Some(Direction::West), Some(Direction::East)]
+    );
 }
 
 #[test]

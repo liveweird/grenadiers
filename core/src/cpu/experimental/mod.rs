@@ -11,6 +11,7 @@ mod history;
 mod motion;
 mod navigation;
 mod pair;
+mod placement;
 mod program;
 mod recovery;
 mod rollout;
@@ -141,7 +142,15 @@ mod motion_budget_tests;
 #[cfg(test)]
 mod navigation_tests;
 #[cfg(test)]
+mod occupied_phase_tests;
+#[cfg(test)]
+mod occupied_rollout_tests;
+#[cfg(test)]
+mod occupied_search_tests;
+#[cfg(test)]
 mod origin_history_tests;
+#[cfg(test)]
+mod own_bomb_safety_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]
@@ -150,6 +159,8 @@ mod recovery_tests;
 mod rollout_tests;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod supported_recovery_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

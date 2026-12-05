@@ -32,6 +32,8 @@ fn map43_foreign_bomb_escape_rejects_body_blocked_progress_and_survives() {
         ],
         SeatId::One,
         CellId::new(7, 8),
+        4,
+        false,
         Tick(3_841),
     );
     let observed = observe(&state, SeatId::One);
@@ -83,6 +85,8 @@ fn rotated_map43_foreign_bomb_escape_stays_committed_past_late_fuse() {
         ],
         SeatId::Two,
         CellId::new(7, 1),
+        4,
+        false,
         Tick(3_751),
     );
 
@@ -99,49 +103,52 @@ fn rotated_map43_foreign_bomb_escape_stays_committed_past_late_fuse() {
     assert!(state.actors()[SeatId::Two.index()].alive());
 }
 
-fn run_closed_loop(state: &mut State, own: SeatId, rival: SeatId, end: Tick) {
-    let mut observed = observe(state, own);
+pub(super) fn run_closed_loop(state: &mut State, own: SeatId, rival: SeatId, end: Tick) {
+    let observed = observe(state, own);
     let mut history = stopped_history(&observed);
+    run_closed_loop_with_history(state, own, rival, end, &mut history);
+}
+
+pub(super) fn run_closed_loop_with_history(
+    state: &mut State,
+    own: SeatId,
+    rival: SeatId,
+    end: Tick,
+    history: &mut History,
+) {
+    let mut observed = observe(state, own);
     while state.tick() < end && state.actors()[own.index()].alive() {
         let execution_tick = Tick(state.tick().0 + 1);
         let decision = decide(
             &observed,
-            &history,
+            history,
             execution_tick,
             &mut WorkBudget::new(65_536),
         );
         history.remember_decision(&decision);
-        let movement = decision
-            .proposal
-            .ok()
-            .map(|proposal| proposal.intent.movement);
-        if let Some(movement) = movement {
-            history
-                .admitted(OwnAdmission {
-                    key: history.key(),
-                    execution_tick,
-                    movement: Some(movement),
-                    bomb_accepted: false,
-                })
-                .unwrap();
-        }
-        for offset in 0..3 {
-            let mut inputs = vec![SeatInput {
-                seat: rival,
-                action: InputAction::Clear,
-            }];
-            if offset == 0
-                && let Some(movement) = movement
-            {
-                inputs.push(SeatInput {
-                    seat: own,
-                    action: match movement {
-                        MovementIntent::Direction(direction) => InputAction::Press(direction),
-                        MovementIntent::Stop => InputAction::Clear,
-                    },
-                });
-            }
-            state.step(&inputs).unwrap();
+        let proposal = decision.proposal.ok();
+        let movement = proposal.map_or(MovementIntent::Stop, |proposal| proposal.intent.movement);
+        let plant = proposal
+            .is_some_and(|proposal| proposal.intent.manual == Some(crate::cpu::ManualIntent::Bomb));
+        history
+            .admitted(OwnAdmission {
+                key: history.key(),
+                execution_tick,
+                movement: Some(movement),
+                bomb_accepted: plant,
+            })
+            .unwrap();
+        apply_three(state, own, rival, movement, plant);
+        if plant {
+            let owner = state.actors()[own.index()].id();
+            assert!(
+                state
+                    .world()
+                    .bombs()
+                    .values()
+                    .any(|bomb| { bomb.owner() == owner && bomb.placed_at() == execution_tick }),
+                "the modeled plant must physically appear"
+            );
         }
         observed = observe(state, own);
         history
@@ -150,7 +157,38 @@ fn run_closed_loop(state: &mut State, own: SeatId, rival: SeatId, end: Tick) {
     }
 }
 
-fn stopped_history(observed: &crate::cpu::Observation) -> History {
+pub(super) fn apply_three(
+    state: &mut State,
+    own: SeatId,
+    rival: SeatId,
+    movement: MovementIntent,
+    plant: bool,
+) {
+    for offset in 0..3 {
+        let mut inputs = vec![SeatInput {
+            seat: rival,
+            action: InputAction::Clear,
+        }];
+        if offset == 0 {
+            inputs.push(SeatInput {
+                seat: own,
+                action: match movement {
+                    MovementIntent::Direction(direction) => InputAction::Press(direction),
+                    MovementIntent::Stop => InputAction::Clear,
+                },
+            });
+            if plant {
+                inputs.push(SeatInput {
+                    seat: own,
+                    action: InputAction::PlaceBomb,
+                });
+            }
+        }
+        state.step(&inputs).unwrap();
+    }
+}
+
+pub(super) fn stopped_history(observed: &crate::cpu::Observation) -> History {
     let key = MemoryKey {
         world: observed.parts().world,
         cpu_seat: observed.parts().recipient,
@@ -170,16 +208,26 @@ fn stopped_history(observed: &crate::cpu::Observation) -> History {
     history
 }
 
-fn fixture(
+pub(super) fn fixture(
     tick: Tick,
     actors: [ActorInit; 2],
     recipient: SeatId,
     bomb_cell: CellId,
+    bomb_range: u16,
+    pillars: bool,
     detonates_at: Tick,
 ) -> State {
     let template = observation(tick.0);
-    let terrain: [Terrain; crate::game::arena::ARENA_CELL_COUNT] =
+    let mut terrain: [Terrain; crate::game::arena::ARENA_CELL_COUNT] =
         template.parts().arena.terrain.clone().try_into().unwrap();
+    if pillars {
+        for row in (2..crate::game::arena::ARENA_HEIGHT - 1).step_by(2) {
+            for column in (2..crate::game::arena::ARENA_WIDTH - 1).step_by(2) {
+                terrain[usize::from(row) * usize::from(crate::game::arena::ARENA_WIDTH)
+                    + usize::from(column)] = Terrain::Wall;
+            }
+        }
+    }
     let blocks = if recipient == SeatId::One {
         [CellId::new(6, 7), CellId::new(7, 7), CellId::new(8, 7)]
             .into_iter()
@@ -208,7 +256,7 @@ fn fixture(
             EntityId(99),
             bomb_cell,
             owner,
-            4,
+            bomb_range,
             Tick(detonates_at.0 - 180),
             BombTrigger::Timed { detonates_at },
         )
@@ -216,7 +264,7 @@ fn fixture(
     state
 }
 
-fn actor(
+pub(super) fn actor(
     id: u32,
     seat: SeatId,
     position: Position,
@@ -232,7 +280,7 @@ fn actor(
     }
 }
 
-fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
+pub(super) fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
     let view = state.public_view();
     let mut parts = observation(view.tick.0).into_parts();
     parts.recipient = recipient;
@@ -240,6 +288,7 @@ fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
     parts.rules.running_updates = u16::try_from(view.running_updates).unwrap();
     parts.rules.remaining_ticks = u16::try_from(view.remaining_ticks).unwrap();
     parts.arena.blocks = view.arena.blocks;
+    parts.arena.terrain = view.arena.terrain;
     let prototypes = parts.actors.clone();
     parts.actors = view
         .actors
@@ -256,7 +305,10 @@ fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
             actor.id = current.id;
             actor.position = current.position;
             actor.heading = current.heading;
+            actor.speed = current.speed;
             actor.alive = current.alive;
+            actor.bomb_capacity = current.bomb_capacity;
+            actor.bomb_range = current.bomb_range;
             actor.live_bomb_count = u16::try_from(current.live_bomb_count).unwrap();
             ObservedActor::Visible(actor)
         })
@@ -289,6 +341,14 @@ fn observe(state: &State, recipient: SeatId) -> crate::cpu::Observation {
         .map(|flame| ObservedFlame {
             cell: flame.cell,
             remaining_ticks: u16::try_from(flame.expires_at.0.saturating_sub(view.tick.0)).unwrap(),
+        })
+        .collect();
+    parts.pickups = view
+        .pickups
+        .iter()
+        .map(|pickup| crate::cpu::ObservedPickup {
+            cell: pickup.cell,
+            kind: pickup.kind,
         })
         .collect();
     rebuild(parts)

@@ -15,14 +15,15 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.73 release](releases.md#v1373--2026-12-06).
-The [aligned-cap record](history/cpu-program12-learning-interface-2026-12-06.md) documents the
-inactive Gym/policy interface, temporal rewards, maintained-library fake-environment checks and
-checkpoint serialization fixes. All 92 optional Python tests, repository gates and independent
-source review pass. Fresh image/Compose/security checks pass; all eleven assets remain unchanged.
-Rust/Linux, dependency, frontend/browser and Kubernetes evidence is explicitly reused. No policy
-training or strength/resource acceptance is claimed. Live Hard70 and existing trainers/checkpoint
-loaders remain unchanged.
+The canonical release record is [v1.3.74 release](releases.md#v1374--2026-12-06).
+The [owned-bomb task record](history/cpu-owned-bomb-skill-2026-12-06.md) documents the inactive
+observer/interface, actual task reward evidence and stopped native experiment. All 117 optional
+Python tests, repository gates and independent source/data reviews pass. Native task conformance
+is **incomplete**: the first intended positive loses, and the other three cases do not run.
+Independent public-trace reconstruction verifies the honest failure and exact reward, without
+certifying survival or the killing source. Fresh image/Compose/security checks pass with eleven
+unchanged assets; unchanged Rust/Linux, dependency, frontend/browser and Kubernetes evidence is
+explicitly reused. No training, strength/resource acceptance or live Hard70 change is claimed.
 
 ## Historical fragment compatibility
 

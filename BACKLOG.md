@@ -90,10 +90,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     supplies no strength or further-training signal. The
     [inactive aligned-cap interface](docs/history/cpu-program12-learning-interface-2026-12-06.md)
     validates Gym/history, reward timing and checkpoint compatibility without learning.
-    Next bounded delivery: a public-observation owned-bomb-survival skill task, with two mirrored
-    ordinary-input preludes and four fixed native positive/negative controls. Keep task outcomes
-    separate from native game wins; require actual pose/bomb/survival witnesses and exact replay.
-    Stop on an unsupported prelude or failed positive witness; do not sweep geometry or seeds.
+    The [inactive owned-bomb task](docs/history/cpu-owned-bomb-skill-2026-12-06.md) passes its
+    unit/interface checks, but the first native positive fails: center entry leaves approximately
+    76 units of footprint overlap with the blast row. Collection stops with one of four planned
+    cases, no lifecycle success and no accepted native conformance. Preserve that frozen failure;
+    do not retry its controls, run the other cases or proceed to the conditional map-80 preflight.
+    Further collection needs a distinct, concrete control hypothesis and separately frozen design
+    that distinguishes center entry, full-footprint clearance and survival. Offline source/trace
+    diagnosis is available without another episode; no geometry/seed sweep is justified.
     Preserve legacy environments/checkpoints and primitive budget accounting.
     Further training still needs a distinct justified proposal and aggregate pilot accounting;
     no fresh two-hour allowance, reward change or live activation is assumed.

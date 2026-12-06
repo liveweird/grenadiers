@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 1.3.74 — 2026-12-06
+
+- Add an inactive public-observation bomb-survival task with charged native preludes and fixed positive/negative controls, keeping task success separate from match outcomes and live CPU behavior.
+- Record the correctly stopped native experiment: the first positive control enters its target tile but loses before a lifecycle witness; native task conformance remains incomplete.
+
 ## 1.3.73 — 2026-12-06
 
 - Add an inactive aligned-cap Gymnasium adapter and separately identified fresh PPO policy factory, with duration-aware rewards and checkpoint compatibility checks; keep training and live AI unchanged.

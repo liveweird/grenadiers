@@ -103,6 +103,21 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.74 — 2026-12-06
+
+Add an inactive public bomb-lifecycle observer, charged-prefix task and fail-closed native
+checker. The [dated record](history/cpu-owned-bomb-skill-2026-12-06.md) preserves the failed
+first positive control, independent public-trace audit and runtime acceptance.
+
+- Verified source `60b8b021b2d213798f1c73abfd5f4a46ff1f5a94`; follow-up documentation only.
+- All 117 optional Python tests, repository gates and independent source/data reviews pass.
+- Native task conformance is **incomplete**: only the first of four planned cases ran; it lost
+  despite entering its target tile. Collection stopped without a retry or training signal.
+- Fresh image/Compose/security checks pass; all eleven assets remain unchanged. The required
+  scan has zero fixable HIGH/CRITICAL; the full scan retains seventeen unfixed HIGH/CRITICAL.
+- Unchanged checks are explicitly reused. Live Hard70, legacy trainers and loaders remain
+  unchanged; no policy optimizer run, held-out evaluation or promotion is claimed.
+
 ## v1.3.73 — 2026-12-06
 
 Add the inactive aligned-cap Gym interface and fresh Program12 PPO factory, without training or

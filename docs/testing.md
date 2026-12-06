@@ -150,6 +150,16 @@ Real WebSocket tests bind ephemeral listeners and connect over actual sockets wi
 Origin headers. Cover readiness failure, invalid payloads, denied origins, connection limits,
 and API/SPA separation. Keep tests independent and use bounded timeouts rather than sleeps.
 
+Native CPU fixtures must replace movement intents as the live input mailbox does: press the
+new direction, then release the old direction in the same update. A repeated keyboard press
+does not refresh an already-held key. Use Clear for Stop; Clear also resets fractional motion
+and pending turns, and clears earlier manual actions within that Core input batch. Preserve
+the primed State across direction changes,
+derive observations from its actual position/inventory, and record only the admissions and
+physical bomb placements that occurred. A fresh State paired with earlier motion history is
+not a continuous-play regression. The experimental `apply_three` helper replaces movement
+without resetting motion; keyboard multi-key tests should exercise Press/Release directly.
+
 Register simulation child tests in `core/src/game/simulation_test_modules.rs`. The test-only
 include keeps the original simulation namespace, private access and full test names; production
 module declarations stay in `simulation.rs`. Repository checks also cover every immediate

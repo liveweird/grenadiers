@@ -168,6 +168,8 @@ mod grace_tests;
 #[cfg(test)]
 mod history_budget_tests;
 #[cfg(test)]
+mod intent_replacement_native_tests;
+#[cfg(test)]
 mod joint_forecast_tests;
 #[cfg(test)]
 mod long_escape_tests;

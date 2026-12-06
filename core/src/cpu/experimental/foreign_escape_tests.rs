@@ -177,6 +177,23 @@ pub(super) fn apply_three(
                     MovementIntent::Stop => InputAction::Clear,
                 },
             });
+            // CPU movement replaces held keys. Press first, then release the others:
+            // Clear would also reset motion, unlike InputMailbox::movement.
+            if let MovementIntent::Direction(direction) = movement {
+                for previous in [
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ] {
+                    if previous != direction {
+                        inputs.push(SeatInput {
+                            seat: own,
+                            action: InputAction::Release(previous),
+                        });
+                    }
+                }
+            }
             if plant {
                 inputs.push(SeatInput {
                     seat: own,

@@ -82,34 +82,19 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     continuation counters cannot establish Search behavior. Investigate the remaining full-game
     map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,
     input/privacy boundaries and honest hypothesis/support coverage.
-  - Revisit learning through a separately measured action abstraction, visible-progress reward
-    or curriculum variant. The larger raw-PPO tranche is stopped; item/mob/four-player curriculum
-    remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
-    The [fixed-program exploration screen](docs/history/cpu-program12-exploration-2026-12-06.md)
-    records more observed cells and fewer requests, but both arms lose all eight cases; this
-    supplies no strength or further-training signal. The
-    [inactive aligned-cap interface](docs/history/cpu-program12-learning-interface-2026-12-06.md)
-    validates Gym/history, reward timing and checkpoint compatibility without learning.
-    The [inactive owned-bomb task](docs/history/cpu-owned-bomb-skill-2026-12-06.md) passes its
-    unit/interface checks, but the first native positive fails: center entry leaves approximately
-    76 units of footprint overlap with the blast row. Collection stops with one of four planned
-    cases, no lifecycle success and no accepted native conformance. Preserve that frozen failure;
-    do not retry its controls, run the other cases or proceed to the conditional map-80 preflight.
-    The separately decided [full-footprint reference control](docs/history/cpu-clearance-control-2026-12-06.md)
-    passes all four development controls with independently reconstructed geometry, lifecycle and
-    rewards. Preserve v1.3.74's failure and the explicit reuse of idle-negative patterns.
-    The [first-training-fixture preflight](docs/history/cpu-training-support-2026-12-06.md)
-    passes all four cases on canonical `trainingMaps[0] == 80`, with unchanged controller/task
-    and independently checked cohort/prerequisite/source identities. This supports that fixture
-    only. The [inactive alternating scheduler](docs/history/cpu-alternating-task-2026-12-06.md)
-    verifies child finalization order and automatic-reset prefix accounting with fake children.
-    Next work: prepare the bounded pilot runner and trusted native factory, direct evaluation,
-    callback/optimizer phase accounting, deadline/cleanup reserve and checkpoint provenance.
-    Validate them without policy optimization before requesting execution. Historical budget
-    reconciliation remains unresolved; a concrete trial needs acknowledgment of that uncertainty.
-    Preserve legacy environments/checkpoints and primitive budget accounting.
-    Further training still needs a distinct justified proposal and aggregate pilot accounting;
-    no fresh two-hour allowance, reward change or live activation is assumed.
+  - Prepare the next task-learning increment from the [proposed bounded pilot design](docs/game/cpu-program12-pilot.md).
+    First implement the trusted native factory and a separately frozen two-task/autoreset
+    integration precheck; then direct evaluation, callback/optimizer phase accounting,
+    deadline/cleanup reserve and checkpoint provenance. Validate without policy optimization
+    before requesting execution. Existing component evidence is linked from the
+    [latest scheduler record](docs/history/cpu-alternating-task-2026-12-06.md).
+    Preserve the objective, reward, action/history ABI, canonical cohort separation and primitive
+    budget accounting. Keep the stopped raw-PPO tranche and
+    [failed two-move control](docs/history/cpu-owned-bomb-skill-2026-12-06.md) retired;
+    their technical successors do not retrospectively validate those experiments.
+    [Historical budget evidence](docs/history/cpu-learning-budget-2026-12-06.md) does not establish
+    remaining allowance. A concrete reviewed trial needs acknowledgment of that uncertainty;
+    no fresh two-hour allowance, reward change, held-out use or live activation is assumed.
   - Promote search, learned policy or a hybrid only after held-out improvement within the
     runtime budget. Retain the best measured search variant and frozen Hard70, ordinary validated
     inputs, fair observations and accepted-input replay. Do not tune against cold held-out maps.

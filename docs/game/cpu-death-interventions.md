@@ -58,6 +58,7 @@ The probe prints `GRENADIERS_CPU_DEATH_INTERVENTION=`. Freeze source/executable 
 recorded results; see [ADR 0039](../decisions/0039-bounded-death-interventions.md) and the
 [dated acceptance](../history/cpu-death-interventions-2026-12-05.md).
 
-A separate [historical earlier-window diagnostic](../history/cpu-earlier-movement-2026-12-06.md)
-retains its fixed-checkpoint overlay and results against the retained best Search source.
-It does not change the default capture/evaluation contract above.
+Separate [historical earlier-window](../history/cpu-earlier-movement-2026-12-06.md) and
+[exact candidate-inspection](../history/cpu-candidate-coverage-2026-12-06.md) records retain their
+overlays and results against the retained best Search source. They do not change the default
+capture/evaluation contract above.

@@ -103,6 +103,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.77 — 2026-12-06
+
+Add the inactive alternating-task scheduler, with explicit child ownership and maintained
+vector-autoreset coverage. The [dated record](history/cpu-alternating-task-2026-12-06.md)
+retains source, review fixes, fake-test accounting and runtime acceptance.
+
+- Verified source `a4b5351dc89a63033a1641c7d29d4bb481c52a07`; follow-up documentation only.
+- All 145 optional Python tests, repository gates and independent source review pass.
+- Fake children verify close-before-create, identity/clocks, extra automatic-reset prefixes
+  and failure without a returned sample. No new native scheduler integration is claimed.
+- Fresh image/Compose/security checks pass, with eleven unchanged assets and zero fixable
+  HIGH/CRITICAL; the full scan retains seventeen unfixed HIGH/CRITICAL findings.
+- Unchanged checks are explicitly reused. No complete pilot, optimizer run or live AI change.
+
 ## v1.3.76 — 2026-12-06
 
 Add the first-canonical-training-fixture support preflight for the accepted clearance task.

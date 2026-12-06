@@ -359,3 +359,34 @@ no optimizer execution, remaining allowance, cohort-wide support or strength cla
 cohort proposal conditioned on the failed two-move control remains cancelled.
 The [dated support record](../history/cpu-training-support-2026-12-06.md) retains the fixed
 native results, independent audit and runtime acceptance.
+
+## Inactive alternating task scheduler
+
+`AlternatingOwnedBombTaskEnv(factory)` composes fresh trusted task children under
+`owned-bomb-alternating-v1`. Actual resets select `east-bomb`, `south-bomb`, then repeat;
+seed arguments do not rewind that schedule. The factory must return a newly owned
+`OwnedBombSkillEnv` with the unchanged native/task configuration and primitive budget/evidence
+wrappers inside it. A factory owns cleanup if construction fails before returning.
+
+The scheduler owns each returned child. It closes/finalizes the previous child before calling
+the factory again and retains at most one active child. It preserves the float32 3177-value,
+zero-based 25-action ABI, child-local `generation`, task/native flags, rewards and clocks.
+Successful resets add a monotonic `runEpisodeId` starting at zero and the schedule identity;
+native time remains 72 and policy elapsed time zero after the real child prelude.
+
+Validate spaces, observations, identities, exact boolean ending flags and coherent clocks.
+Resets must be nonending; step duration is twelve updates except genuine native termination,
+which may be partial. Task-only success and truncation remain full-duration. Collection or
+cleanup failure poisons the scheduler and yields no fabricated transition or retry. Terminal
+task children remain owned until reset or close; final close is idempotent.
+
+The maintained [SB3 vector interface](https://stable-baselines3.readthedocs.io/en/v2.9.2/guide/vec_envs.html)
+automatically resets a completed task before returning its vector step. The returned observation
+belongs to the new child; `terminal_observation` preserves the old terminal frame. A future
+collector must charge and finalize the extra prelude even after its last requested transition.
+If autoreset fails, the vector step raises; it has not returned a sample to the collector.
+
+This component supplies no native factory, optimizer/evaluation runner, checkpoint provenance
+or global pilot deadline. It resets no shared budget and establishes no training allowance.
+The [dated scheduler record](../history/cpu-alternating-task-2026-12-06.md) retains fake-test
+coverage, independent review and runtime acceptance.

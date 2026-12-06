@@ -170,3 +170,16 @@ Use a new output directory. Retain `owned-bomb-training-support.json`, progress 
 The fixed four-case preflight stops on its first failed witness without a substitute map or
 automatic retry. See the [support contract](../../docs/game/cpu-learning-bridge.md#first-training-fixture-support-preflight).
 Support on this fixture grants no training allowance or generalization claim.
+
+## Compose alternating tasks
+
+`AlternatingOwnedBombTaskEnv(factory)` in `cpu_learning.alternating_task` alternates the two
+accepted prefixes on actual resets. `factory(prelude_id)` must return a fresh configured
+`OwnedBombSkillEnv`, with primitive accounting inside it. The scheduler finalizes the old child
+before creating another, preserves its local generation and clocks, and adds a run-level episode
+ID. Factory failures must clean their construction resources before returning control.
+
+See the [scheduler contract](../../docs/game/cpu-learning-bridge.md#inactive-alternating-task-scheduler)
+for failure ownership and maintained vector-autoreset behavior. No factory, trainer, optimizer,
+evaluation or checkpoint runner is wired here. Tests use fake children; an extra automatic reset
+still incurs the next child's prelude and must be charged by any future collector.

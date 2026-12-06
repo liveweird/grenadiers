@@ -43,9 +43,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The earlier trace exposes twelve alternating movements, then 65 strategic refusals beginning
     before the rival bomb appears. [Exact native candidate inspection](docs/history/cpu-candidate-coverage-2026-12-06.md)
     identifies a better-scoring existing south approach omitted by fallback-only enumeration.
-    Test shared-budget competition with completed ordinary moves, native held-three progress and
-    a small fixed development comparison before retaining a policy change. Other windows/action
-    families remain untested; do not infer inherent unavoidability or bomb causality.
+    [Shared-budget competition](docs/history/cpu-approach-competition-2026-12-06.md) proves native
+    progress but trades the protected Reactive win for a draw while curing the Hard70 loss;
+    eight-case score stays unchanged and work increases. Retain v1.3.55 and stop this broad
+    optional-competition change. Further work needs a distinct, bounded strategy or action
+    representation hypothesis, preserving known wins, safety and budget behavior. Other
+    windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

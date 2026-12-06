@@ -82,11 +82,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Revisit learning through a separately measured action abstraction, visible-progress reward
     or curriculum variant. The larger raw-PPO tranche is stopped; item/mob/four-player curriculum
     remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
-    Current delivery: an inactive, immutable command-program compiler with shared Python/native
-    conformance cases, at most twelve updates and one initial Bomb request. Preserve the existing
-    ten-action environment/checkpoint interpretation. Finish representation and interoperability
-    before considering a separately identified action-space variant; no training or activation
-    is part of this slice.
+    Next bounded delivery: a separately identified, fixed twelve-update program vocabulary and
+    adapter, followed by one training-free exploration screen on existing development maps.
+    Preserve the existing ten-action environment/checkpoint interpretation, primitive observations
+    and exchange accounting. Compare equal engine-time caps and report the changed action prior;
+    no further PPO run, reward change or live activation is part of this slice.
   - Promote search, learned policy or a hybrid only after held-out improvement within the
     runtime budget. Retain the best measured search variant and frozen Hard70, ordinary validated
     inputs, fair observations and accepted-input replay. Do not tune against cold held-out maps.

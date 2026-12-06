@@ -15,13 +15,13 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.70 release](releases.md#v1370--2026-12-06).
-The [native intent-fixture record](history/cpu-native-intent-fixtures-2026-12-06.md) documents
-the keyboard/CPU replacement mismatch, continuous-motion regression and 167 passing experimental
-Core tests in debug/release/Linux. Strict lint/format/repository, image/security and deployed
-Compose checks pass, with exact config/binary/asset identity. Unchanged default/native server,
-dependency, frontend/browser/Kubernetes evidence is explicitly reused. Numerical resource
-acceptance remains pending; live Hard70 is unchanged.
+The canonical release record is [v1.3.71 release](releases.md#v1371--2026-12-06).
+The [learning-command record](history/cpu-learning-commands-2026-12-06.md) documents the inactive
+compiler, shared native cases, early stopping and exact replay. Python's 53 tests, native session
+debug/release/Linux tests, strict lint/format/repository and independent reviews pass. Fresh image,
+deployed Compose and security checks pass; all eleven assets remain unchanged. Other default/server,
+dependency, frontend/browser and Kubernetes evidence is explicitly reused. Numerical resource
+acceptance remains pending; live Hard70 and the learning action space are unchanged.
 
 ## Historical fragment compatibility
 

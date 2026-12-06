@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.75 — 2026-12-06
+
+- Add a separately identified, footprint-aware reference control for the inactive bomb-survival task, with exact public position decoding and bounded observation-conditioned escape.
+
 ## 1.3.74 — 2026-12-06
 
 - Add an inactive public-observation bomb-survival task with charged native preludes and fixed positive/negative controls, keeping task success separate from match outcomes and live CPU behavior.

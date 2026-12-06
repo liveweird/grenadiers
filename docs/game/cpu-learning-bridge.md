@@ -292,3 +292,41 @@ no additional training allowance.
 
 See the [dated task record](../history/cpu-owned-bomb-skill-2026-12-06.md) for native results
 and the distinction between center-cell entry, full-footprint clearance and survival.
+
+## Full-footprint reference control
+
+`owned-bomb-clearance-control-v1` is a separate, training-free reference controller for the
+unchanged `owned-bomb-survival-v1` task. It uses `m1-public-footprint-v1`: a 15×13 board,
+1024 units per cell and a 320-unit half-footprint. The frozen two-move experiment retains
+its own identity and failed evidence. Idle negative action patterns are intentionally reused
+under the new manifest; they do not supply previously uncollected results for that experiment.
+
+Read the current fair frame from the adapter's float32, 3177-value history. Recover integer coordinates only
+within the frozen float32 encoder's conservative rounding bound, `denominator * 2^-24`
+(less than 0.001 native unit). Require exact float32 re-encoding, whole-body board bounds,
+a living actor and agreement between the decoded center cell and the living-own plane.
+Reject unsupported positions; raw float comparisons at tangency are insufficient.
+
+For `east-bomb`, escape South until the actor's top clears spawn cell `(1,1)`:
+`ownY - 320 >= 2048`. For `south-bomb`, escape East until `ownX - 320 >= 2048`.
+The orthogonal footprint must remain inside the spawn corridor `[1024,2048]`, so its center
+must be in `[1344,1728]`. This establishes geometric separation from that one cell, not
+general safety from all hazards.
+
+Inspect actual fresh, completed boundaries. While uncleared, select the declared perpendicular
+straight program, with at most three escape programs. Failure to clear after the third ends
+the case immediately. After clearance, select idle and recheck corridor/clearance at every
+fresh nonending boundary; losing clearance fails. A stale native terminal pose cannot establish
+clearance or survival. Positive task success requires both a clearance witness and the separate
+public lifecycle witness. Native loss/interruption and erroneous negative credit stop collection.
+
+The opt-in checker has four separately named east/south positive/negative cases on development
+map 11, simulation 101/opponent 31. Preserve the same native binary, charged prelude, 360-update
+case limit, 480 primitive reservations and 120-second process-group watchdog. The case limit
+does not fabricate native truncation or a result. Retain normalized coordinates, decoded integer
+positions, margins, decisions and escape counts so independent review can reconstruct the
+controller. Freeze the new identity and executed source before its single invocation; retain
+incomplete failures without a seed/geometry substitution or automatic further run.
+
+This reference control changes no policy input, reward, optimizer, native gameplay or live AI.
+Training-cohort support, optimizer allowance and playing-strength evaluation remain separate.

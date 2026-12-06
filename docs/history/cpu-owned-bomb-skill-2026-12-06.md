@@ -30,4 +30,64 @@ positive witness stops collection and retains incomplete evidence.
 The observer's twelve focused tests pass. Independent static review finds no actionable
 defects in decoder domain checks, immutable facts/progress, exact generation/clock validation,
 request cancellation/rearming, terminal handling or completed-boundary timing. Wrapper/native
-integration requires its separate verification; the observer review alone establishes none.
+integration is covered separately below; the observer review alone establishes none.
+
+## Source and regression verification
+
+Verified source: `60b8b021b2d213798f1c73abfd5f4a46ff1f5a94`.
+All 117 optional Python tests pass on Python 3.12.14 in 1.633 seconds; repository, line-limit
+and diff checks pass. The focused skill suite has 25 tests. Independent source review is clear.
+Review corrected early/partial cap acceptance, lost failed-reset diagnostics, missing adjacent
+bomb evidence, discarded actual task outputs and inexact native-loss reward validation.
+Meaningful RED/GREEN logs and the full suite are retained under `target/cpu-owned-bomb74/`.
+
+The seven new Python files remain below 400 lines each. Three focused commits separate the
+observer, task wrapper, and checker/documentation. Existing trainers and checkpoint loaders
+retain their original contracts. The full regression suite includes its existing scalar SGD
+guard unit test; no policy optimizer step or `.learn()` call is introduced or executed.
+
+## Native result: first positive fails; collection stopped
+
+The single invocation uses the preserved native source
+`402bf31131093332566cf51907a2d88553e83e78`, binary SHA-256
+`e4be65bd709faa81056e868b1368e5979c2a3c5c7ebf3bf5febef970dfb0d4fa`.
+The first intended positive control, `east-bomb-positive`, loses at native update 217 after
+73 primitive exchanges/reservations. Its 72-update prelude passes: actual return pose is
+approximately `(1372,1536)`, own count is 1, and adjacent cell `(2,1)` has bomb-plane value
+`0.8075000047683716`. Two South programs enter target cell `(1,2)` at update 90 and finish at
+96 with pose approximately `(1536,2292)`. Idle follows; count never reaches zero.
+
+The observer grants no lifecycle success. The final natural loss produces raw reward `-1`
+and discounted reward `-1` at primitive offset zero. Terminal alive/count fields remain stale;
+native ending flags correctly prevent credit. Native close verifies exact shadow/Replay43
+and an empty queue, with process return code 0. The parent records incomplete exit 125 in
+0.14625820799847133 seconds, without timeout or a remaining process-group kill.
+
+Only **one of four** planned cases has evidence. The two negative controls and South positive
+did not run. No retry, geometry/seed sweep, map-80 preflight, training, checkpoint or held-out
+evaluation follows. This is a correctly stopped negative research result, **not accepted native
+task conformance**, a positive reward witness or a training/strength signal. The progress key
+`accepted` denotes a structurally accepted evidence row, including its failed outcome.
+
+Independent review verifies source/native hashes, parent/worker/progress agreement, all 73
+contiguous exchanges and 13 actual policy steps. A separate stdlib-only audit reconstructs
+observer state and exact rewards from public records, using the same interpreter. Retained
+artifacts are under `target/cpu-owned-bomb74/measurement/`:
+
+- Final report SHA-256: `ac2db0ccc0cd432455cd503be8238e993da31e40a67bc785abc9b80229575d38`.
+- Worker result and progress hashes are recorded alongside the independent audit.
+
+## Offline geometric diagnosis
+
+Frozen native rules define a 320-unit half-footprint and positive-area cell overlap. At
+`(1536,2292)`, the actor extends upward to 1972, overlapping row 1's bottom edge at 2048 by
+approximately **76 units**. Clearing cell `(1,1)` requires `y >= 2368`; center entry into row 2
+is insufficient. Turn alignment consumes the same movement budget: two nine-moving-update
+programs supply 920 units, but correcting x from 1372 to 1536 consumes 164, leaving 756 South
+movement. Both the first endpoint 1832 and final endpoint 2292 match the recorded public trace.
+
+The adjacent bomb's encoded remaining fuse is approximately 145 updates; `72 + 145 = 217`
+matches the loss clock. Standard blast propagation and full-footprint flame damage are consistent
+with this explanation. The trace lacks flame/damage-event vectors, so it does not establish the
+actual killing source or exclude another cause. No new episode is needed to calculate this
+clearance limitation. Preserve the failed identity before any separately decided control design.

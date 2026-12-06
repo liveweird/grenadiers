@@ -289,3 +289,6 @@ native updates per case and one 120-second process-group watchdog, charging ever
 Finalize/replay every case. Retain and stop on a failed prelude or positive witness; no geometry
 or seed sweep follows. This validates a task interface, not learning or match strength, and grants
 no additional training allowance.
+
+See the [dated task record](../history/cpu-owned-bomb-skill-2026-12-06.md) for native results
+and the distinction between center-cell entry, full-footprint clearance and survival.

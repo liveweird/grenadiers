@@ -70,7 +70,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     profiling project. The [history-work verification](docs/history/cpu-history-work-2026-12-06.md)
     bounds current charged top-level history work below the unchanged allowance and checks reset,
     recovery and maximum collections; invocation maxima remain distinct from cumulative work.
-    The next bounded slice is strategic/stall diagnosis on the existing development cases, preserving
+    Strategic/stall diagnosis remains restricted to existing development cases, preserving
     the retained best source/binary and earlier bounded-intervention limits. Resource acceptance
     remains pending; elapsed phases and process RSS alone do not establish resource parity.
     Monitor the high strategic-refusal rate
@@ -82,6 +82,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Revisit learning through a separately measured action abstraction, visible-progress reward
     or curriculum variant. The larger raw-PPO tranche is stopped; item/mob/four-player curriculum
     remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
+    Current delivery: an inactive, immutable command-program compiler with shared Python/native
+    conformance cases, at most twelve updates and one initial Bomb request. Preserve the existing
+    ten-action environment/checkpoint interpretation. Finish representation and interoperability
+    before considering a separately identified action-space variant; no training or activation
+    is part of this slice.
   - Promote search, learned policy or a hybrid only after held-out improvement within the
     runtime budget. Retain the best measured search variant and frozen Hard70, ordinary validated
     inputs, fair observations and accepted-input replay. Do not tune against cold held-out maps.

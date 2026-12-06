@@ -1,0 +1,81 @@
+{
+  "cases": [
+    {
+      "name": "stop_without_bomb",
+      "segments": [{ "movement": "stop", "chunks": 1 }],
+      "bombOnStart": false,
+      "actions": [0, 0]
+    },
+    {
+      "name": "north_without_bomb",
+      "segments": [{ "movement": "north", "chunks": 1 }],
+      "bombOnStart": false,
+      "actions": [1, 0]
+    },
+    {
+      "name": "east_straight_without_bomb",
+      "segments": [{ "movement": "east", "chunks": 2 }],
+      "bombOnStart": false,
+      "actions": [2, 2, 0]
+    },
+    {
+      "name": "south_turn_without_bomb",
+      "segments": [
+        { "movement": "south", "chunks": 1 },
+        { "movement": "east", "chunks": 1 }
+      ],
+      "bombOnStart": false,
+      "actions": [3, 2, 0]
+    },
+    {
+      "name": "west_three_segment_bound_without_bomb",
+      "segments": [
+        { "movement": "west", "chunks": 1 },
+        { "movement": "north", "chunks": 1 },
+        { "movement": "east", "chunks": 1 }
+      ],
+      "bombOnStart": false,
+      "actions": [4, 1, 2, 0]
+    },
+    {
+      "name": "stop_with_bomb",
+      "segments": [{ "movement": "stop", "chunks": 2 }],
+      "bombOnStart": true,
+      "actions": [5, 0, 0]
+    },
+    {
+      "name": "north_three_chunk_bound_with_bomb",
+      "segments": [{ "movement": "north", "chunks": 3 }],
+      "bombOnStart": true,
+      "actions": [6, 1, 1, 0]
+    },
+    {
+      "name": "east_then_south_with_bomb",
+      "segments": [
+        { "movement": "east", "chunks": 2 },
+        { "movement": "south", "chunks": 1 }
+      ],
+      "bombOnStart": true,
+      "actions": [7, 2, 3, 0]
+    },
+    {
+      "name": "south_then_west_with_bomb",
+      "segments": [
+        { "movement": "south", "chunks": 1 },
+        { "movement": "west", "chunks": 2 }
+      ],
+      "bombOnStart": true,
+      "actions": [8, 4, 4, 0]
+    },
+    {
+      "name": "west_wait_then_north_with_bomb",
+      "segments": [
+        { "movement": "west", "chunks": 1 },
+        { "movement": "stop", "chunks": 1 },
+        { "movement": "north", "chunks": 1 }
+      ],
+      "bombOnStart": true,
+      "actions": [9, 0, 1, 0]
+    }
+  ]
+}

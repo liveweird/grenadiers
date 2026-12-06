@@ -106,3 +106,26 @@ ten-action interpretation. They are not wired to this interface. A future runner
 primitive exchanges and actual updates; PPO's macro `num_timesteps` is not that budget unit.
 Current acceptance uses fake environments, untrained inference/save/reload and rollout-buffer
 checks, without `.learn()` or policy optimizer steps.
+
+## Inactive bomb-survival task
+
+`OwnedBombSkillEnv(program_env, prelude_id="east-bomb")` provides a separate public-observation
+skill task; `south-bomb` is its mirrored prelude. Each reset executes and charges 72 native
+updates before returning the actual post-prefix frame. Native and policy clocks, task success
+and native game outcomes remain separate. See the
+[skill contract](../../docs/game/cpu-learning-bridge.md#inactive-owned-bomb-survival-skill).
+
+The opt-in conformance checker uses the same preserved native executable as the exploration
+screen. It runs exactly four fixed positive/negative controls, with no training or seed search:
+
+```sh
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/check_owned_bomb_skill.py \
+  --run --engine-binary target/cpu-action-program71/bridge-server-tests \
+  --engine-provenance target/cpu-action-program71/bridge-provenance.json \
+  --output target/cpu-owned-bomb-conformance
+```
+
+Use a new output directory. Retain the report, public traces and worker log together. A failed
+prelude or positive witness stops the check; do not retry with different geometry or seeds.
+Exit 124 means deadline; 125 means incomplete conformance. Success demonstrates this bounded
+task interface, not learned strength or permission to extend the training pilot.

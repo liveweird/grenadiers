@@ -233,3 +233,59 @@ optimizer or run `check_training.py`, which deliberately trains three short real
 This establishes technical compatibility only. Idle remains legal and sparse terminal rewards
 may still favor idling; neither the exploration screen nor this interface justifies a new PPO
 tranche. Aggregate pilot accounting and a distinct justified trial remain separate decisions.
+
+## Inactive owned-bomb-survival skill
+
+`owned-bomb-survival-v1` is a separate task, not a game-win reward or trained opponent. Its pure
+observer reads only legitimate public history: own living-cell plane, own live-bomb count,
+actual clocks and own requested Bomb inputs. Count feature `1574` represents an integer count
+from 0 to 8, divided by eight; the living-own plane is `features[975:1170]`. Retain constant-sized
+generation/count/window state.
+
+After initial clock 0, require fresh deltas from 1 to 3. Missing, duplicate, regressing or wrong-generation
+observations invalidate the witness until reset. Arm after observing a positive own count; a later zero
+starts the empty window. Require thirty actual consecutive zero-count updates. A positive count
+or any new Bomb request cancels the window; after a request, require a fresh positive observation
+again. A rejected or unseen request cannot create credit. Evaluate success only at a completed
+macro boundary with a fresh living actor; never latch it midway through a macro or credit native
+ending frames, which may retain stale features. This identifies no bomb and proves no placement,
+causality or general safety against other hazards.
+
+The optional skill wrapper composes `ProgramEnvironment` directly, using the shared transition
+history/copy/reward helpers. Native reset begins at zero, then executes six charged, replayed
+programs. `east-bomb` is `(2,2,2,8,4,4)`; `south-bomb` is `(3,3,3,5,1,1)`. These are two mirrored
+tasks: an adjacent east bomb cues South escape, while a south bomb cues East escape.
+
+Require seventy-two actual prelude updates, a fresh living actor near corner center `(1536,1536)`
+(within 256 per axis), own count 1 and the expected adjacent visible bomb. Refuse an unsupported
+prelude; never adjust pose, substitute a seed or assume exact movement symmetry. Reset returns
+the actual post-prefix frame, duplicated with zero requested-program history for the same 3177-value
+input layout. Preserve observer prelude history. Native clock remains 72; policy elapsed time
+starts at zero separately. The remaining 10728 updates stay aligned to full programs.
+Accept cap truncation only after a full four-primitive, twelve-update program at native 10800;
+an early or partial truncation closes collection without returning a transition.
+
+Keep task/native facts separate: objective/prelude IDs, task termination/success/outcome/reward,
+native termination/censoring/outcome, actual clocks and policy elapsed time. Native outcome is
+unresolved until a natural result. Skill success may end an unfinished native game; the next
+reset must finalize that prefix with exact shadow/Replay43. Native loss may fail the task; native
+win/draw before the witness is an interruption, never skill success. Preserve cap censoring and
+collection errors. Temporal task reward is `.995**3` for full-boundary success, the actual
+primitive-offset penalty for native loss, and zero for interrupted/censored/running tasks.
+
+Reset/step diagnostics retain bounded relevant public traces (24/at most 4 primitive records)
+for independent observer replay. Reset diagnostics also retain the expected adjacent cell and
+the actual bomb-plane value checked by the prelude guard. `failure_diagnostics()` preserves
+the available public records and this witness when collection raises; the checker records
+native finalization alongside the failure. Case artifacts retain each actual task reward,
+termination flag and observer progress. These diagnostics are not policy features. Matching checkpoint ABI does not
+certify this task's objective, prelude or training provenance.
+
+Native conformance is exactly four fixed cases on development map 11, simulation 101/opponent 31:
+each prelude followed by two perpendicular escape programs then idle, and each prelude followed
+only by idle. Positive controls require actual target-cell entry, the lifecycle witness and native
+survival; negative controls require no skill success and an honest native outcome. Use at most 360
+native updates per case and one 120-second process-group watchdog, charging every primitive.
+Finalize/replay every case. Retain and stop on a failed prelude or positive witness; no geometry
+or seed sweep follows. This validates a task interface, not learning or match strength, and grants
+no additional training allowance.

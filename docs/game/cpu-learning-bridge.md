@@ -330,3 +330,5 @@ incomplete failures without a seed/geometry substitution or automatic further ru
 
 This reference control changes no policy input, reward, optimizer, native gameplay or live AI.
 Training-cohort support, optimizer allowance and playing-strength evaluation remain separate.
+The [dated control record](../history/cpu-clearance-control-2026-12-06.md) retains the fixed
+native results, independent audit and runtime acceptance.

@@ -95,11 +95,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     76 units of footprint overlap with the blast row. Collection stops with one of four planned
     cases, no lifecycle success and no accepted native conformance. Preserve that frozen failure;
     do not retry its controls, run the other cases or proceed to the conditional map-80 preflight.
-    Deliver the separately decided [full-footprint reference control](docs/history/cpu-clearance-control-2026-12-06.md):
-    inspect actual whole-body clearance after each macro, permit at most three escape programs,
-    then idle/recheck. Preserve v1.3.74's failure and explicitly identify the reused idle-negative
-    patterns under the new manifest. Require independent source review before one new frozen
-    invocation; stop on its first failed witness, without a geometry/seed sweep or automatic retry.
+    The separately decided [full-footprint reference control](docs/history/cpu-clearance-control-2026-12-06.md)
+    passes all four development controls with independently reconstructed geometry, lifecycle and
+    rewards. Preserve v1.3.74's failure and the explicit reuse of idle-negative patterns.
+    Next bounded delivery: one training-support preflight on canonical `trainingMaps[0] == 80`,
+    with the unchanged accepted controller/task, fixed seeds and a new experiment manifest.
+    Validate cohort bytes before collection, retain defaults and old evidence identities, and
+    stop on the first failure without a substitute map or automatic retry. A pass establishes
+    support on that single training fixture only; no optimizer allowance follows.
     Preserve legacy environments/checkpoints and primitive budget accounting.
     Further training still needs a distinct justified proposal and aggregate pilot accounting;
     no fresh two-hour allowance, reward change or live activation is assumed.

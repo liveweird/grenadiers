@@ -103,6 +103,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.78 — 2026-12-06
+
+Add the inactive native-task assembly factory, with deferred process creation, shared budget
+and clean-finalization gate. The [dated record](history/cpu-native-task-factory-2026-12-06.md)
+retains source, cancellation-safe cleanup regressions and runtime acceptance.
+
+- Verified source `e0c7c27ece4e4274b112ee2ebe7d46dc4c4492e8`; follow-up documentation only.
+- All 152 optional Python tests, repository gates and independent source review pass.
+- Actual wrapper assembly is tested with fake engines; no native factory reset/integration,
+  model or policy optimizer run is claimed.
+- Fresh image/Compose/security checks pass, with eleven unchanged assets and zero fixable
+  HIGH/CRITICAL; the full scan retains seventeen unfixed HIGH/CRITICAL findings.
+- Unchanged checks are explicitly reused. Live Hard70 and existing trainers remain unchanged.
+
 ## v1.3.77 — 2026-12-06
 
 Add the inactive alternating-task scheduler, with explicit child ownership and maintained

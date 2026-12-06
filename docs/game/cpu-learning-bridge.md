@@ -409,3 +409,5 @@ The caller supplies the shared primitive budget; child resets still execute and 
 ordinary preludes. Factory assembly does not establish a source-wide trial deadline, complete
 pilot, real factory/scheduler integration or optimizer permission. The proposed integration
 precheck must verify that composition before any learning trial.
+The [dated factory record](../history/cpu-native-task-factory-2026-12-06.md) retains fake-test
+coverage, independent review and runtime acceptance.

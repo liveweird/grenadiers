@@ -103,6 +103,19 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.70 — 2026-12-06
+
+Correct native CPU fixture direction replacement while retaining motion and manual ordering.
+The [dated record](history/cpu-native-intent-fixtures-2026-12-06.md) binds the regression, tests,
+actual image/config/server bytes, scans and Compose deployment.
+
+- Verified source `5b8728014f5a6932da9b3f1d30260c8d617a1aa1`; follow-up documentation only.
+- Experimental Core debug/release/Linux: 167 passed each; strict lint/format/repository checks
+  and independent review pass. No live policy or frontend change.
+- Exact accepted image is deployed on localhost:8085 with diagnostics enabled and eleven
+  unchanged served assets. Required vulnerability gate passes; the full scan records seventeen
+  unfixed HIGH/CRITICAL findings and zero secrets. Unchanged coverage is explicitly reused.
+
 ## v1.3.69 — 2026-12-06
 
 Verify cumulative Search history work across top-level decisions, including failure plus re-anchor.

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.70 — 2026-12-06
+
+- Correct native CPU regression inputs so revisiting a direction replaces held keys without resetting movement, matching the live input adapter.
+
 ## 1.3.69 — 2026-12-06
 
 - Verify cumulative Search history work across top-level decisions, including recovery and maximum validated collections, without changing policy or limits.

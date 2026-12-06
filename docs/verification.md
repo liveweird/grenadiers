@@ -15,13 +15,13 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.69 release](releases.md#v1369--2026-12-06).
-The [dated history-work record](history/cpu-history-work-2026-12-06.md) distinguishes cumulative
-charged history from invocation maxima, with an independent source bound and checked reset,
-recovery and maximum-collection regressions. Host debug/release/Linux, strict lint/format/repository,
-image/security and deployed Compose checks pass. Unchanged Python/resource captures, default/
-native CPU, dependency, frontend/browser/Kubernetes evidence is explicitly reused. Numerical
-resource acceptance remains pending; live Hard70 is unchanged.
+The canonical release record is [v1.3.70 release](releases.md#v1370--2026-12-06).
+The [native intent-fixture record](history/cpu-native-intent-fixtures-2026-12-06.md) documents
+the keyboard/CPU replacement mismatch, continuous-motion regression and 167 passing experimental
+Core tests in debug/release/Linux. Strict lint/format/repository, image/security and deployed
+Compose checks pass, with exact config/binary/asset identity. Unchanged default/native server,
+dependency, frontend/browser/Kubernetes evidence is explicitly reused. Numerical resource
+acceptance remains pending; live Hard70 is unchanged.
 
 ## Historical fragment compatibility
 

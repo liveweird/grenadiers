@@ -19,8 +19,9 @@ Independent review closed incorrect position/cell counting, malformed-case accep
 cleanup acceptance, fake completion semantics and fabricated reset observations. Final validation
 checks the exact seed-derived primitive/program prefixes, completions, Stop exposure and wrapper
 counters. Both arms have separate summaries; additive cell totals are labeled episode sums.
-All 75 isolated Python tests, repository gates, line limits and diff checks pass. No optimizer
-or real training runs are part of this release.
+All 75 isolated Python tests, repository gates, line limits and diff checks pass. The exploration
+screen performs no optimization or PPO training. The full suite retains the existing scalar SGD
+deadline-guard test; it does not train a policy.
 
 ## One fixed development screen
 

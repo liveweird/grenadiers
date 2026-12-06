@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.71 — 2026-12-06
+
+- Add inactive, bounded command programs for learning experiments, with shared Python/native conformance cases and one-shot Bomb requests; keep live AI and the ten-action bridge unchanged.
+
 ## 1.3.70 — 2026-12-06
 
 - Correct native CPU regression inputs so revisiting a direction replaces held keys without resetting movement, matching the live input adapter.

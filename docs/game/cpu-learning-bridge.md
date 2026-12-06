@@ -89,3 +89,33 @@ The first policy may use two consecutive feature vectors plus one-hot previous r
 Requested input history is not proof of admission or physical placement. Keep policy inference
 work (including encoder/history and network multiply-accumulates), timing and guard suppression
 visible. A tiny MLP is an experiment, not evidence that these features or weights are sufficient.
+
+## Bounded command programs
+
+The inactive `cpu_learning.action_program` tooling represents short requested command sequences;
+it does not change Gymnasium's ten-action space, bridge v1, checkpoints, rewards or live CPUs.
+`Movement` uses the existing values Stop=0, North=1, East=2, South=3, West=4.
+`Segment(movement, chunks)` and `ActionProgram(segments, bomb_on_start=False)` are immutable.
+Segments must be a tuple containing one to three `Segment` values. Each duration is an integer
+from one to three; booleans are invalid durations. The sum must not exceed three chunks.
+Movement must be a `Movement` member and the bomb flag a boolean. Invalid constructor inputs
+raise `ValueError`. Stop segments permit a deliberate wait.
+
+`ActionProgram.compile()` returns a tuple of existing primitive action IDs. It repeats each
+movement for its chunk count, adds five to the first action only when `bomb_on_start` is true,
+and always appends a final Stop action. Thus every program contains two to four actions and
+requests at most one Bomb, with a maximum of twelve running updates. For example,
+East for two chunks followed by South for one, with an initial Bomb, compiles to `(7, 2, 3, 0)`.
+Compilation is deterministic and has no engine, observation, reward or policy access.
+
+Send each compiled action through an ordinary step exchange, inspect its resulting observation,
+and stop immediately on either `terminated` or `truncated`; never send later chunks after either
+flag. An exchange may advance fewer than three updates. Compilation neither executes a program
+nor certifies escape, admission, bomb placement or safety. A later policy integration needs a
+separate action-space identity and evaluation contract.
+
+The shared cases in `server/src/game/rooms/roster_owner/cpu_challenger_action_program_cases.json`
+bind Python compilation to native session conformance. Python tests cover validation, bounds,
+mapping and immutability; Rust tests exercise the declared primitives through ordinary native
+admission, early stopping, exact shadow/Replay43 verification and queue cleanup. Run the Python
+suite with the isolated interpreter described in the [learning tools](../../experiments/cpu-learning/README.md).

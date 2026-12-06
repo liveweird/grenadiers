@@ -103,6 +103,19 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.71 — 2026-12-06
+
+Add inactive bounded command programs for learning tools, preserving bridge v1, existing
+checkpoints and live Hard70. The [dated record](history/cpu-learning-commands-2026-12-06.md)
+documents shared Python/native cases, early stopping, replay and runtime acceptance.
+
+- Verified source `402bf31131093332566cf51907a2d88553e83e78`; follow-up documentation only.
+- Python 53 tests, native session debug/release/Linux nine each, and Linux compiler eight pass.
+  Strict lint/format/repository and independent reviews pass; unchanged checks are reused.
+- Exact Compose image/health/readiness and all eleven unchanged served assets pass. Required image
+  vulnerability gate passes; the full scan retains seventeen unfixed HIGH/CRITICAL findings.
+- No learning activation, training or playing-strength claim.
+
 ## v1.3.70 — 2026-12-06
 
 Correct native CPU fixture direction replacement while retaining motion and manual ordering.

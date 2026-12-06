@@ -129,3 +129,25 @@ Use a new output directory. Retain the report, public traces and worker log toge
 prelude or positive witness stops the check; do not retry with different geometry or seeds.
 Exit 124 means deadline; 125 means incomplete conformance. Success demonstrates this bounded
 task interface, not learned strength or permission to extend the training pilot.
+
+## Inspect full-footprint reference controls
+
+`check_owned_bomb_clearance.py` uses the separately identified
+`owned-bomb-clearance-control-v1` protocol. It requests perpendicular movement until the
+measured full footprint clears the threatened spawn cell, with at most three escape programs,
+then idles and rechecks clearance. Its negative controls reuse the idle action patterns under
+the new manifest. The prior two-move experiment retains its failed identity and evidence.
+
+```sh
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/check_owned_bomb_clearance.py \
+  --run --engine-binary target/cpu-action-program71/bridge-server-tests \
+  --engine-provenance target/cpu-action-program71/bridge-provenance.json \
+  --output target/cpu-clearance-conformance
+```
+
+Use a new output directory and retain `owned-bomb-clearance.json`, progress and worker logs.
+Keep the fixed map, seeds, case order, 360 native updates per case, 480 primitive reservations
+and 120-second watchdog; there are no tuning knobs.
+The [reference-control contract](../../docs/game/cpu-learning-bridge.md#full-footprint-reference-control)
+defines integer position decoding, corridor bounds and failure rules. This controller supplies
+no policy training, training-map acceptance or general safety guarantee.

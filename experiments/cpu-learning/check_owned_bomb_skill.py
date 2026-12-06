@@ -91,7 +91,12 @@ def failure_record(
     }
 
 
-def run_worker(binary: Path, provenance_path: Path, output: Path) -> dict[str, Any]:
+def run_worker(
+    binary: Path, provenance_path: Path, output: Path, *,
+    manifest_builder=case_manifest, report_builder=build_report,
+    identity_builder=_source_identity, controller_factory=None,
+    decorate_row=None, accept_row=None,
+) -> dict[str, Any]:
     from cpu_learning.budget import PilotBudget
     from cpu_learning.control import BudgetedEnv
     from cpu_learning.environment import GrenadiersEnv
@@ -109,11 +114,11 @@ def run_worker(binary: Path, provenance_path: Path, output: Path) -> dict[str, A
         parent_deadline_monotonic=float(os.environ["GRENADIERS_PILOT_DEADLINE_MONOTONIC"]),
         parent_deadline_wall=float(os.environ["GRENADIERS_PILOT_DEADLINE_WALL"]),
     )
-    identity = _source_identity(provenance, provenance_path)
+    identity = identity_builder(provenance, provenance_path)
     rows = []
     failures = []
     with (output / "progress.jsonl").open("x") as progress:
-        for case in case_manifest():
+        for case in manifest_builder():
             engine = RustEngine(command)
             fixed = {
                 "arenaSeed": ARENA_SEED,
@@ -140,19 +145,25 @@ def run_worker(binary: Path, provenance_path: Path, output: Path) -> dict[str, A
             last_info = None
             finalized = False
             finalization = None
+            controller = controller_factory(case) if controller_factory else None
+            clearance_boundaries = []
             try:
-                _, reset_info = env.reset()
+                observation, reset_info = env.reset()
                 trace.extend(reset_info["publicTrace"])
                 initial_public = reset_info["initialPublicFacts"]
                 prefix_witness = reset_info["prefixWitness"]
                 selections = 0
+                if controller is not None:
+                    from cpu_learning.owned_bomb_clearance import decision_evidence
+                    decision = controller.reset(observation, reset_info["nativeRunningUpdates"])
+                    clearance_boundaries.append(decision_evidence(decision))
                 while reset_info["nativeRunningUpdates"] < CASE_UPDATE_CAP:
                     action = (
+                        decision.action if controller is not None else
                         case["escapeProgramId"]
-                        if case["control"] == "positive" and selections < 2
-                        else 0
+                        if case["control"] == "positive" and selections < 2 else 0
                     )
-                    _, reward, terminated, truncated, last_info = env.step(action)
+                    observation, reward, terminated, truncated, last_info = env.step(action)
                     selections += 1
                     trace.extend(last_info["publicTrace"])
                     policy_steps.append({
@@ -169,12 +180,19 @@ def run_worker(binary: Path, provenance_path: Path, output: Path) -> dict[str, A
                     })
                     if len(policy_steps) > 24:
                         raise RuntimeError("case exceeded its bounded policy-step count")
-                    if case["targetCell"] is not None:
+                    if case.get("targetCell") is not None:
                         target_entered = target_entered or any(
-                            _cell(item) == case["targetCell"]
+                            _cell(item) == case.get("targetCell")
                             for item in last_info["publicTrace"]
                         )
                     reset_info = last_info
+                    if controller is not None and not (
+                            last_info["nativeTerminated"] or last_info["nativeTruncated"]):
+                        decision = controller.advance(
+                            observation, last_info["nativeRunningUpdates"],
+                            native_ending=False,
+                        )
+                        clearance_boundaries.append(decision_evidence(decision))
                     if terminated or truncated:
                         break
                 env.close()
@@ -222,10 +240,17 @@ def run_worker(binary: Path, provenance_path: Path, output: Path) -> dict[str, A
                     "engineEvidence": summary,
                     "policySteps": policy_steps,
                 }
+                if controller is not None:
+                    row["clearanceBoundaries"] = clearance_boundaries
+                    row["clearanceWitnessed"] = controller.clearance_witnessed
+                if decorate_row is not None:
+                    decorate_row(row, case)
                 rows.append(row)
                 progress.write(json.dumps({"accepted": row}, allow_nan=False) + "\n")
                 progress.flush()
-                if case["control"] == "positive" and not (
+                if accept_row is not None:
+                    accept_row(row, case)
+                elif case["control"] == "positive" and not (
                         row["taskSucceeded"] and row["targetCellEntered"]
                         and row["ownBombLifecycleWitnessed"] and row["ownAlive"]):
                     raise RuntimeError("positive owned-bomb witness failed")
@@ -239,13 +264,15 @@ def run_worker(binary: Path, provenance_path: Path, output: Path) -> dict[str, A
                     case["caseId"], error, initial_public, trace, diagnostics,
                     _engine_finalization(engine), policy_steps,
                 )
+                if controller is not None:
+                    failure["clearanceBoundaries"] = clearance_boundaries
                 failures.append(failure)
                 progress.write(json.dumps({"failure": failure}) + "\n")
                 progress.flush()
                 break
-    if _source_identity(provenance, provenance_path) != identity:
+    if identity_builder(provenance, provenance_path) != identity:
         failures.append({"error": "checker source identity changed during execution"})
-    return build_report(rows, failures, identity)
+    return report_builder(rows, failures, identity)
 
 
 def _worker_main(args: argparse.Namespace) -> int:

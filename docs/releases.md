@@ -103,6 +103,21 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.75 — 2026-12-06
+
+Add the separately identified full-footprint reference controller for the unchanged inactive
+bomb-survival task. The [dated record](history/cpu-clearance-control-2026-12-06.md) preserves
+the distinct hypothesis, exact four-case results, public-trace audit and runtime evidence.
+
+- Verified source `00f8eea95c85033ff932f3d03aa3afbaaa938fa3`; follow-up documentation only.
+- All 131 optional Python tests, repository gates and independent source/data reviews pass.
+- All four fixed development controls pass: both positives witness clearance and lifecycle
+  survival; both idle negatives lose without task credit. The v1.3.74 failure stays frozen.
+- Fresh image/Compose/security checks pass, with eleven unchanged assets and zero fixable
+  HIGH/CRITICAL findings; the full scan retains seventeen unfixed HIGH/CRITICAL findings.
+- Unchanged checks are explicitly reused. No training-map support, optimizer allowance,
+  learned strength, held-out evaluation or live AI improvement is claimed.
+
 ## v1.3.74 — 2026-12-06
 
 Add an inactive public bomb-lifecycle observer, charged-prefix task and fail-closed native

@@ -62,3 +62,5 @@ Separate [historical earlier-window](../history/cpu-earlier-movement-2026-12-06.
 [exact candidate-inspection](../history/cpu-candidate-coverage-2026-12-06.md) records retain their
 overlays and results against the retained best Search source. They do not change the default
 capture/evaluation contract above.
+The [approach-competition experiment](../history/cpu-approach-competition-2026-12-06.md) separately
+records its native movement witness and fixed development comparison.

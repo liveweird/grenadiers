@@ -1,0 +1,487 @@
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -195,0 +196,21 @@
++    if !occupied
++        && allow_approach_turn
++        && !exhausted
++        && let Some(root) = best
++        && root.proposal.intent.manual.is_none()
++        && let Ok(approach) = super::approach_turn::search_programs(
++            observation,
++            scene,
++            &empty,
++            execution_tick,
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        )
++        && approach.score > root.score
++    {
++        best = Some(approach);
++    }
+--- /dev/null
++++ b/core/src/cpu/experimental/approach_competition_native_tests.rs
+@@ -0,0 +1,370 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{ManualIntent, MovementIntent, WorkBudget};
++use crate::game::{
++    Arena, CellId, Direction, InputAction, PickupKind, Position, SeatId, SeatInput, SpeedLevel,
++    State, Terrain, Tick, World,
++};
++
++use super::foreign_escape_tests::{actor, observe, stopped_history};
++use super::{NoPlan, OwnAdmission, TacticalScene, decide};
++
++const OWN: SeatId = SeatId::One;
++const RIVAL: SeatId = SeatId::Two;
++
++#[test]
++fn shared_budget_competition_selects_the_existing_progressing_south_turn() {
++    let (observed, mut history, mut state) = authored_8778_witness();
++    let scene = TacticalScene::new(&observed, &history, &mut WorkBudget::new(8_192)).unwrap();
++    let decision = decide(
++        &observed,
++        &history,
++        Tick(8_779),
++        &mut WorkBudget::new(65_536),
++    );
++    let proposal = decision
++        .proposal
++        .expect("authored witness has a completed move");
++    history
++        .admitted(OwnAdmission {
++            key: history.key(),
++            execution_tick: Tick(8_779),
++            movement: Some(proposal.intent.movement),
++            bomb_accepted: proposal.intent.manual == Some(ManualIntent::Bomb),
++        })
++        .unwrap();
++    let before = state.actors()[OWN.index()].position();
++    let before_distance = manhattan(before, state.actors()[RIVAL.index()].position());
++    let mut active = Some(Direction::East);
++    let detonation = apply_publication_three(
++        &mut state,
++        &mut active,
++        proposal.intent.movement,
++        proposal.intent.manual == Some(ManualIntent::Bomb),
++        false,
++    );
++    let after = state.actors()[OWN.index()].position();
++    let after_distance = manhattan(after, state.actors()[RIVAL.index()].position());
++
++    assert_eq!(scene.residual, 48);
++    assert_eq!(
++        (
++            state.actors()[OWN.index()].bomb_capacity(),
++            state.actors()[OWN.index()].bomb_range(),
++            state.actors()[RIVAL.index()].bomb_capacity(),
++            state.actors()[RIVAL.index()].bomb_range(),
++        ),
++        (2, 3, 7, 4)
++    );
++    assert_eq!(
++        proposal.intent.movement,
++        MovementIntent::Direction(Direction::South)
++    );
++    assert_eq!(proposal.intent.manual, None);
++    assert_eq!(after, Position { x: 7_680, y: 2_677 });
++    assert!(after_distance < before_distance);
++    assert_eq!(detonation, None);
++    assert!(state.world().bombs().is_empty());
++    assert!(decision.diagnostics.work_spent <= 65_536);
++}
++
++#[test]
++fn insufficient_extra_budget_keeps_the_completed_root_candidate() {
++    let (observed, history, _) = authored_8778_witness();
++    let decision = decide(
++        &observed,
++        &history,
++        Tick(8_779),
++        &mut WorkBudget::new(35_355),
++    );
++    let proposal = decision
++        .proposal
++        .expect("completed west root survives approach exhaustion");
++
++    assert_eq!(
++        proposal.intent.movement,
++        MovementIntent::Direction(Direction::West)
++    );
++    assert_eq!(proposal.intent.manual, None);
++    assert!(decision.diagnostics.work_spent <= 35_355);
++}
++
++#[test]
++fn sustained_competition_leaves_the_cell_and_makes_native_net_progress() {
++    let (mut observed, mut history, mut state) = authored_8778_witness();
++    let start = state.actors()[OWN.index()].position();
++    let target = state.actors()[RIVAL.index()].position();
++    let initial_distance = manhattan(start, target);
++    let mut active = Some(Direction::East);
++    let mut physical_plants = 0;
++    let mut first_flame_expiry = None;
++    let mut checkpoint_progress = None;
++    for publication in 0..120 {
++        let execution_tick = Tick(observed.parts().tick.0 + 1);
++        let mut work = WorkBudget::new(65_536);
++        let decision = decide(&observed, &history, execution_tick, &mut work);
++        history.remember_decision(&decision);
++        let proposal = match decision.proposal {
++            Ok(proposal) => Some(proposal),
++            Err(NoPlan::UnconfirmedStop) => None,
++            Err(error) => panic!("authored sustained competition refused: {error:?}"),
++        };
++        let movement = proposal.map_or(MovementIntent::Stop, |proposal| proposal.intent.movement);
++        let requested_plant =
++            proposal.is_some_and(|proposal| proposal.intent.manual == Some(ManualIntent::Bomb));
++        let detonation = apply_publication_three(
++            &mut state,
++            &mut active,
++            movement,
++            requested_plant,
++            publication == 0,
++        );
++        let bomb_accepted = detonation.is_some();
++        first_flame_expiry = first_flame_expiry.or_else(|| {
++            detonation.map(|tick| Tick(tick.0.checked_add(30).expect("ordinary flame expiry")))
++        });
++        history
++            .admitted(OwnAdmission {
++                key: history.key(),
++                execution_tick,
++                movement: Some(movement),
++                bomb_accepted,
++            })
++            .unwrap();
++        observed = observe(&state, OWN);
++        let mut history_work = WorkBudget::new(8_192);
++        history.observe(&observed, &mut history_work).unwrap();
++        physical_plants += usize::from(bomb_accepted);
++
++        assert_eq!(bomb_accepted, requested_plant);
++        assert!(state.actors()[OWN.index()].alive());
++        assert!(work.spent() <= 65_536);
++        assert!(history_work.spent() <= 8_192);
++
++        if publication == 11 {
++            let checkpoint = state.actors()[OWN.index()].position();
++            let checkpoint_distance = manhattan(checkpoint, target);
++            checkpoint_progress = Some(initial_distance.saturating_sub(checkpoint_distance));
++            assert_ne!(checkpoint.cell(), start.cell());
++            assert!(checkpoint_progress.is_some_and(|progress| progress >= 512));
++            assert_eq!(state.world().bombs().len(), physical_plants);
++        }
++        if first_flame_expiry.is_some_and(|expiry| state.tick() >= expiry) {
++            break;
++        }
++    }
++    assert!(state.actors()[OWN.index()].alive());
++    if let Some(flame_expiry) = first_flame_expiry {
++        assert!(state.tick() >= flame_expiry);
++        assert!(
++            state
++                .public_view()
++                .flames
++                .iter()
++                .all(|flame| flame.expires_at > flame_expiry)
++        );
++    } else {
++        assert_eq!(state.tick(), Tick(9_138));
++        assert_eq!(physical_plants, 0);
++        assert!(state.world().bombs().is_empty());
++        assert!(state.public_view().flames.is_empty());
++    }
++    assert_eq!(checkpoint_progress, Some(850));
++}
++
++fn authored_8778_witness() -> (crate::cpu::Observation, super::History, State) {
++    let mut state = recorded_state(
++        8_766,
++        Position { x: 7_680, y: 2_393 },
++        Direction::South,
++        Position { x: 9_728, y: 4_042 },
++        Direction::North,
++    );
++    collect_recorded_inventory(&mut state);
++    let initial = observe(&state, OWN);
++    let mut history = stopped_history(&initial);
++    history
++        .admitted(OwnAdmission {
++            key: history.key(),
++            execution_tick: Tick(8_775),
++            movement: Some(MovementIntent::Direction(Direction::South)),
++            bomb_accepted: false,
++        })
++        .unwrap();
++    state
++        .step(&[
++            SeatInput {
++                seat: OWN,
++                action: InputAction::Press(Direction::South),
++            },
++            SeatInput {
++                seat: RIVAL,
++                action: InputAction::Press(Direction::North),
++            },
++        ])
++        .unwrap();
++    history
++        .observe(&observe(&state, OWN), &mut WorkBudget::new(8_192))
++        .unwrap();
++    history
++        .admitted(OwnAdmission {
++            key: history.key(),
++            execution_tick: Tick(8_776),
++            movement: Some(MovementIntent::Direction(Direction::East)),
++            bomb_accepted: false,
++        })
++        .unwrap();
++    apply_recorded_prefix(&mut state);
++    let observed = observe(&state, OWN);
++    history
++        .observe(&observed, &mut WorkBudget::new(8_192))
++        .unwrap();
++    (observed, history, state)
++}
++
++fn collect_recorded_inventory(state: &mut State) {
++    let own_cell = state.actors()[OWN.index()].position().cell().unwrap();
++    let rival_cell = state.actors()[RIVAL.index()].position().cell().unwrap();
++    for index in 0..8 {
++        if index < 2 {
++            state.insert_test_pickup(
++                own_cell,
++                if index == 0 {
++                    PickupKind::BombCapacity
++                } else {
++                    PickupKind::BlastRange
++                },
++            );
++        }
++        state.insert_test_pickup(
++            rival_cell,
++            if index < 6 {
++                PickupKind::BombCapacity
++            } else {
++                PickupKind::BlastRange
++            },
++        );
++        state.step(&[]).unwrap();
++    }
++}
++
++fn apply_recorded_prefix(state: &mut State) {
++    for offset in 0..3 {
++        let inputs = if offset == 0 {
++            vec![
++                SeatInput {
++                    seat: OWN,
++                    action: InputAction::Press(Direction::East),
++                },
++                SeatInput {
++                    seat: OWN,
++                    action: InputAction::Release(Direction::South),
++                },
++            ]
++        } else {
++            Vec::new()
++        };
++        state.step(&inputs).unwrap();
++    }
++}
++
++fn apply_publication_three(
++    state: &mut State,
++    active: &mut Option<Direction>,
++    movement: MovementIntent,
++    plant: bool,
++    stop_rival: bool,
++) -> Option<Tick> {
++    let execution_tick = Tick(state.tick().0 + 1);
++    let new = match movement {
++        MovementIntent::Direction(direction) => Some(direction),
++        MovementIntent::Stop => None,
++    };
++    for offset in 0..3 {
++        let mut inputs = Vec::new();
++        if offset == 0 {
++            if new != *active {
++                if let Some(direction) = new {
++                    inputs.push(SeatInput {
++                        seat: OWN,
++                        action: InputAction::Press(direction),
++                    });
++                }
++                if let Some(old) = *active {
++                    inputs.push(SeatInput {
++                        seat: OWN,
++                        action: if new.is_some() {
++                            InputAction::Release(old)
++                        } else {
++                            InputAction::Clear
++                        },
++                    });
++                }
++                *active = new;
++            }
++            if stop_rival {
++                inputs.push(SeatInput {
++                    seat: RIVAL,
++                    action: InputAction::Clear,
++                });
++            }
++            if plant {
++                inputs.push(SeatInput {
++                    seat: OWN,
++                    action: InputAction::PlaceBomb,
++                });
++            }
++        }
++        state.step(&inputs).unwrap();
++    }
++    let owner = state.actors()[OWN.index()].id();
++    state
++        .world()
++        .bombs()
++        .values()
++        .find(|bomb| bomb.owner() == owner && bomb.placed_at() == execution_tick)
++        .and_then(|bomb| bomb.detonates_at())
++}
++
++fn recorded_state(
++    tick: u64,
++    own_position: Position,
++    own_heading: Direction,
++    rival_position: Position,
++    rival_heading: Direction,
++) -> State {
++    let template = super::tests::observation(tick);
++    let mut terrain: [Terrain; crate::game::arena::ARENA_CELL_COUNT] =
++        template.parts().arena.terrain.clone().try_into().unwrap();
++    for cell in [
++        CellId::new(6, 2),
++        CellId::new(8, 2),
++        CellId::new(6, 4),
++        CellId::new(8, 4),
++    ] {
++        terrain[usize::from(cell.row) * usize::from(crate::game::arena::ARENA_WIDTH)
++            + usize::from(cell.column)] = Terrain::Wall;
++    }
++    let arena = Arena::new(
++        terrain,
++        [CellId::new(6, 1), CellId::new(8, 1)]
++            .into_iter()
++            .collect::<BTreeSet<_>>(),
++        [CellId::new(1, 1), CellId::new(13, 11)],
++    )
++    .unwrap();
++    State::new_at_tick(
++        super::model_differential_tests::rules(&template),
++        World::new(arena),
++        [
++            actor(1, OWN, own_position, own_heading, SpeedLevel::Base),
++            actor(2, RIVAL, rival_position, rival_heading, SpeedLevel::Two),
++        ],
++        Tick(tick),
++    )
++    .unwrap()
++}
++
++fn manhattan(left: Position, right: Position) -> u32 {
++    left.x.abs_diff(right.x) + left.y.abs_diff(right.y)
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -134,0 +135,2 @@
++mod approach_competition_native_tests;
++#[cfg(test)]
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_approach_comparison_tests.rs
+@@ -0,0 +1,76 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::game::SeatId;
++
++use super::{Focal, LeagueCase, ReferenceProfile, cases::development_cases};
++
++const PREFIX: &str = "GRENADIERS_CPU_APPROACH_COMPARISON=";
++
++fn selected_cases() -> Vec<LeagueCase> {
++    development_cases()
++        .into_iter()
++        .filter(|case| {
++            case.focal == Focal::Search
++                && case.simulation_seed == 101
++                && matches!(
++                    (case.arena_seed, case.focal_seat),
++                    (17 | 29, SeatId::One) | (37 | 43, SeatId::Two)
++                )
++                && matches!(
++                    case.reference,
++                    ReferenceProfile::Hard70 | ReferenceProfile::AggressiveReactive
++                )
++        })
++        .collect()
++}
++
++#[test]
++fn approach_comparison_pins_eight_existing_development_cases() {
++    let cases = selected_cases();
++    let actual = cases
++        .iter()
++        .map(|case| {
++            (
++                case.arena_seed,
++                super::seat_name(case.focal_seat),
++                case.reference.identity(),
++            )
++        })
++        .collect::<BTreeSet<_>>();
++    let expected = [(17, "one"), (29, "one"), (37, "two"), (43, "two")]
++        .into_iter()
++        .flat_map(|(arena, seat)| {
++            [
++                ReferenceProfile::Hard70,
++                ReferenceProfile::AggressiveReactive,
++            ]
++            .into_iter()
++            .map(move |reference| (arena, seat, reference.identity()))
++        })
++        .collect::<BTreeSet<_>>();
++    assert_eq!(cases.len(), 8);
++    assert_eq!(actual, expected);
++    assert!(
++        cases
++            .iter()
++            .all(|case| case.focal_seed == 47 && case.reference_seed == 31)
++    );
++}
++
++#[test]
++#[ignore = "opt-in eight-case development comparison; no held-out or promotion claim"]
++fn selected_eight_case_approach_comparison() {
++    let cases = selected_cases();
++    assert_eq!(cases.len(), 8);
++    for case in cases {
++        let report = super::run(case, super::LEAGUE_UPDATE_CAP)
++            .expect("fixed development approach comparison");
++        assert!(report.shadow_exact && report.replay_exact);
++        assert!(!report.censored);
++        assert_eq!(report.cpu_actions, 0);
++        assert!(report.empty_cpu_provenance);
++        assert_eq!(report.pending_queue_after_drain, 0);
++        assert_eq!(report.outstanding_controllers, 0);
++        println!("{PREFIX}{}", serde_json::to_string(&report).unwrap());
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -6,0 +7,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_approach_comparison_tests.rs"]
++mod approach_comparison_tests;

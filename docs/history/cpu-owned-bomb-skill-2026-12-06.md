@@ -91,3 +91,25 @@ matches the loss clock. Standard blast propagation and full-footprint flame dama
 with this explanation. The trace lacks flame/damage-event vectors, so it does not establish the
 actual killing source or exclude another cause. No new episode is needed to calculate this
 clearance limitation. Preserve the failed identity before any separately decided control design.
+
+## Runtime acceptance
+
+Accepted Linux arm64 image:
+`sha256:4d52acdaca3977da2dcd695674ccb8e2c4503511ccfc396a05d12652ad8fe067`.
+Server SHA-256: `f6d8c35efcb918bd68acf1853c6bf9eca6f8439d0cf17a30d8f6b64fb3682ceb`.
+The fresh production build and hardened non-root preview pass health/readiness and all eleven
+asset comparisons against v1.3.73. Pinned normative Trivy reports zero fixable HIGH/CRITICAL;
+the separate full scan retains sixteen HIGH and one CRITICAL unfixed vulnerabilities and zero
+secrets. Full-scan exit 0 does not mean zero vulnerabilities.
+
+Compose on localhost:8085 uses that exact image with diagnostics enabled. Deployed image,
+server bytes, health/readiness and all eleven served assets match acceptance; v1.3.73 remains
+available for rollback. The owned preview, source archive and extraction containers are removed.
+Logs/exported assets remain under `target/cpu-owned-bomb74-runtime/`; deployed proof is
+`target/cpu-owned-bomb74-deployed.json`.
+
+Rust behavior, APIs, frontend and third-party dependency graphs remain unchanged apart from
+local product versions. Reuse v1.3.73's scoped Rust/Linux, dependency, frontend/browser and
+Kubernetes evidence. New optional Python tooling is verified in its supported macOS environment;
+no Linux Gymnasium/PyTorch validation is claimed. Runtime acceptance does not turn the failed
+native control into accepted task conformance or authorize training.

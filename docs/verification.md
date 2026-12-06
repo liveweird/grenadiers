@@ -15,13 +15,14 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.71 release](releases.md#v1371--2026-12-06).
-The [learning-command record](history/cpu-learning-commands-2026-12-06.md) documents the inactive
-compiler, shared native cases, early stopping and exact replay. Python's 53 tests, native session
-debug/release/Linux tests, strict lint/format/repository and independent reviews pass. Fresh image,
-deployed Compose and security checks pass; all eleven assets remain unchanged. Other default/server,
-dependency, frontend/browser and Kubernetes evidence is explicitly reused. Numerical resource
-acceptance remains pending; live Hard70 and the learning action space are unchanged.
+The canonical release record is [v1.3.72 release](releases.md#v1372--2026-12-06).
+The [fixed-program record](history/cpu-program12-exploration-2026-12-06.md) documents the inactive
+adapter, strict result checks and one sixteen-episode exploration screen. All 75 optional Python
+tests, repository gates and independent source/data reviews pass. Fresh image, Compose and security
+checks pass; all eleven assets remain unchanged. Rust/Linux, dependency, frontend/browser and
+Kubernetes evidence is explicitly reused. Both arms lose all eight cases; no strength or training
+extension is claimed. Numerical resource acceptance remains pending; live Hard70 and existing
+learning environments/checkpoints are unchanged.
 
 ## Historical fragment compatibility
 

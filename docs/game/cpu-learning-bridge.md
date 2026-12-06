@@ -119,3 +119,67 @@ bind Python compilation to native session conformance. Python tests cover valida
 mapping and immutability; Rust tests exercise the declared primitives through ordinary native
 admission, early stopping, exact shadow/Replay43 verification and queue cleanup. Run the Python
 suite with the isolated interpreter described in the [learning tools](../../experiments/cpu-learning/README.md).
+
+## Program12-v1 exploration contract
+
+`program12-v1` is a separate, optional action abstraction. Its ordered vocabulary contains 25
+programs: idle; four straight directions without Bomb; those four with an initial Bomb; eight
+perpendicular turns without Bomb; those eight with an initial Bomb. Direction order is North,
+East, South, West. Turn order is North→East, North→West, East→North, East→South, South→East,
+South→West, West→North, West→South. Straights use three movement chunks; turns use two root
+chunks then one turn chunk. Idle uses three Stop chunks. All append the compiler's final Stop.
+Freeze the ordered compiled-action table and its SHA-256 over compact JSON arrays, without
+whitespace. Every full program advances twelve updates through four ordinary exchanges.
+
+The optional `ProgramEnvironment` wraps the primitive environment, with any evidence/budget
+wrappers inside it. It is not a Gymnasium training adapter. Existing `ProposalHistory`,
+`EvidenceEnv` and `BudgetedEnv` cannot be placed outside it unchanged: they assume ten actions
+and three-update steps. Existing environments, trainers and checkpoint loaders remain unchanged;
+ten-action checkpoints have no interpretation in this vocabulary.
+
+`reset()` returns the primitive fair observation and information. `step(program_id)` returns a
+`ProgramStep` with final `observation`, raw `reward`, `terminated`, `truncated`, `elapsed_updates`,
+`completed` and a tuple of `primitives`. Each primitive record contains its `action`, resulting
+`observation`, raw `reward`, flags, `running_updates`, `physical_tick` and `elapsed_updates`.
+Only the unchanged 1576-value fair vector is an observation; diagnostic records are not policy
+features. Invalid program IDs raise `ValueError` without dispatch, close or state change.
+
+Inspect every primitive response. Running-update and physical-tick counters must be nonnegative
+integers, with zero running updates at reset. For each primitive, both counter deltas must equal
+its `elapsed_updates`, from one to three. Program elapsed time is their sum. A short nonterminal,
+nontruncated advance is invalid. Stop immediately on either ending flag or an error. Reset or
+post-dispatch engine/protocol/counter/budget errors close and poison the owned environment;
+subsequent reset/step calls cannot touch it. Close is idempotent. Ordinary episode endings permit
+a new reset before close. A program is completed only after four primitives and twelve updates,
+never merely after an interrupted prefix.
+
+Raw terminal outcome remains distinct from future discounted return. A later learner must use
+actual duration K, not assume a partial program lasts twelve updates: for legacy γ=.995 per
+three updates, δ=γ^(1/3), continuation discount is δ^K, with primitive rewards discounted by
+their preceding elapsed-update offsets. Full programs have γ^4 continuation discount. Partial
+truncation needs an actual-duration bootstrap; unchanged fixed-γ PPO cannot consume this
+interface directly. This slice adds no optimizer integration or reward shaping.
+
+The opt-in exploration screen compares uniform primitive and uniform program sampling on the
+eight canonical development maps, simulation seed 101, opponent seed 31 and independent policy
+RNG seed 1001. Reset the policy RNG for each paired case. Run sixteen episodes total, each with
+a 1200-update cap, under one 120-second process-group watchdog. Reserve and count every primitive
+exchange; engine-update caps, not macro selections, determine the paired time allowance.
+Preserve natural results versus censoring. The parent writes the top-level result, including
+incomplete runs. `complete=true` and exit 0 require exactly one record per arm for every fixed map,
+matching seeds/cap and successful native finalization. Deadline exits 124; other incomplete runs
+exit 125. Kill the worker/engine process group on expiry. Preserve partial records without a
+complete paired aggregate. No alternate maps, rotations, sweep, training or held-out use is included.
+
+Report actual updates, primitive exchanges, program selections/completions, action frequencies,
+mandatory final-Stop requests and Bomb requests per engine update. Compare recipient-position
+changes and distinct observed own cells only after three-update exchanges with neither ending
+flag. Count excluded ending and short/partial samples separately; a terminal frame may retain
+the pre-result observation and must not add a sampled cell. These are
+sampled movement facts, not universal stalls, useful bombing or strength evidence. Retain the
+vocabulary, native finalization result and raw case records. Keep `nativeEngine` binary identity
+and provenance-file hash/content separate from `pythonSources`, which hashes the new screen,
+adapter, compiler and every executed helper. Legacy checkpoint/PPO screening manifests do not
+describe this variant. The changed
+sampling prior is part of the result, not a controlled-away detail. A future training proposal
+must first reconcile aggregate pilot time; a new watchdog does not grant another two hours.

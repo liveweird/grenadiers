@@ -8,14 +8,19 @@ from typing import Never
 import gymnasium as gym
 import numpy as np
 
-from .environment import FEATURE_SIZE, ProtocolError
+from .environment import ProtocolError
 from .program_environment import ACTION_SPACE_ID, ProgramEnvironment, ProgramStep
+from .program_transition import (
+    HISTORY_ID,
+    HISTORY_SIZE,
+    PRIMITIVE_GAMMA,
+    aggregate_program_reward,
+    combine_macro_history,
+    copy_fair_frame,
+)
 
 
-HISTORY_ID = "program12-history-v1"
-HISTORY_SIZE = 2 * FEATURE_SIZE + 25
 UPDATE_CAP = 10_800
-PRIMITIVE_GAMMA = 0.995
 
 
 class ProgramTrainingEnv(gym.Env[np.ndarray, int]):
@@ -52,13 +57,13 @@ class ProgramTrainingEnv(gym.Env[np.ndarray, int]):
             if not isinstance(info, Mapping) or type(info.get("runningUpdates")) is not int \
                     or info["runningUpdates"] != 0:
                 raise ProtocolError("Program12 training reset must start at update zero")
-            current = self._fair_copy(observation)
+            current = copy_fair_frame(observation)
         except Exception as error:
             self._fail_closed(error)
         self._previous = current.copy()
         self._running_updates = 0
         self._active = True
-        return self._history(current, None), {
+        return combine_macro_history(None, current, None), {
             "actionSpaceId": ACTION_SPACE_ID,
             "historyId": HISTORY_ID,
         }
@@ -75,12 +80,12 @@ class ProgramTrainingEnv(gym.Env[np.ndarray, int]):
         try:
             result = self.program_env.step(program_id)
             self._validate_transition(result)
-            current = self._fair_copy(result.observation)
-            reward = self._aggregate_reward(result)
+            current = copy_fair_frame(result.observation)
+            reward = aggregate_program_reward(result)
         except Exception as error:
             self._fail_closed(error)
 
-        observation = self._history(current, program_id)
+        observation = combine_macro_history(self._previous, current, program_id)
         self._previous = current.copy()
         self._running_updates += result.elapsed_updates
         if result.terminated or result.truncated:
@@ -118,30 +123,6 @@ class ProgramTrainingEnv(gym.Env[np.ndarray, int]):
             pass
         elif not full or next_updates >= UPDATE_CAP:
             raise ProtocolError("nonterminal transitions must be complete below the cap")
-
-    @staticmethod
-    def _aggregate_reward(result: ProgramStep) -> float:
-        preceding_updates = 0
-        reward = 0.0
-        for primitive in result.primitives:
-            reward += (PRIMITIVE_GAMMA ** (preceding_updates / 3)) * primitive.reward
-            preceding_updates += primitive.elapsed_updates
-        return reward
-
-    def _history(self, current: np.ndarray, program_id: int | None) -> np.ndarray:
-        previous = current if self._previous is None else self._previous
-        requested = np.zeros(25, dtype=np.float32)
-        if program_id is not None:
-            requested[program_id] = 1
-        return np.concatenate((previous, current, requested), dtype=np.float32)
-
-    @staticmethod
-    def _fair_copy(observation) -> np.ndarray:
-        copied = np.asarray(observation, dtype=np.float32)
-        if copied.shape != (FEATURE_SIZE,) or not np.isfinite(copied).all() \
-                or (copied < -1).any() or (copied > 1).any():
-            raise ProtocolError("program boundary observation is not a fair feature vector")
-        return copied.copy()
 
     def _fail_closed(self, error: Exception) -> Never:
         self._active = False

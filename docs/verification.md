@@ -15,14 +15,14 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.72 release](releases.md#v1372--2026-12-06).
-The [fixed-program record](history/cpu-program12-exploration-2026-12-06.md) documents the inactive
-adapter, strict result checks and one sixteen-episode exploration screen. All 75 optional Python
-tests, repository gates and independent source/data reviews pass. Fresh image, Compose and security
-checks pass; all eleven assets remain unchanged. Rust/Linux, dependency, frontend/browser and
-Kubernetes evidence is explicitly reused. Both arms lose all eight cases; no strength or training
-extension is claimed. Numerical resource acceptance remains pending; live Hard70 and existing
-learning environments/checkpoints are unchanged.
+The canonical release record is [v1.3.73 release](releases.md#v1373--2026-12-06).
+The [aligned-cap record](history/cpu-program12-learning-interface-2026-12-06.md) documents the
+inactive Gym/policy interface, temporal rewards, maintained-library fake-environment checks and
+checkpoint serialization fixes. All 92 optional Python tests, repository gates and independent
+source review pass. Fresh image/Compose/security checks pass; all eleven assets remain unchanged.
+Rust/Linux, dependency, frontend/browser and Kubernetes evidence is explicitly reused. No policy
+training or strength/resource acceptance is claimed. Live Hard70 and existing trainers/checkpoint
+loaders remain unchanged.
 
 ## Historical fragment compatibility
 

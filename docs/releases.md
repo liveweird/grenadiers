@@ -103,6 +103,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.73 — 2026-12-06
+
+Add the inactive aligned-cap Gym interface and fresh Program12 PPO factory, without training or
+live AI changes. The [dated record](history/cpu-program12-learning-interface-2026-12-06.md)
+documents temporal rewards, bootstrap/history checks, checkpoint fixes and runtime acceptance.
+
+- Verified source `deacfacc0c81efc4c06636b066df55193a9506b5`; follow-up documentation only.
+- All 92 optional Python tests, repository gates and independent source review pass. New tests
+  use fake environments/untrained policies; unchanged evidence is explicitly reused.
+- Fresh image/Compose/security checks pass, with eleven unchanged assets and zero fixable
+  HIGH/CRITICAL findings. The full scan retains seventeen unfixed HIGH/CRITICAL findings.
+- Existing trainer, worker, checkpoint loader and live Hard70 remain unchanged. No policy
+  optimizer run, training extension, held-out use or strength/resource acceptance is claimed.
+
 ## v1.3.72 — 2026-12-06
 
 Add the inactive Program12 vocabulary, primitive-accounted adapter and one fixed exploration

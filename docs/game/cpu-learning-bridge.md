@@ -183,3 +183,53 @@ adapter, compiler and every executed helper. Legacy checkpoint/PPO screening man
 describe this variant. The changed
 sampling prior is part of the result, not a controlled-away detail. A future training proposal
 must first reconcile aggregate pilot time; a new watchdog does not grant another two hours.
+
+## Inactive aligned-cap PPO interface
+
+`ProgramTrainingEnv` is an optional Gymnasium interface above `ProgramEnvironment`, with primitive
+budget/evidence wrappers inside the program executor. It accepts only the 10800-update cap,
+starting at update zero. The existing trainer, worker, checkpoint loader, history wrapper and
+ten-action environment remain unchanged; this interface is not wired into them.
+
+Its history schema is `program12-history-v1`: previous and current macro-boundary fair vectors
+plus a 25-value previous-requested-program one-hot, totaling 3177 values. Reset duplicates the
+initial fair frame and clears the requested-program history. Program IDs are integral scalars,
+including NumPy integers; reject booleans and out-of-range values before dispatch, then convert
+valid IDs to Python `int` for the executor. Diagnostic information never enters policy features.
+
+Every nonterminal transition and every accepted truncation must complete four primitives and
+twelve updates. Truncation must occur at the configured full cap and retain the actual final
+3177-value observation for bootstrapping. Reject partial truncation rather than invent duration.
+Natural termination may end earlier and has zero bootstrap. Propagate mid-program budget or
+protocol failure as failed collection, close the environment and produce no macro sample.
+
+For primitive rewards rᵢ with preceding elapsed updates Kᵢ, return
+`Σ (.995 ** (Kᵢ / 3)) * rᵢ`, preserving raw terminal outcome separately in diagnostic information.
+This is temporal aggregation of existing rewards, not shaping. A terminal outcome in the first,
+second, third or fourth primitive has weight 1, .995, .995² or .995³ respectively. PPO uses
+`gamma=.995**4`; full-cap truncation therefore receives the correct twelve-update bootstrap.
+The final observation must precede any vector-environment autoreset.
+
+The fresh CPU-only PPO factory uses identity `program12-ppo-v1`, the existing two 16-unit hidden
+layers per actor/critic, learning rate .0003, entropy coefficient .01 and four epochs. Set
+`gae_lambda=.95**4`, `n_steps=64` and `batch_size=16`. These preserve nominal time decay and the
+legacy 768-/192-update rollout/minibatch spans; they do not make advantages, entropy effects or
+learning trajectories equivalent. Early episode endings shorten actual spans. Macro selections
+cannot replace primitive exchanges as the budget unit.
+
+Checkpoint compatibility metadata must bind the policy/history/action identities, vocabulary
+digest, featureVersion1, 1576 base features, input3177/action25, cap10800 and discount/rollout
+configuration. Validate metadata before loading; reject legacy or mismatched identities and
+shapes. Checkpoint metadata is a compatibility check, not permission to load untrusted files.
+Preserve the existing rule that checkpoints must come from trusted local runs.
+The save/load helpers require `.zip` paths and pair them with `.zip.metadata.json` sidecars.
+Bind the checkpoint SHA-256 before library loading; validate both instantiated model layers and
+the serialized reconstruction recipe before saving and after loading. Each fresh factory must
+receive its own architecture values, without mutable configuration shared between models.
+
+Acceptance uses deterministic fake environments, maintained-library vector/return-buffer checks,
+fresh-policy inference and untrained save/reload checks. Do not call `.learn()`, step a policy
+optimizer or run `check_training.py`, which deliberately trains three short real-engine seeds.
+This establishes technical compatibility only. Idle remains legal and sparse terminal rewards
+may still favor idling; neither the exploration screen nor this interface justifies a new PPO
+tranche. Aggregate pilot accounting and a distinct justified trial remain separate decisions.

@@ -86,3 +86,23 @@ arms, 1200-update episode caps and one 120-second watchdog. `screen.json` distin
 coverage from incomplete or censored cases; retained logs and partial records remain available.
 Exit 124 means deadline; 125 means another incomplete run. Its movement and command-frequency
 results establish neither learned strength nor permission for another training tranche.
+
+## Inactive PPO interface
+
+For an already configured `ProgramEnvironment` with the actual 10800-update cap,
+`ProgramTrainingEnv(program_env)` provides 3177-value macro history and duration-aware rewards.
+Keep primitive budget/evidence wrappers inside `program_env`. See the
+[aligned-cap contract](../../docs/game/cpu-learning-bridge.md#inactive-aligned-cap-ppo-interface).
+
+`cpu_learning.program_policy` exposes `build_program_policy`, `save_program_policy` and
+`load_program_policy` for separately identified, CPU-only models. Checkpoints require an explicit
+`.zip` suffix; the paired `.zip.metadata.json` binds compatibility fields and checkpoint bytes.
+Loading validates metadata/hash before calling PPO and checks the restored model afterward.
+Save rejects a changed architecture or serialization recipe before writing. Load only trusted
+local checkpoints; metadata does not make an untrusted checkpoint safe.
+
+The legacy `train.py`, `worker.py`, `check_training.py` and checkpoint tools retain their original
+ten-action interpretation. They are not wired to this interface. A future runner must account
+primitive exchanges and actual updates; PPO's macro `num_timesteps` is not that budget unit.
+Current acceptance uses fake environments, untrained inference/save/reload and rollout-buffer
+checks, without `.learn()` or policy optimizer steps.

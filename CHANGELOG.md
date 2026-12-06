@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.73 — 2026-12-06
+
+- Add an inactive aligned-cap Gymnasium adapter and separately identified fresh PPO policy factory, with duration-aware rewards and checkpoint compatibility checks; keep training and live AI unchanged.
+
 ## 1.3.72 — 2026-12-06
 
 - Add a separately identified fixed-duration command vocabulary and bounded, training-free exploration screen; preserve legacy learning tools and live CPU behavior.

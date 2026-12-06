@@ -98,11 +98,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The separately decided [full-footprint reference control](docs/history/cpu-clearance-control-2026-12-06.md)
     passes all four development controls with independently reconstructed geometry, lifecycle and
     rewards. Preserve v1.3.74's failure and the explicit reuse of idle-negative patterns.
-    Next bounded delivery: one training-support preflight on canonical `trainingMaps[0] == 80`,
-    with the unchanged accepted controller/task, fixed seeds and a new experiment manifest.
-    Validate cohort bytes before collection, retain defaults and old evidence identities, and
-    stop on the first failure without a substitute map or automatic retry. A pass establishes
-    support on that single training fixture only; no optimizer allowance follows.
+    The [first-training-fixture preflight](docs/history/cpu-training-support-2026-12-06.md)
+    passes all four cases on canonical `trainingMaps[0] == 80`, with unchanged controller/task
+    and independently checked cohort/prerequisite/source identities. This supports that fixture
+    only. Next bounded component: an inactive alternating-task scheduler that finalizes each
+    old native child before creating the next and accounts for automatic-reset preludes.
+    Keep the complete pilot runner, evaluation/optimizer phases and checkpoint provenance as
+    subsequent work; historical budget reconciliation remains unresolved.
     Preserve legacy environments/checkpoints and primitive budget accounting.
     Further training still needs a distinct justified proposal and aggregate pilot accounting;
     no fresh two-hour allowance, reward change or live activation is assumed.

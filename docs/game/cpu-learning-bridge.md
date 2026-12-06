@@ -357,3 +357,5 @@ deadline failure. Retain the incomplete result without another case, substitute 
 retry. A complete result establishes support on this fixed training fixture only. It authorizes
 no optimizer execution, remaining allowance, cohort-wide support or strength claim. The earlier
 cohort proposal conditioned on the failed two-move control remains cancelled.
+The [dated support record](../history/cpu-training-support-2026-12-06.md) retains the fixed
+native results, independent audit and runtime acceptance.

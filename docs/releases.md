@@ -103,6 +103,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.76 — 2026-12-06
+
+Add the first-canonical-training-fixture support preflight for the accepted clearance task.
+The [dated record](history/cpu-training-support-2026-12-06.md) retains cohort/prerequisite
+identities, all four results, independent audit and runtime acceptance.
+
+- Verified source `e69e544869af7fe7d73359f7f2430d35cdb42bdc`; follow-up documentation only.
+- All 137 optional Python tests, repository gates and independent source/data reviews pass.
+- All four fixed map-80 cases pass; east/south positives use two/three escapes. The unchanged
+  task is supported on this single training fixture, without an optimizer or generalization claim.
+- Fresh image/Compose/security checks pass, with eleven unchanged assets and zero fixable
+  HIGH/CRITICAL; the full scan retains seventeen unfixed HIGH/CRITICAL findings.
+- Unchanged checks are explicitly reused; no policy optimizer run or live AI change is claimed.
+
 ## v1.3.75 — 2026-12-06
 
 Add the separately identified full-footprint reference controller for the unchanged inactive

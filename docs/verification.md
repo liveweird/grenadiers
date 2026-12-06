@@ -15,16 +15,15 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.75 release](releases.md#v1375--2026-12-06).
-The [clearance-control record](history/cpu-clearance-control-2026-12-06.md) documents the
-separate observation-conditioned reference control and all four passing development cases.
-All 131 optional Python tests, repository gates and independent source/data reviews pass.
-Public-trace reconstruction verifies full-footprint decisions, lifecycle state, rewards and
-accounting. The prior v1.3.74 failure remains frozen under its original identity. Fresh
-image/Compose/security checks pass with eleven unchanged assets; unchanged Rust/Linux,
-dependency, frontend/browser and Kubernetes evidence is explicitly reused. This establishes
-fixed-fixture task conformance, without training-cohort support, optimizer allowance,
-learned strength/resource acceptance or a live Hard70 change.
+The canonical release record is [v1.3.76 release](releases.md#v1376--2026-12-06).
+The [training-support record](history/cpu-training-support-2026-12-06.md) documents canonical
+first-member selection, prerequisite checks and four passing map-80 cases. All 137 optional
+Python tests, repository gates and independent source/data reviews pass. Public-trace audit
+verifies decisions, lifecycle, rewards and accounting; cohort/source/prerequisite hashes agree.
+This establishes support on one training fixture, without training, cohort-wide validity,
+strength/resource acceptance or a live Hard70 change. Fresh image/Compose/security checks
+pass with eleven unchanged assets; unchanged Rust/Linux, dependency, frontend/browser and
+Kubernetes evidence is explicitly reused.
 
 ## Historical fragment compatibility
 

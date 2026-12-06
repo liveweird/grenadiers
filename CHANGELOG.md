@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.77 — 2026-12-06
+
+- Add an inactive alternating-task scheduler that finalizes each owned child before the next reset, preserves task/native identity, and tests automatic-reset prelude accounting without training.
+
 ## 1.3.76 — 2026-12-06
 
 - Add a fixed first-training-fixture support preflight for the accepted bomb-survival reference control, with canonical cohort and prerequisite validation before native collection.

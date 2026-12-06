@@ -332,3 +332,30 @@ This reference control changes no policy input, reward, optimizer, native gamepl
 Training-cohort support, optimizer allowance and playing-strength evaluation remain separate.
 The [dated control record](../history/cpu-clearance-control-2026-12-06.md) retains the fixed
 native results, independent audit and runtime acceptance.
+
+## First training-fixture support preflight
+
+`owned-bomb-training-support-v1` checks the accepted clearance controller on the first canonical
+training fixture. Keep `owned-bomb-clearance-control-v1`, its geometry, task, reward, ABI and
+preludes unchanged. Use `load_cohorts(CANONICAL_COHORTS)` and its existing content, schema and
+disjointness checks, then require `trainingMaps[0] == 80`. Do not sort, sample or search the list.
+
+The dedicated opt-in checker fixes map 80, simulation 101/opponent 31 and the same native binary.
+It has four new training-support case IDs, ordered east positive/negative then south positive/
+negative. Preserve the three-escape bound, 360 running updates per case, 480 primitive reservations
+and one 120-second process-group watchdog. Expose no map, cohort, seed or budget override.
+
+Validate the canonical cohort and accepted prerequisite references before engine creation in
+parent and worker; recheck source/cohort stability afterward. Bind cohort bytes separately from
+executed Python hashes, including `config.py`. Retain the accepted development source/report/audit
+references, actual map selection, task/geometry identities and all public/reward/finalization
+evidence. Shared runner/report seams preserve earlier CLI defaults and expected fixtures; never
+validate map-80 evidence by temporarily relabeling it as a development case.
+
+Stop on the first unsupported prefix, failed positive, false negative credit, protocol/replay or
+deadline failure. Retain the incomplete result without another case, substitute map or automatic
+retry. A complete result establishes support on this fixed training fixture only. It authorizes
+no optimizer execution, remaining allowance, cohort-wide support or strength claim. The earlier
+cohort proposal conditioned on the failed two-move control remains cancelled.
+The [dated support record](../history/cpu-training-support-2026-12-06.md) retains the fixed
+native results, independent audit and runtime acceptance.

@@ -91,11 +91,21 @@ def failure_record(
     }
 
 
+def _fixed_case(arena_seed: int = ARENA_SEED) -> dict[str, int]:
+    if type(arena_seed) is not int or not 0 <= arena_seed <= 255:
+        raise ValueError("arena_seed must be an integer byte")
+    return {
+        "arenaSeed": arena_seed,
+        "simulationSeed": SIMULATION_SEED,
+        "opponentSeed": OPPONENT_SEED,
+    }
+
+
 def run_worker(
     binary: Path, provenance_path: Path, output: Path, *,
     manifest_builder=case_manifest, report_builder=build_report,
     identity_builder=_source_identity, controller_factory=None,
-    decorate_row=None, accept_row=None,
+    decorate_row=None, accept_row=None, arena_seed: int = ARENA_SEED,
 ) -> dict[str, Any]:
     from cpu_learning.budget import PilotBudget
     from cpu_learning.control import BudgetedEnv
@@ -105,6 +115,7 @@ def run_worker(
     from cpu_learning.program_environment import ProgramEnvironment
     from cpu_learning.transport import RustEngine
 
+    fixed_case = _fixed_case(arena_seed)
     command, provenance = validate_engine(binary, provenance_path)
     if provenance.get("binarySha256") != EXPECTED_BINARY_SHA256:
         raise ValueError("checker requires the frozen v71 native binary")
@@ -120,14 +131,10 @@ def run_worker(
     with (output / "progress.jsonl").open("x") as progress:
         for case in manifest_builder():
             engine = RustEngine(command)
-            fixed = {
-                "arenaSeed": ARENA_SEED,
-                "simulationSeed": SIMULATION_SEED,
-                "opponentSeed": OPPONENT_SEED,
-            }
+            fixed = dict(fixed_case)
             base = GrenadiersEnv(
                 FixedCaseEngine(engine, fixed),
-                arena_seeds=(ARENA_SEED,),
+                arena_seeds=(arena_seed,),
                 update_cap=UPDATE_CAP,
             )
             evidence = EvidenceEnv(base)
@@ -212,7 +219,7 @@ def run_worker(
                 facts = last_info["observerProgress"]
                 row = {
                     **case,
-                    "arenaSeed": ARENA_SEED,
+                    "arenaSeed": arena_seed,
                     "simulationSeed": SIMULATION_SEED,
                     "opponentSeed": OPPONENT_SEED,
                     "updateCap": UPDATE_CAP,
@@ -270,8 +277,13 @@ def run_worker(
                 progress.write(json.dumps({"failure": failure}) + "\n")
                 progress.flush()
                 break
-    if identity_builder(provenance, provenance_path) != identity:
-        failures.append({"error": "checker source identity changed during execution"})
+    try:
+        post_identity = identity_builder(provenance, provenance_path)
+    except BaseException as error:
+        failures.append({"error": f"post-run identity failed: {error!r}"})
+    else:
+        if post_identity != identity:
+            failures.append({"error": "checker source identity changed during execution"})
     return report_builder(rows, failures, identity)
 
 

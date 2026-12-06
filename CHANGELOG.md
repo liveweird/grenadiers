@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.76 — 2026-12-06
+
+- Add a fixed first-training-fixture support preflight for the accepted bomb-survival reference control, with canonical cohort and prerequisite validation before native collection.
+
 ## 1.3.75 — 2026-12-06
 
 - Add a separately identified, footprint-aware reference control for the inactive bomb-survival task, with exact public position decoding and bounded observation-conditioned escape.

@@ -151,3 +151,22 @@ and 120-second watchdog; there are no tuning knobs.
 The [reference-control contract](../../docs/game/cpu-learning-bridge.md#full-footprint-reference-control)
 defines integer position decoding, corridor bounds and failure rules. This controller supplies
 no policy training, training-map acceptance or general safety guarantee.
+
+## Inspect the first training fixture
+
+`check_owned_bomb_training_support.py` fixes canonical `trainingMaps[0] == 80` and uses the
+unchanged accepted clearance controller. It requires the retained v1.3.75 report and independent
+audit at their canonical `target/cpu-clearance-control75/` paths, checking their frozen hashes
+and the canonical cohort before launching an engine. Unit tests use isolated fixtures.
+
+```sh
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/check_owned_bomb_training_support.py \
+  --run --engine-binary target/cpu-action-program71/bridge-server-tests \
+  --engine-provenance target/cpu-action-program71/bridge-provenance.json \
+  --output target/cpu-training-support
+```
+
+Use a new output directory. Retain `owned-bomb-training-support.json`, progress and worker logs.
+The fixed four-case preflight stops on its first failed witness without a substitute map or
+automatic retry. See the [support contract](../../docs/game/cpu-learning-bridge.md#first-training-fixture-support-preflight).
+Support on this fixture grants no training allowance or generalization claim.

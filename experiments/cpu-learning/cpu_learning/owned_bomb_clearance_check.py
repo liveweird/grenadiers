@@ -77,21 +77,36 @@ def case_manifest() -> list[dict[str, Any]]:
 
 
 def build_report(rows: list[dict], failures: list[dict], identity: dict) -> dict:
-    manifest = case_manifest()
+    return _build_report(
+        rows, failures, identity, manifest=case_manifest(), arena_seed=ARENA_SEED,
+        source_files=SOURCE_FILES, experiment_id=None, required_identity={},
+        scope="public M1 footprint clearance conformance; no training or strength claim",
+    )
+
+
+def _build_report(
+    rows: list[dict], failures: list[dict], identity: dict, *,
+    manifest: list[dict[str, Any]], arena_seed: int, source_files: tuple[str, ...],
+    experiment_id: str | None, required_identity: dict[str, Any], scope: str,
+) -> dict:
     errors: list[str] = []
     if [row.get("caseId") for row in rows] != [case["caseId"] for case in manifest]:
         errors.append("exact four-case clearance coverage is required")
     if failures:
         errors.append("case failures were recorded")
-    if not _valid_identity(identity):
+    if not _valid_identity(
+            identity, manifest=manifest, source_files=source_files,
+            experiment_id=experiment_id, required_identity=required_identity):
         errors.append("clearance source and frozen native identity are required")
     total_exchanges = 0
     for row, expected in zip(rows, manifest):
         fixed = {
             **expected, "controlId": CONTROL_ID, "geometryProfileId": GEOMETRY_PROFILE_ID,
-            "arenaSeed": ARENA_SEED, "simulationSeed": SIMULATION_SEED,
+            "arenaSeed": arena_seed, "simulationSeed": SIMULATION_SEED,
             "opponentSeed": OPPONENT_SEED, "updateCap": UPDATE_CAP,
         }
+        if experiment_id is not None:
+            fixed["experimentId"] = experiment_id
         if any(row.get(key) != value for key, value in fixed.items()):
             errors.append(f"{expected['caseId']} fixed identity changed")
         updates, exchanges = row.get("nativeUpdates"), row.get("primitiveExchanges")
@@ -132,7 +147,7 @@ def build_report(rows: list[dict], failures: list[dict], identity: dict) -> dict
             errors.append(f"{expected['caseId']} negative control is dishonest")
     if total_exchanges > GLOBAL_EXCHANGE_CAP:
         errors.append("global primitive exchange bound exceeded")
-    return {
+    result = {
         "schemaVersion": 1, "controlId": CONTROL_ID,
         "geometryProfileId": GEOMETRY_PROFILE_ID, "complete": not errors,
         "contract": control_contract(),
@@ -141,23 +156,31 @@ def build_report(rows: list[dict], failures: list[dict], identity: dict) -> dict
         "limits": {"watchdogSeconds": WATCHDOG_SECONDS,
                    "caseNativeUpdates": CASE_UPDATE_CAP,
                    "globalPrimitiveExchanges": GLOBAL_EXCHANGE_CAP},
-        "scope": "public M1 footprint clearance conformance; no training or strength claim",
+        "scope": scope,
     }
+    if experiment_id is not None:
+        result["experimentId"] = experiment_id
+    return result
 
 
-def _valid_identity(value: Any) -> bool:
+def _valid_identity(
+    value: Any, *, manifest: list[dict[str, Any]], source_files: tuple[str, ...],
+    experiment_id: str | None, required_identity: dict[str, Any],
+) -> bool:
     if not isinstance(value, dict):
         return False
     native, sources = value.get("nativeEngine"), value.get("pythonSources")
     return isinstance(native, dict) \
         and native.get("acceptedBinarySha256") == EXPECTED_BINARY_SHA256 \
         and _digest(native.get("provenanceSha256")) \
-        and isinstance(sources, dict) and set(sources) == set(SOURCE_FILES) \
+        and isinstance(sources, dict) and set(sources) == set(source_files) \
         and all(_digest(item) for item in sources.values()) \
-        and value.get("fixedCases") == case_manifest() \
+        and value.get("fixedCases") == manifest \
         and value.get("controlId") == CONTROL_ID \
         and value.get("geometryProfileId") == GEOMETRY_PROFILE_ID \
-        and value.get("contract") == control_contract()
+        and value.get("contract") == control_contract() \
+        and value.get("experimentId") == experiment_id \
+        and all(value.get(key) == expected for key, expected in required_identity.items())
 
 
 def _digest(value: Any) -> bool:

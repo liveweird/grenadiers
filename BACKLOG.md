@@ -41,9 +41,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Keep the retained best's map-29 loss unresolved: movement-only probes at ticks 8940 and
     [8760](docs/history/cpu-earlier-movement-2026-12-06.md) found no rescue in their tested families.
     The earlier trace exposes twelve alternating movements, then 65 strategic refusals beginning
-    before the rival bomb appears. Use this native witness to investigate candidate progress and
-    refusal before another policy change. Other windows/action families remain untested; do not
-    infer inherent unavoidability, reactive avoidability or self-bomb causality.
+    before the rival bomb appears. [Exact native candidate inspection](docs/history/cpu-candidate-coverage-2026-12-06.md)
+    identifies a better-scoring existing south approach omitted by fallback-only enumeration.
+    Test shared-budget competition with completed ordinary moves, native held-three progress and
+    a small fixed development comparison before retaining a policy change. Other windows/action
+    families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

@@ -1,0 +1,468 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/explanation.rs
+@@ -0,0 +1,328 @@
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{Direction, EntityId, Position, SeatId, SpeedLevel, Tick};
++
++use super::approach_turn::approach_turn_programs;
++use super::evaluation::{Completed, evaluate, evaluate_root};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{OwnProgram, retreat_direction};
++use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::{Decision, Diagnostics, History, NoPlan, Objective, SceneError, TacticalScene, decide};
++
++const WORK_LIMIT: u32 = 65_536;
++const MAX_APPROACH_PROGRAMS: usize = 16;
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct DecisionExplanation {
++    pub execution_tick: Tick,
++    pub repeated_decision: Decision,
++    pub objective: Objective,
++    pub objective_target: Option<Position>,
++    pub own: ExplanationActor,
++    pub rival: ExplanationActor,
++    pub residual: u16,
++    pub continuation_present: bool,
++    pub roots: Vec<CandidateExplanation>,
++    pub approaches: Vec<CandidateExplanation>,
++    pub limitation: &'static str,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ExplanationActor {
++    pub id: EntityId,
++    pub seat: SeatId,
++    pub position: Position,
++    pub heading: Direction,
++    pub speed: SpeedLevel,
++    pub bomb_capacity: u16,
++    pub bomb_range: u16,
++    pub live_bomb_count: u16,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct CandidateExplanation {
++    pub program: String,
++    pub outcome: CandidateOutcome,
++    pub diagnostics: Diagnostics,
++    pub work_spent: u32,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum CandidateOutcome {
++    Completed {
++        score: String,
++        selected: super::SelectedProgramDiagnostic,
++    },
++    Rejected,
++    Error(NoPlan),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ExplanationError {
++    MisalignedTick,
++    HazardsPresent,
++    ActiveContinuation,
++    Scene(NoPlan),
++    TooManyApproaches,
++}
++
++pub fn explain_decision(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++) -> Result<DecisionExplanation, ExplanationError> {
++    if observation.parts().tick.0.checked_add(1).map(Tick) != Some(execution_tick) {
++        return Err(ExplanationError::MisalignedTick);
++    }
++    if !matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        || !observation.parts().flames.is_empty()
++    {
++        return Err(ExplanationError::HazardsPresent);
++    }
++    if history.continuation().is_some() {
++        return Err(ExplanationError::ActiveContinuation);
++    }
++    let mut repeated_work = WorkBudget::new(WORK_LIMIT);
++    let repeated_decision = decide(observation, history, execution_tick, &mut repeated_work);
++    let mut scope_work = WorkBudget::new(WORK_LIMIT);
++    let scene = scene(observation, history, &mut scope_work).map_err(ExplanationError::Scene)?;
++    let goal = StrategicGoal::select(observation, &scene, &mut scope_work)
++        .map_err(ExplanationError::Scene)?;
++    let approaches = approach_programs(observation, history, execution_tick)?;
++    Ok(DecisionExplanation {
++        execution_tick,
++        repeated_decision,
++        objective: goal.objective,
++        objective_target: goal.target,
++        own: actor(scene.own),
++        rival: actor(scene.rival),
++        residual: scene.residual,
++        continuation_present: false,
++        roots: root_programs()
++            .into_iter()
++            .map(|program| root_row(observation, history, execution_tick, program))
++            .collect(),
++        approaches,
++        limitation: "independent full-budget rows explain candidate completion and score, not availability in the ordinary shared-budget search",
++    })
++}
++
++fn root_programs() -> [OwnProgram; 8] {
++    [
++        OwnProgram::Move(Direction::North),
++        OwnProgram::Move(Direction::East),
++        OwnProgram::Move(Direction::South),
++        OwnProgram::Move(Direction::West),
++        OwnProgram::Plant(Direction::North),
++        OwnProgram::Plant(Direction::East),
++        OwnProgram::Plant(Direction::South),
++        OwnProgram::Plant(Direction::West),
++    ]
++}
++
++fn root_row(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++    program: OwnProgram,
++) -> CandidateExplanation {
++    row(observation, history, execution_tick, program, None)
++}
++
++fn approach_programs(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++) -> Result<Vec<CandidateExplanation>, ExplanationError> {
++    let mut work = WorkBudget::new(WORK_LIMIT);
++    let scene = scene(observation, history, &mut work).map_err(ExplanationError::Scene)?;
++    let programs =
++        approach_turn_programs(observation, &scene, &mut work).map_err(ExplanationError::Scene)?;
++    if programs.len() > MAX_APPROACH_PROGRAMS {
++        return Err(ExplanationError::TooManyApproaches);
++    }
++    Ok(programs
++        .into_iter()
++        .enumerate()
++        .map(|(index, bend)| {
++            row(
++                observation,
++                history,
++                execution_tick,
++                OwnProgram::BentMove(bend),
++                Some(index),
++            )
++        })
++        .collect())
++}
++
++fn row(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++    program: OwnProgram,
++    approach_index: Option<usize>,
++) -> CandidateExplanation {
++    let mut work = WorkBudget::new(WORK_LIMIT);
++    let mut diagnostics = Diagnostics::default();
++    let result =
++        setup(observation, history, &mut work).and_then(|(scene, goal, empty, retreat)| {
++            let mut cache = ScenarioCache::default();
++            let mut terrain = TerrainCache::default();
++            if let Some(index) = approach_index {
++                let programs = approach_turn_programs(observation, &scene, &mut work)?;
++                let Some(bend) = programs.get(index).copied() else {
++                    return Err(NoPlan::UnsupportedScene);
++                };
++                evaluate(
++                    observation,
++                    &scene,
++                    &empty,
++                    execution_tick,
++                    OwnProgram::BentMove(bend),
++                    retreat,
++                    goal,
++                    &mut cache,
++                    &mut terrain,
++                    &mut work,
++                    &mut diagnostics,
++                )
++            } else {
++                evaluate_root(
++                    observation,
++                    &scene,
++                    &empty,
++                    execution_tick,
++                    program,
++                    retreat,
++                    goal,
++                    &mut cache,
++                    &mut terrain,
++                    &mut work,
++                    &mut diagnostics,
++                )
++            }
++        });
++    CandidateExplanation {
++        program: format!("{program:?}"),
++        outcome: outcome(result),
++        diagnostics,
++        work_spent: work.spent(),
++    }
++}
++
++fn setup(
++    observation: &Observation,
++    history: &History,
++    work: &mut WorkBudget,
++) -> Result<
++    (
++        TacticalScene,
++        StrategicGoal,
++        crate::cpu::forecast::scenario::ScenarioForecast,
++        Direction,
++    ),
++    NoPlan,
++> {
++    let scene = scene(observation, history, work)?;
++    let goal = StrategicGoal::select(observation, &scene, work)?;
++    let empty = build_owned_scenario(
++        observation,
++        &[],
++        scene.origin_grace,
++        scene.observed_owned_bomb,
++        work,
++    )?;
++    let retreat = retreat_direction(observation, scene.own.position, scene.rival.position, work)?;
++    Ok((scene, goal, empty, retreat))
++}
++
++fn scene(
++    observation: &Observation,
++    history: &History,
++    work: &mut WorkBudget,
++) -> Result<TacticalScene, NoPlan> {
++    TacticalScene::new(observation, history, work).map_err(|error| match error {
++        SceneError::Unsupported => NoPlan::UnsupportedScene,
++        SceneError::UnconfirmedStop => NoPlan::UnconfirmedStop,
++        SceneError::WorkExhausted => NoPlan::WorkExhausted,
++    })
++}
++
++fn actor(actor: super::scene::TacticalActor) -> ExplanationActor {
++    ExplanationActor {
++        id: actor.id,
++        seat: actor.seat,
++        position: actor.position,
++        heading: actor.heading,
++        speed: actor.speed,
++        bomb_capacity: actor.bomb_capacity,
++        bomb_range: actor.bomb_range,
++        live_bomb_count: actor.live_bomb_count,
++    }
++}
++
++fn outcome(result: Result<Option<Completed>, NoPlan>) -> CandidateOutcome {
++    match result {
++        Ok(Some(completed)) => CandidateOutcome::Completed {
++            score: format!("{:?}", completed.score),
++            selected: completed.selected,
++        },
++        Ok(None) => CandidateOutcome::Rejected,
++        Err(error) => CandidateOutcome::Error(error),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::cpu::{ObservedFlame, WorkBudget};
++    use crate::game::Tick;
++
++    use super::{ExplanationError, explain_decision};
++
++    #[test]
++    fn explanation_is_repeatable_bounded_and_matches_the_ordinary_decision() {
++        let observation = super::super::tests::observation(12);
++        let history = super::super::tests::confirmed_history(&observation);
++        let first = explain_decision(&observation, &history, Tick(13)).unwrap();
++        let second = explain_decision(&observation, &history, Tick(13)).unwrap();
++        let ordinary = super::super::decide(
++            &observation,
++            &history,
++            Tick(13),
++            &mut WorkBudget::new(65_536),
++        );
++
++        assert_eq!(first, second);
++        assert_eq!(first.repeated_decision, ordinary);
++        assert_eq!(first.roots.len(), 8);
++        assert!(first.approaches.len() <= 16);
++        assert!(
++            first
++                .roots
++                .iter()
++                .chain(&first.approaches)
++                .all(|row| row.work_spent <= 65_536)
++        );
++    }
++
++    #[test]
++    fn explanation_fails_closed_for_hazards_and_misaligned_ticks() {
++        let observation = super::super::tests::observation(12);
++        let history = super::super::tests::confirmed_history(&observation);
++        let mut parts = observation.into_parts();
++        parts.flames.push(ObservedFlame {
++            cell: crate::game::CellId::new(7, 7),
++            remaining_ticks: 1,
++        });
++        let hazardous = super::super::tests::rebuild(parts);
++
++        assert_eq!(
++            explain_decision(&hazardous, &history, Tick(13)),
++            Err(ExplanationError::HazardsPresent)
++        );
++        assert_eq!(
++            explain_decision(&super::super::tests::observation(12), &history, Tick(14)),
++            Err(ExplanationError::MisalignedTick)
++        );
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -10,0 +11 @@
++mod explanation;
+@@ -33,0 +35,5 @@
++};
++#[doc(hidden)]
++pub use explanation::{
++    CandidateExplanation, CandidateOutcome, DecisionExplanation, ExplanationActor,
++    ExplanationError, explain_decision,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -236,0 +237,7 @@
++        #[cfg(test)]
++        super::league::intervention_replay_tests::record_exact_explanation(
++            observation,
++            self.history.as_ref().unwrap(),
++            execution_tick,
++            decision,
++        );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay_tests.rs
+@@ -8 +8,4 @@
+-use grenadiers_core::{cpu::MovementIntent, game::SeatId};
++use grenadiers_core::{
++    cpu::{MovementIntent, experimental::NoPlan},
++    game::{Direction, SeatId},
++};
+@@ -14,0 +18,55 @@
++const EXACT_EXPLANATION_PREFIX: &str = "GRENADIERS_CPU_EXACT_EXPLANATION=";
++
++thread_local! {
++    static EXACT_EXPLANATIONS: std::cell::RefCell<Option<Vec<grenadiers_core::cpu::experimental::DecisionExplanation>>> = const { std::cell::RefCell::new(None) };
++}
++
++struct ExactCollectorGuard;
++
++impl Drop for ExactCollectorGuard {
++    fn drop(&mut self) {
++        EXACT_EXPLANATIONS.with(|slot| {
++            slot.borrow_mut().take();
++        });
++    }
++}
++
++fn collect_exact_explanations<T>(
++    run: impl FnOnce() -> T,
++) -> (
++    T,
++    Vec<grenadiers_core::cpu::experimental::DecisionExplanation>,
++) {
++    EXACT_EXPLANATIONS.with(|slot| {
++        assert!(slot.borrow().is_none());
++        *slot.borrow_mut() = Some(Vec::new());
++    });
++    let guard = ExactCollectorGuard;
++    let output = run();
++    let rows = EXACT_EXPLANATIONS.with(|slot| slot.borrow_mut().take().unwrap());
++    drop(guard);
++    (output, rows)
++}
++
++pub(in super::super) fn record_exact_explanation(
++    observation: &grenadiers_core::cpu::Observation,
++    history: &grenadiers_core::cpu::experimental::History,
++    execution_tick: grenadiers_core::game::Tick,
++    decision: grenadiers_core::cpu::experimental::Decision,
++) {
++    if !matches!(observation.parts().tick.0, 8_778 | 8_781 | 8_814) {
++        return;
++    }
++    EXACT_EXPLANATIONS.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(rows) = slot.as_mut() else { return };
++        let report = grenadiers_core::cpu::experimental::explain_decision(
++            observation,
++            history,
++            execution_tick,
++        )
++        .expect("selected exact explanation scope");
++        assert_eq!(report.repeated_decision, decision);
++        rows.push(report);
++    });
++}
+@@ -182,0 +241,47 @@
++#[test]
++#[ignore = "opt-in selected map-29 exact native candidate explanation"]
++fn selected_map_29_exact_candidate_explanation_probe() {
++    let (result, explanations) = collect_exact_explanations(|| {
++        super::runtime::run_with_intervention_capture(
++            selected_map_29_case(),
++            super::LEAGUE_UPDATE_CAP,
++        )
++        .expect("selected map-29 exact explanation run")
++    });
++    let (report, capture) = result;
++    let super::intervention_capture::CaptureOutcome::Sealed(fork) = capture.outcome else {
++        panic!("selected map-29 exact explanation requires a sealed death fork")
++    };
++    super::intervention_replay::replay_control(&fork).expect("exact control replay");
++    let observed = explanations
++        .iter()
++        .map(|row| {
++            (
++                row.execution_tick.0 - 1,
++                row.repeated_decision
++                    .proposal
++                    .map(|proposal| proposal.intent.movement),
++            )
++        })
++        .collect::<Vec<_>>();
++
++    assert_eq!(report.physical_subset_fingerprint, "15be4c82bdf5436c");
++    assert!(report.shadow_exact && report.replay_exact);
++    assert_eq!(fork.death_tick, 9_007);
++    assert_eq!(
++        observed,
++        vec![
++            (8_778, Ok(MovementIntent::Direction(Direction::West))),
++            (8_781, Ok(MovementIntent::Direction(Direction::East))),
++            (8_814, Err(NoPlan::NoCompletedCandidate)),
++        ]
++    );
++    for explanation in explanations {
++        let output = serde_json::json!({
++            "observedTick": explanation.execution_tick.0 - 1,
++            "explanation": format!("{explanation:?}"),
++        });
++        println!("{EXACT_EXPLANATION_PREFIX}{output}");
++    }
++}
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -35 +35 @@
+-mod intervention_replay_tests;
++pub(super) mod intervention_replay_tests;

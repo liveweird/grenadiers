@@ -63,3 +63,26 @@ held-out maps. Run it with the isolated interpreter after the initial tranche; r
 and log together. The [dated pilot record](../../docs/history/cpu-learning-pilot-2026-12-04.md)
 explains the measured limits. Raw stationary time and owned-bomb-count increases are descriptive
 metrics, not non-exempt stalls or useful bombing.
+
+## Inspect program12 exploration
+
+`ProgramEnvironment` executes a separate fixed vocabulary through ordinary primitive exchanges.
+It is not a Gym training adapter and cannot reinterpret existing ten-action checkpoints. The
+[program contract](../../docs/game/cpu-learning-bridge.md#program12-v1-exploration-contract)
+defines its clocks, early endings and sampling limits.
+
+The opt-in, training-free screen requires the preserved v1.3.71 bridge executable and its
+provenance file; it deliberately rejects a different binary. From the repository root:
+
+```sh
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/screen_programs.py \
+  --run --engine-binary target/cpu-action-program71/bridge-server-tests \
+  --engine-provenance target/cpu-action-program71/bridge-provenance.json \
+  --output target/cpu-program12-exploration
+```
+
+The output directory must be new. The fixed screen has eight development maps, two sampling
+arms, 1200-update episode caps and one 120-second watchdog. `screen.json` distinguishes complete
+coverage from incomplete or censored cases; retained logs and partial records remain available.
+Exit 124 means deadline; 125 means another incomplete run. Its movement and command-frequency
+results establish neither learned strength nor permission for another training tranche.

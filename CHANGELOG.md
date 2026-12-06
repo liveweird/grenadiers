@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.72 — 2026-12-06
+
+- Add a separately identified fixed-duration command vocabulary and bounded, training-free exploration screen; preserve legacy learning tools and live CPU behavior.
+
 ## 1.3.71 — 2026-12-06
 
 - Add inactive, bounded command programs for learning experiments, with shared Python/native conformance cases and one-shot Bomb requests; keep live AI and the ten-action bridge unchanged.

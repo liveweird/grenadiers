@@ -390,3 +390,22 @@ This component supplies no native factory, optimizer/evaluation runner, checkpoi
 or global pilot deadline. It resets no shared budget and establishes no training allowance.
 The [dated scheduler record](../history/cpu-alternating-task-2026-12-06.md) retains fake-test
 coverage, independent review and runtime acceptance.
+
+## Inactive native-task factory
+
+`NativeOwnedBombTaskFactory(engine_binary, engine_provenance, budget)` composes the existing
+native transport, fixed-case environment, evidence, shared budget, program executor and task.
+It validates the preserved bridge and canonical first training map before process creation.
+Calling the factory with a declared prelude creates its child; construction itself creates no
+new budget, resets no deadline and exposes no arbitrary map/seed control.
+
+The returned managed child owns its lifecycle. Only one child may be outstanding. Clean close
+must propagate through the entire chain and verify closed, nonbroken, zero-exit native state
+before another engine is allowed. Dirty finalization permanently blocks further creation.
+Construction failures clean resources before transfer; cleanup failure preserves the original
+error and prevents further creation. A raw-engine fallback covers failed delegated cleanup.
+
+The caller supplies the shared primitive budget; child resets still execute and charge their
+ordinary preludes. Factory assembly does not establish a source-wide trial deadline, complete
+pilot, real factory/scheduler integration or optimizer permission. The proposed integration
+precheck must verify that composition before any learning trial.

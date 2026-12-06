@@ -15,15 +15,14 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.76 release](releases.md#v1376--2026-12-06).
-The [training-support record](history/cpu-training-support-2026-12-06.md) documents canonical
-first-member selection, prerequisite checks and four passing map-80 cases. All 137 optional
-Python tests, repository gates and independent source/data reviews pass. Public-trace audit
-verifies decisions, lifecycle, rewards and accounting; cohort/source/prerequisite hashes agree.
-This establishes support on one training fixture, without training, cohort-wide validity,
-strength/resource acceptance or a live Hard70 change. Fresh image/Compose/security checks
-pass with eleven unchanged assets; unchanged Rust/Linux, dependency, frontend/browser and
-Kubernetes evidence is explicitly reused.
+The canonical release record is [v1.3.77 release](releases.md#v1377--2026-12-06).
+The [scheduler record](history/cpu-alternating-task-2026-12-06.md) documents the inactive
+alternating environment, ownership/failure invariants and maintained vector-autoreset tests.
+All 145 optional Python tests, repository gates and independent source review pass. New tests
+use fake children; no new native scheduler integration or optimizer work is claimed. Prior
+fixed-fixture native results retain their accepted source identities. Fresh image/Compose/
+security checks pass with eleven unchanged assets; unchanged Rust/Linux, dependency,
+frontend/browser and Kubernetes evidence is explicitly reused. Live Hard70 is unchanged.
 
 ## Historical fragment compatibility
 

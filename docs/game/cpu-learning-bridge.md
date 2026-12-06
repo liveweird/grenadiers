@@ -388,3 +388,5 @@ If autoreset fails, the vector step raises; it has not returned a sample to the 
 
 This component supplies no native factory, optimizer/evaluation runner, checkpoint provenance
 or global pilot deadline. It resets no shared budget and establishes no training allowance.
+The [dated scheduler record](../history/cpu-alternating-task-2026-12-06.md) retains fake-test
+coverage, independent review and runtime acceptance.

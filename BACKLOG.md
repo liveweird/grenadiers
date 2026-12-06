@@ -101,10 +101,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [first-training-fixture preflight](docs/history/cpu-training-support-2026-12-06.md)
     passes all four cases on canonical `trainingMaps[0] == 80`, with unchanged controller/task
     and independently checked cohort/prerequisite/source identities. This supports that fixture
-    only. Next bounded component: an inactive alternating-task scheduler that finalizes each
-    old native child before creating the next and accounts for automatic-reset preludes.
-    Keep the complete pilot runner, evaluation/optimizer phases and checkpoint provenance as
-    subsequent work; historical budget reconciliation remains unresolved.
+    only. The [inactive alternating scheduler](docs/history/cpu-alternating-task-2026-12-06.md)
+    verifies child finalization order and automatic-reset prefix accounting with fake children.
+    Next work: prepare the bounded pilot runner and trusted native factory, direct evaluation,
+    callback/optimizer phase accounting, deadline/cleanup reserve and checkpoint provenance.
+    Validate them without policy optimization before requesting execution. Historical budget
+    reconciliation remains unresolved; a concrete trial needs acknowledgment of that uncertainty.
     Preserve legacy environments/checkpoints and primitive budget accounting.
     Further training still needs a distinct justified proposal and aggregate pilot accounting;
     no fresh two-hour allowance, reward change or live activation is assumed.

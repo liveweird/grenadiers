@@ -87,10 +87,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
     The [fixed-program exploration screen](docs/history/cpu-program12-exploration-2026-12-06.md)
     records more observed cells and fewer requests, but both arms lose all eight cases; this
-    supplies no strength or further-training signal. Next bounded delivery: an inactive,
-    aligned-cap Gym adapter and separately identified fresh-policy factory. Preserve legacy
-    environments/checkpoints and primitive budget accounting. Validate actual-duration rewards,
-    full-cap bootstrapping and metadata compatibility using fake environments, without learning.
+    supplies no strength or further-training signal. The
+    [inactive aligned-cap interface](docs/history/cpu-program12-learning-interface-2026-12-06.md)
+    validates Gym/history, reward timing and checkpoint compatibility without learning.
+    Next bounded delivery: a public-observation owned-bomb-survival skill task, with two mirrored
+    ordinary-input preludes and four fixed native positive/negative controls. Keep task outcomes
+    separate from native game wins; require actual pose/bomb/survival witnesses and exact replay.
+    Stop on an unsupported prelude or failed positive witness; do not sweep geometry or seeds.
+    Preserve legacy environments/checkpoints and primitive budget accounting.
     Further training still needs a distinct justified proposal and aggregate pilot accounting;
     no fresh two-hour allowance, reward change or live activation is assumed.
   - Promote search, learned policy or a hybrid only after held-out improvement within the

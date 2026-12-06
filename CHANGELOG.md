@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.78 — 2026-12-06
+
+- Add an inactive native-task factory with deferred process creation, shared primitive accounting, and a clean-finalization gate between owned children.
+
 ## 1.3.77 — 2026-12-06
 
 - Add an inactive alternating-task scheduler that finalizes each owned child before the next reset, preserves task/native identity, and tests automatic-reset prelude accounting without training.

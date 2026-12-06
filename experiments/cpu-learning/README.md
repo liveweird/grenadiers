@@ -183,3 +183,10 @@ See the [scheduler contract](../../docs/game/cpu-learning-bridge.md#inactive-alt
 for failure ownership and maintained vector-autoreset behavior. No factory, trainer, optimizer,
 evaluation or checkpoint runner is wired here. Tests use fake children; an extra automatic reset
 still incurs the next child's prelude and must be charged by any future collector.
+
+`NativeOwnedBombTaskFactory(binary, provenance, budget)` in `cpu_learning.native_task_factory`
+provides the inactive native assembly layer. Initialization validates the fixed bridge/cohort;
+calling it creates one managed child for the requested prelude. Pass the same external primitive
+budget across children. The factory refuses another child until clean native finalization,
+and construction/cleanup failures cannot silently release a dirty engine slot. This does not
+wire a trainer or replace the required real factory/scheduler integration precheck.

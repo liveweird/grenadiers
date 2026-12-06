@@ -45,8 +45,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     identifies a better-scoring existing south approach omitted by fallback-only enumeration.
     [Shared-budget competition](docs/history/cpu-approach-competition-2026-12-06.md) proves native
     progress but trades the protected Reactive win for a draw while curing the Hard70 loss;
-    eight-case score stays unchanged and work increases. Retain v1.3.55 and stop this broad
-    optional-competition change. Further work needs a distinct, bounded strategy or action
+    eight-case score stays unchanged and work increases. The
+    [follow-up diagnostic and guard](docs/history/cpu-competition-followups-2026-12-06.md)
+    isolate an early distance-only switch, but suppressing that class still loses the same
+    protected win. Retain v1.3.55 and stop this optional-competition family; the switch does not
+    establish loss causality. Further work needs a distinct, bounded strategy or action
     representation hypothesis, preserving known wins, safety and budget behavior. Other
     windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before

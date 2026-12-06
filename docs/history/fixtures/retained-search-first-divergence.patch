@@ -1,0 +1,429 @@
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -12 +12,2 @@
+-    Diagnostics, EscapeContinuation, NoPlan, Proposal, RenewalDiagnostic, SelectedProgramDiagnostic,
++    ApproachComparisonCandidate, ApproachComparisonSnapshot, Diagnostics, EscapeContinuation,
++    NoPlan, Proposal, RenewalDiagnostic, SelectedProgramDiagnostic,
+@@ -25,0 +27,24 @@
++    search_with_competition(
++        observation,
++        scene,
++        execution_tick,
++        continuation,
++        work,
++        true,
++        None,
++    )
++}
++
++pub(super) fn search_with_competition(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: Option<EscapeContinuation>,
++    work: &mut WorkBudget,
++    competition_enabled: bool,
++    snapshot: Option<&mut Option<ApproachComparisonSnapshot>>,
++) -> (
++    Result<Proposal, NoPlan>,
++    Option<EscapeContinuation>,
++    Diagnostics,
++) {
+@@ -53,0 +79,2 @@
++                competition_enabled,
++                snapshot,
+@@ -79,0 +107,2 @@
++        competition_enabled,
++        snapshot,
+@@ -101,0 +131,2 @@
++    competition_enabled: bool,
++    snapshot: Option<&mut Option<ApproachComparisonSnapshot>>,
+@@ -196 +227,2 @@
+-    if !occupied
++    if competition_enabled
++        && !occupied
+@@ -201 +233,3 @@
+-        && let Ok(approach) = super::approach_turn::search_programs(
++    {
++        let budget_before = work.spent();
++        if let Ok(approach) = super::approach_turn::search_programs(
+@@ -212,4 +246,15 @@
+-        )
+-        && approach.score > root.score
+-    {
+-        best = Some(approach);
++        ) && approach.score > root.score
++        {
++            let budget_after = work.spent();
++            if let Some(output) = snapshot {
++                *output = Some(ApproachComparisonSnapshot {
++                    root: comparison_candidate(root),
++                    approach: comparison_candidate(approach),
++                    goal: goal.objective,
++                    goal_target: goal.target,
++                    budget_before,
++                    budget_after,
++                });
++            }
++            best = Some(approach);
++        }
+@@ -264,0 +310,8 @@
++fn comparison_candidate(completed: Completed) -> ApproachComparisonCandidate {
++    ApproachComparisonCandidate {
++        proposal: completed.proposal,
++        continuation: completed.continuation,
++        score: completed.score.comparison_value(),
++    }
++}
++
+@@ -268,0 +322,50 @@
++
++#[cfg(test)]
++mod comparison_tests {
++    use crate::cpu::MovementIntent;
++    use crate::game::Direction;
++
++    #[test]
++    fn comparison_is_repeatable_and_does_not_mutate_history() {
++        let (observation, history, _) =
++            super::super::approach_competition_native_tests::authored_8778_witness();
++        let original = history.clone();
++
++        let first = super::super::compare_approach_competition(
++            &observation,
++            &history,
++            crate::game::Tick(8_779),
++        );
++        let second = super::super::compare_approach_competition(
++            &observation,
++            &history,
++            crate::game::Tick(8_779),
++        );
++        let actual = super::super::decide(
++            &observation,
++            &history,
++            crate::game::Tick(8_779),
++            &mut crate::cpu::WorkBudget::new(65_536),
++        );
++
++        assert_eq!(first, second);
++        assert_eq!(first.candidate, actual);
++        assert_eq!(history, original);
++        assert_eq!(
++            first.baseline.proposal.unwrap().intent.movement,
++            MovementIntent::Direction(Direction::West)
++        );
++        assert_eq!(
++            first.candidate.proposal.unwrap().intent.movement,
++            MovementIntent::Direction(Direction::South)
++        );
++        let snapshot = first.snapshot.unwrap();
++        assert_eq!(snapshot.root.proposal, first.baseline.proposal.unwrap());
++        assert_eq!(
++            snapshot.approach.proposal,
++            first.candidate.proposal.unwrap()
++        );
++        assert!(snapshot.approach.score > snapshot.root.score);
++        assert!(snapshot.budget_after > snapshot.budget_before);
++    }
++}
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -16,0 +17,13 @@
++impl Score {
++    pub(super) const fn comparison_value(self) -> super::ApproachComparisonScore {
++        super::ApproachComparisonScore {
++            worst_terminal: self.worst_terminal,
++            winning_hypotheses: self.winning_hypotheses,
++            own_demolition: self.own_demolition,
++            own_upgrade: self.own_upgrade,
++            worst_committed_progress: self.worst_committed_progress,
++            safe_approach: self.safe_approach,
++        }
++    }
++}
++
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -85,0 +86,38 @@
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub struct ApproachComparisonScore {
++    pub worst_terminal: u8,
++    pub winning_hypotheses: u8,
++    pub own_demolition: u16,
++    pub own_upgrade: u16,
++    pub worst_committed_progress: i64,
++    pub safe_approach: i32,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ApproachComparisonCandidate {
++    pub proposal: Proposal,
++    pub continuation: Option<EscapeContinuation>,
++    pub score: ApproachComparisonScore,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ApproachComparisonSnapshot {
++    pub root: ApproachComparisonCandidate,
++    pub approach: ApproachComparisonCandidate,
++    pub goal: Objective,
++    pub goal_target: Option<crate::game::Position>,
++    pub budget_before: u32,
++    pub budget_after: u32,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ApproachComparison {
++    pub baseline: Decision,
++    pub candidate: Decision,
++    pub snapshot: Option<ApproachComparisonSnapshot>,
++}
++
+@@ -91,0 +130,11 @@
++    decide_with_competition(observation, history, _execution_tick, work, true, None)
++}
++
++fn decide_with_competition(
++    observation: &Observation,
++    history: &History,
++    _execution_tick: Tick,
++    work: &mut WorkBudget,
++    competition_enabled: bool,
++    snapshot: Option<&mut Option<ApproachComparisonSnapshot>>,
++) -> Decision {
+@@ -117,7 +166,19 @@
+-                search::search(
+-                    observation,
+-                    &scene,
+-                    _execution_tick,
+-                    history.continuation(),
+-                    work,
+-                )
++                if competition_enabled && snapshot.is_none() {
++                    search::search(
++                        observation,
++                        &scene,
++                        _execution_tick,
++                        history.continuation(),
++                        work,
++                    )
++                } else {
++                    search::search_with_competition(
++                        observation,
++                        &scene,
++                        _execution_tick,
++                        history.continuation(),
++                        work,
++                        competition_enabled,
++                        snapshot,
++                    )
++                }
+@@ -133,0 +195,30 @@
++#[doc(hidden)]
++pub fn compare_approach_competition(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++) -> ApproachComparison {
++    let baseline = decide_with_competition(
++        observation,
++        history,
++        execution_tick,
++        &mut WorkBudget::new(65_536),
++        false,
++        None,
++    );
++    let mut snapshot = None;
++    let candidate = decide_with_competition(
++        observation,
++        history,
++        execution_tick,
++        &mut WorkBudget::new(65_536),
++        true,
++        Some(&mut snapshot),
++    );
++    ApproachComparison {
++        baseline,
++        candidate,
++        snapshot,
++    }
++}
++
+--- a/core/src/cpu/experimental/approach_competition_native_tests.rs
++++ b/core/src/cpu/experimental/approach_competition_native_tests.rs
+@@ -175 +175 @@
+-fn authored_8778_witness() -> (crate::cpu::Observation, super::History, State) {
++pub(super) fn authored_8778_witness() -> (crate::cpu::Observation, super::History, State) {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -236,0 +237,7 @@
++        #[cfg(test)]
++        super::league::approach_comparison_tests::record_first_divergence(
++            observation,
++            self.history.as_ref().expect("ingested search history"),
++            execution_tick,
++            decision,
++        );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_approach_comparison_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_approach_comparison_tests.rs
+@@ -3 +3,8 @@
+-use grenadiers_core::game::SeatId;
++use grenadiers_core::cpu::experimental::{
++    ApproachComparisonCandidate, ApproachComparisonSnapshot, Decision, History,
++    compare_approach_competition,
++};
++use grenadiers_core::{
++    cpu::Observation,
++    game::{SeatId, Tick},
++};
+@@ -7,0 +15 @@
++const FIRST_DIVERGENCE_PREFIX: &str = "GRENADIERS_CPU_APPROACH_FIRST_DIVERGENCE=";
+@@ -8,0 +17,107 @@
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct FirstDivergence {
++    equal_prefix_decisions: u64,
++    observed_tick: Tick,
++    baseline: Decision,
++    candidate: Decision,
++    snapshot: ApproachComparisonSnapshot,
++}
++
++#[derive(Default)]
++struct DivergenceCollector {
++    equal_prefix_decisions: u64,
++    first: Option<FirstDivergence>,
++    armed: bool,
++}
++
++thread_local! {
++    static FIRST_DIVERGENCE: std::cell::RefCell<Option<DivergenceCollector>> = const { std::cell::RefCell::new(None) };
++}
++
++struct CollectorGuard;
++
++impl Drop for CollectorGuard {
++    fn drop(&mut self) {
++        FIRST_DIVERGENCE.with(|slot| {
++            slot.borrow_mut().take();
++        });
++    }
++}
++
++fn collect_first_divergence<T>(run: impl FnOnce() -> T) -> (T, FirstDivergence) {
++    FIRST_DIVERGENCE.with(|slot| {
++        assert!(slot.borrow().is_none());
++        *slot.borrow_mut() = Some(DivergenceCollector {
++            armed: true,
++            ..DivergenceCollector::default()
++        });
++    });
++    let guard = CollectorGuard;
++    let output = run();
++    let collector = FIRST_DIVERGENCE.with(|slot| slot.borrow_mut().take().unwrap());
++    drop(guard);
++    let first = collector
++        .first
++        .expect("selected comparison must expose one explained first divergence");
++    assert!(!collector.armed);
++    (output, first)
++}
++
++pub(in super::super) fn record_first_divergence(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++    actual: Decision,
++) {
++    FIRST_DIVERGENCE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(collector) = slot.as_mut().filter(|collector| collector.armed) else {
++            return;
++        };
++        let comparison = compare_approach_competition(observation, history, execution_tick);
++        assert_eq!(comparison.candidate, actual);
++        if comparison.baseline.proposal == comparison.candidate.proposal
++            && comparison.baseline.continuation == comparison.candidate.continuation
++        {
++            collector.equal_prefix_decisions += 1;
++            return;
++        }
++        collector.first = Some(FirstDivergence {
++            equal_prefix_decisions: collector.equal_prefix_decisions,
++            observed_tick: observation.parts().tick,
++            baseline: comparison.baseline,
++            candidate: comparison.candidate,
++            snapshot: comparison
++                .snapshot
++                .expect("first behavior divergence must be the explained replacement"),
++        });
++        collector.armed = false;
++    });
++}
++
++fn candidate_json(candidate: ApproachComparisonCandidate) -> serde_json::Value {
++    serde_json::json!({
++        "proposal": format!("{:?}", candidate.proposal),
++        "continuation": format!("{:?}", candidate.continuation),
++        "score": {
++            "worstTerminal": candidate.score.worst_terminal,
++            "winningHypotheses": candidate.score.winning_hypotheses,
++            "ownDemolition": candidate.score.own_demolition,
++            "ownUpgrade": candidate.score.own_upgrade,
++            "worstCommittedProgress": candidate.score.worst_committed_progress,
++            "safeApproach": candidate.score.safe_approach,
++        },
++    })
++}
++
++fn snapshot_json(snapshot: ApproachComparisonSnapshot) -> serde_json::Value {
++    serde_json::json!({
++        "root": candidate_json(snapshot.root),
++        "approach": candidate_json(snapshot.approach),
++        "goal": format!("{:?}", snapshot.goal),
++        "goalTarget": snapshot.goal_target.map(|position| [position.x, position.y]),
++        "budgetBefore": snapshot.budget_before,
++        "budgetAfter": snapshot.budget_after,
++    })
++}
++
+@@ -76,0 +192,30 @@
++
++#[test]
++#[ignore = "opt-in first divergence in the protected map-29 development case"]
++fn protected_map_29_first_approach_divergence() {
++    let case = selected_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 29
++                && case.focal_seat == SeatId::One
++                && case.reference == ReferenceProfile::AggressiveReactive
++        })
++        .expect("predeclared protected map-29 reactive case");
++    let (report, first) = collect_first_divergence(|| {
++        super::run(case, super::LEAGUE_UPDATE_CAP).expect("fixed first-divergence run")
++    });
++
++    assert_eq!(report.physical_subset_fingerprint, "76eb190e1b20270f");
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert!(report.terminal && !report.censored);
++    assert!(report.shadow_exact && report.replay_exact);
++    let output = serde_json::json!({
++        "equalPrefixDecisions": first.equal_prefix_decisions,
++        "observedTick": first.observed_tick.0,
++        "baselineDecision": format!("{:?}", first.baseline),
++        "candidateDecision": format!("{:?}", first.candidate),
++        "comparisonSnapshot": snapshot_json(first.snapshot),
++        "report": report,
++    });
++    println!("{FIRST_DIVERGENCE_PREFIX}{output}");
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -9 +9 @@
+-mod approach_comparison_tests;
++pub(super) mod approach_comparison_tests;

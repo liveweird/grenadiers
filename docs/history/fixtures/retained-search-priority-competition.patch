@@ -1,0 +1,154 @@
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -213 +213 @@
+-        && approach.score > root.score
++        && approach.score.beats_without_distance(root.score)
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -16,0 +17,9 @@
++impl Score {
++    pub(super) fn beats_without_distance(self, baseline: Self) -> bool {
++        Self {
++            safe_approach: baseline.safe_approach,
++            ..self
++        } > baseline
++    }
++}
++
+@@ -71,0 +81,136 @@
++
++#[cfg(test)]
++mod competition_tests {
++    use super::Score;
++
++    fn recorded_6198_root() -> Score {
++        Score {
++            worst_terminal: 0,
++            winning_hypotheses: 0,
++            own_demolition: 0,
++            own_upgrade: 0,
++            worst_committed_progress: -154,
++            safe_approach: -8_922,
++        }
++    }
++
++    #[test]
++    fn recorded_distance_only_improvement_is_not_competition_eligible() {
++        let root = recorded_6198_root();
++        let approach = Score {
++            safe_approach: -7_257,
++            ..root
++        };
++
++        assert!(approach > root);
++        assert!(!approach.beats_without_distance(root));
++    }
++
++    #[test]
++    fn every_earlier_component_keeps_its_existing_lexicographic_priority() {
++        let root = Score {
++            worst_terminal: 1,
++            winning_hypotheses: 1,
++            own_demolition: 1,
++            own_upgrade: 1,
++            worst_committed_progress: 1,
++            safe_approach: 1,
++        };
++        let improvements = [
++            Score {
++                worst_terminal: 2,
++                winning_hypotheses: 0,
++                own_demolition: 0,
++                own_upgrade: 0,
++                worst_committed_progress: 0,
++                safe_approach: i32::MIN,
++            },
++            Score {
++                winning_hypotheses: 2,
++                own_demolition: 0,
++                own_upgrade: 0,
++                worst_committed_progress: 0,
++                safe_approach: i32::MIN,
++                ..root
++            },
++            Score {
++                own_demolition: 2,
++                own_upgrade: 0,
++                worst_committed_progress: 0,
++                safe_approach: i32::MIN,
++                ..root
++            },
++            Score {
++                own_upgrade: 2,
++                worst_committed_progress: 0,
++                safe_approach: i32::MIN,
++                ..root
++            },
++            Score {
++                worst_committed_progress: 2,
++                safe_approach: i32::MIN,
++                ..root
++            },
++        ];
++
++        assert!(
++            improvements
++                .into_iter()
++                .all(|candidate| candidate.beats_without_distance(root))
++        );
++    }
++
++    #[test]
++    fn no_later_value_can_rescue_a_worse_earlier_component() {
++        let root = Score {
++            worst_terminal: 1,
++            winning_hypotheses: 1,
++            own_demolition: 1,
++            own_upgrade: 1,
++            worst_committed_progress: 1,
++            safe_approach: i32::MIN,
++        };
++        let regressions = [
++            Score {
++                worst_terminal: 0,
++                winning_hypotheses: u8::MAX,
++                own_demolition: u16::MAX,
++                own_upgrade: u16::MAX,
++                worst_committed_progress: i64::MAX,
++                safe_approach: i32::MAX,
++            },
++            Score {
++                winning_hypotheses: 0,
++                own_demolition: u16::MAX,
++                own_upgrade: u16::MAX,
++                worst_committed_progress: i64::MAX,
++                safe_approach: i32::MAX,
++                ..root
++            },
++            Score {
++                own_demolition: 0,
++                own_upgrade: u16::MAX,
++                worst_committed_progress: i64::MAX,
++                safe_approach: i32::MAX,
++                ..root
++            },
++            Score {
++                own_upgrade: 0,
++                worst_committed_progress: i64::MAX,
++                safe_approach: i32::MAX,
++                ..root
++            },
++            Score {
++                worst_committed_progress: 0,
++                safe_approach: i32::MAX,
++                ..root
++            },
++        ];
++
++        assert!(
++            regressions
++                .into_iter()
++                .all(|candidate| !candidate.beats_without_distance(root))
++        );
++    }
++}

@@ -103,6 +103,20 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.72 — 2026-12-06
+
+Add the inactive Program12 vocabulary, primitive-accounted adapter and one fixed exploration
+screen. The [dated record](history/cpu-program12-exploration-2026-12-06.md) retains source/native
+identities, review fixes, exact sixteen-case results and runtime acceptance.
+
+- Verified source `69a33e1f75bf860d7a26f65b58c70cb9300adfbd`; follow-up documentation only.
+- All 75 optional Python tests and repository gates pass. Independent code/data reviews pass;
+  both sampling arms lose all eight cases, so no strength or training-extension claim is made.
+- Fresh production image/Compose/security checks pass; all eleven assets remain unchanged.
+  Required vulnerability gate passes; the full scan retains seventeen unfixed HIGH/CRITICAL.
+- Unchanged Rust/Linux, dependency, frontend/browser and Kubernetes evidence is reused.
+  Existing trainers, checkpoints and live Hard70 remain unchanged.
+
 ## v1.3.71 — 2026-12-06
 
 Add inactive bounded command programs for learning tools, preserving bridge v1, existing

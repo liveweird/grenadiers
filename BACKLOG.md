@@ -85,11 +85,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Revisit learning through a separately measured action abstraction, visible-progress reward
     or curriculum variant. The larger raw-PPO tranche is stopped; item/mob/four-player curriculum
     remains deferred. Keep the approved local resource cap; no paid/cloud compute is assumed.
-    Next bounded delivery: a separately identified, fixed twelve-update program vocabulary and
-    adapter, followed by one training-free exploration screen on existing development maps.
-    Preserve the existing ten-action environment/checkpoint interpretation, primitive observations
-    and exchange accounting. Compare equal engine-time caps and report the changed action prior;
-    no further PPO run, reward change or live activation is part of this slice.
+    The [fixed-program exploration screen](docs/history/cpu-program12-exploration-2026-12-06.md)
+    records more observed cells and fewer requests, but both arms lose all eight cases; this
+    supplies no strength or further-training signal. Next bounded delivery: an inactive,
+    aligned-cap Gym adapter and separately identified fresh-policy factory. Preserve legacy
+    environments/checkpoints and primitive budget accounting. Validate actual-duration rewards,
+    full-cap bootstrapping and metadata compatibility using fake environments, without learning.
+    Further training still needs a distinct justified proposal and aggregate pilot accounting;
+    no fresh two-hour allowance, reward change or live activation is assumed.
   - Promote search, learned policy or a hybrid only after held-out improvement within the
     runtime budget. Retain the best measured search variant and frozen Hard70, ordinary validated
     inputs, fair observations and accepted-input replay. Do not tune against cold held-out maps.

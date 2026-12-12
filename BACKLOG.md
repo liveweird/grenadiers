@@ -84,6 +84,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     frontier tile, with a refusal and a lease Stop at each end. Use that
     exact cycle to test progress through the frontier while preserving
     the independently witnessed waits and escape safety.
+    The [frontier plant replay](docs/history/cpu-map23-frontier-plant-2026-12-13.md)
+    clears both blocks and leaves Search alive in both opponent cases after a
+    single alternative decision. Screen the structurally eligible version
+    across all 96 development cases before selecting a candidate.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

@@ -1,0 +1,153 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -48,0 +49,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_move_progress_development_tests.rs"]
++mod move_progress_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
+@@ -0,0 +1,144 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::{
++    cpu::experimental::{MoveProgressExperiment, with_move_progress_experiment},
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::{ARENA_SEEDS, FOCAL_SEED, REFERENCE_SEED, SIMULATION_SEEDS, development_cases},
++    run, seat_name,
++};
++
++type CaseKey = (
++    &'static str,
++    u8,
++    u8,
++    u8,
++    u8,
++    Focal,
++    &'static str,
++    ReferenceProfile,
++);
++
++#[test]
++fn move_progress_development_manifest_is_the_full_unique_search_cohort() {
++    let cases = development_cases()
++        .into_iter()
++        .filter(|case| case.focal == Focal::Search)
++        .collect::<Vec<_>>();
++    let actual = cases.iter().copied().map(case_key).collect::<BTreeSet<_>>();
++    let expected = ARENA_SEEDS
++        .into_iter()
++        .flat_map(expected_map_keys)
++        .collect::<BTreeSet<_>>();
++    assert_eq!(cases.len(), 96);
++    assert_eq!(actual.len(), cases.len());
++    assert_eq!(actual, expected);
++}
++
++macro_rules! map_test {
++    ($name:ident, $arena_seed:literal) => {
++        #[test]
++        #[ignore = "opt-in retained-candidate development league partition"]
++        fn $name() {
++            run_map($arena_seed);
++        }
++    };
++}
++
++map_test!(selected_move_progress_development_map_11, 11);
++map_test!(selected_move_progress_development_map_17, 17);
++map_test!(selected_move_progress_development_map_23, 23);
++map_test!(selected_move_progress_development_map_29, 29);
++map_test!(selected_move_progress_development_map_31, 31);
++map_test!(selected_move_progress_development_map_37, 37);
++map_test!(selected_move_progress_development_map_41, 41);
++map_test!(selected_move_progress_development_map_43, 43);
++
++fn run_map(arena_seed: u8) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        let cases = development_cases()
++            .into_iter()
++            .filter(|case| case.focal == Focal::Search && case.arena_seed == arena_seed)
++            .collect::<Vec<_>>();
++        assert_eq!(cases.len(), 12);
++        assert_eq!(
++            cases.iter().copied().map(case_key).collect::<BTreeSet<_>>(),
++            expected_map_keys(arena_seed)
++        );
++        for case in cases {
++            let report =
++                run(case, super::LEAGUE_UPDATE_CAP).expect("fixed move-progress development case");
++            assert_ordinary(&report);
++            println!(
++                "GRENADIERS_CPU_MOVE_PROGRESS_DEVELOPMENT={}",
++                serde_json::to_string(&report).unwrap()
++            );
++        }
++    });
++}
++
++fn expected_map_keys(arena_seed: u8) -> BTreeSet<CaseKey> {
++    let mut expected = BTreeSet::new();
++    for focal_seat in [SeatId::One, SeatId::Two] {
++        for simulation_seed in SIMULATION_SEEDS {
++            for reference in references() {
++                expected.insert((
++                    label(reference),
++                    arena_seed,
++                    simulation_seed,
++                    FOCAL_SEED,
++                    REFERENCE_SEED,
++                    Focal::Search,
++                    seat_name(focal_seat),
++                    reference,
++                ));
++            }
++        }
++    }
++    expected
++}
++
++fn case_key(case: LeagueCase) -> CaseKey {
++    (
++        case.label,
++        case.arena_seed,
++        case.simulation_seed,
++        case.focal_seed,
++        case.reference_seed,
++        case.focal,
++        seat_name(case.focal_seat),
++        case.reference,
++    )
++}
++
++const fn references() -> [ReferenceProfile; 3] {
++    [
++        ReferenceProfile::Hard70,
++        ReferenceProfile::Standard62,
++        ReferenceProfile::AggressiveReactive,
++    ]
++}
++
++const fn label(reference: ReferenceProfile) -> &'static str {
++    match reference {
++        ReferenceProfile::Hard70 | ReferenceProfile::Standard62 => "development-search",
++        ReferenceProfile::AggressiveReactive => "development-search-reactive",
++    }
++}
++
++fn assert_ordinary(report: &LeagueReport) {
++    assert!(report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_ne!(report.terminal, report.censored);
++    assert_eq!(report.round_result.is_some(), report.terminal);
++}

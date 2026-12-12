@@ -41,6 +41,10 @@ each side. Overall stationary time falls from 3,470 / 83,549 (4.15%) to
 to 864,076,318 units, with an increase of 881,958
 units on map 43 against Hard70.
 
+The [full development comparison](cpu-move-progress-development-2026-12-12.md)
+measures the frozen guard across all 96 matchups, including survival changes
+that leave the paired score unchanged.
+
 ## Verification and reproduction
 
 Apply the [side-exit fixture](fixtures/retained-search-side-exit.patch),

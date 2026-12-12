@@ -28,9 +28,9 @@ component. The minimum is taken across evaluated rollouts and counts pickups
 that increase the simulated player's stats. The replacement rule excludes
 final approach, where south scored higher.
 
-The witness records scores from the existing evaluation. It does not identify
-the pickup responsible for the score difference or establish how the native
-match would have played out after taking south.
+The [pickup provenance replay](cpu-map29-pickup-provenance-2026-12-12.md)
+identifies an extra bomb that every north rollout credited and verifies its
+collection in the native match. The effect of taking south remains unmeasured.
 
 ## Verification
 

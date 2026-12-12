@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Normalize the CPU lab interpreter path consistently across the frozen launcher and its supervised worker.
+
 ## 1.3.82 — 2026-12-12
 
 - Add an inactive Program12 pilot runner with bounded deterministic evaluation, rollout and optimizer accounting, an absolute deadline, and checkpoint verification.

@@ -87,8 +87,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     verified both scripted tasks, the extra automatic reset and finalization of all three
     engines. The [inactive pilot runner](docs/history/cpu-program12-runner-2026-12-12.md)
     has fixture coverage for direct evaluation, collection, optimizer accounting, deadline
-    and checkpoint verification. The next step is a separate decision on executing the
-    frozen one-seed trial within those limits.
+    and checkpoint verification. The first launch stopped before baseline evaluation at an
+    interpreter path mismatch. The path fix passed a supervised identity check. The next step
+    is separate approval for the corrected frozen one-seed attempt.
     Preserve the objective, reward, action/history ABI, canonical cohort separation and primitive
     budget accounting. Keep the stopped raw-PPO tranche and
     [failed two-move control](docs/history/cpu-owned-bomb-skill-2026-12-06.md) retired;

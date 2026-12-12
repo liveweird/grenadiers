@@ -78,6 +78,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Keep the combined candidate in the lab. Its gain of 3.125 percentage points remains
     below the five-point promotion threshold. Continue checking other stall and
     ineffective-cycle windows while preserving intentional waits and known wins.
+    The [map-23 replay](docs/history/cpu-map23-stalls-2026-12-13.md) locates both
+    largest stationary rates in retained escape commands. A remote rival bomb
+    anchors a recovery that alternates between two blocked edges of the same
+    frontier tile, with a refusal and a lease Stop at each end. Use that
+    exact cycle to test progress through the frontier while preserving
+    the independently witnessed waits and escape safety.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

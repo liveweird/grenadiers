@@ -1,0 +1,517 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -48,0 +49,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map23_stall_tests.rs"]
++mod map23_stall_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_stall_tests.rs
+@@ -0,0 +1,358 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, MovementIntent, ObservationParts,
++        experimental::{
++            MoveProgressExperiment, RivalStopPlantExperiment, with_move_progress_experiment,
++            with_rival_stop_plant_experiment,
++        },
++    },
++    game::{CellId, SeatId, Tick},
++};
++use serde::Serialize;
++
++use super::super::super::driver::wait_witness::MovementReceipt;
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture,
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++    wait_metrics::{ActorEnd, ActorStart, FiniteWaitMetrics},
++};
++
++const MAX_WAITS: usize = 10_800;
++const DECISION_LIMIT: usize = 80;
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SceneCell {
++    cell: [u16; 2],
++    terrain: String,
++    blocked: bool,
++    pickup: Option<String>,
++    flame_remaining: Option<u16>,
++    bombs: Vec<SceneBomb>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SceneBomb {
++    id: u32,
++    owner: u32,
++    placed_at: u64,
++    range: u16,
++    trigger: String,
++    blast: String,
++}
++
++pub(super) fn scene(parts: &ObservationParts, center: Option<CellId>) -> Vec<SceneCell> {
++    let Some(center) = center else {
++        return Vec::new();
++    };
++    let mut rows = Vec::new();
++    for row in
++        center.row.saturating_sub(1)..=center.row.saturating_add(1).min(parts.arena.height - 1)
++    {
++        for column in center.column.saturating_sub(1)
++            ..=center.column.saturating_add(1).min(parts.arena.width - 1)
++        {
++            let cell = CellId::new(column, row);
++            let index = parts.arena.index(cell).expect("neighbor in observed arena");
++            let bombs = match &parts.bombs {
++                BombKnowledge::Visible(bombs) => bombs
++                    .iter()
++                    .filter(|bomb| bomb.cell == cell)
++                    .map(|bomb| SceneBomb {
++                        id: bomb.id.0,
++                        owner: bomb.owner.0,
++                        placed_at: bomb.placed_at.0,
++                        range: bomb.range,
++                        trigger: format!("{:?}", bomb.trigger),
++                        blast: format!("{:?}", bomb.blast),
++                    })
++                    .collect(),
++                BombKnowledge::Unavailable => Vec::new(),
++            };
++            rows.push(SceneCell {
++                cell: [column, row],
++                terrain: format!("{:?}", parts.arena.terrain[index]),
++                blocked: parts.arena.blocks.contains(&cell),
++                pickup: parts
++                    .pickups
++                    .iter()
++                    .find(|pickup| pickup.cell == cell)
++                    .map(|pickup| format!("{:?}", pickup.kind)),
++                flame_remaining: parts
++                    .flames
++                    .iter()
++                    .find(|flame| flame.cell == cell)
++                    .map(|flame| flame.remaining_ticks),
++                bombs,
++            });
++        }
++    }
++    rows
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct WaitWitnessRow {
++    execution_tick: u64,
++    seat: &'static str,
++    start_position: [i32; 2],
++    end_position: [i32; 2],
++    start_alive: bool,
++    end_alive: bool,
++    frozen_at_start: bool,
++    receipt_movement: Option<String>,
++    category: &'static str,
++    stationary: bool,
++}
++
++struct WaitCapture {
++    seat: SeatId,
++    rows: Vec<WaitWitnessRow>,
++    overflowed: bool,
++}
++
++thread_local! {
++    static WAITS: RefCell<Option<WaitCapture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        WAITS.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++fn capture_waits<T>(seat: SeatId, operation: impl FnOnce() -> T) -> (T, Vec<WaitWitnessRow>) {
++    WAITS.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(capture.is_none(), "map-23 wait capture cannot be nested");
++        *capture = Some(WaitCapture {
++            seat,
++            rows: Vec::new(),
++            overflowed: false,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let capture = WAITS.with(|capture| capture.borrow_mut().take().expect("active capture"));
++    drop(guard);
++    assert!(!capture.overflowed, "map-23 wait capture overflowed");
++    (result, capture.rows)
++}
++
++pub(super) fn observe_wait(
++    execution_tick: Tick,
++    start: ActorStart,
++    end: ActorEnd,
++    receipt: Option<MovementReceipt>,
++    before: Option<[u64; 5]>,
++    after: &FiniteWaitMetrics,
++) {
++    let Some(before) = before else { return };
++    WAITS.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        if start.seat != capture.seat {
++            return;
++        }
++        if capture.rows.len() == MAX_WAITS {
++            capture.overflowed = true;
++            return;
++        }
++        let category = classification(before, after);
++        capture.rows.push(WaitWitnessRow {
++            execution_tick: execution_tick.0,
++            seat: super::seat_name(start.seat),
++            start_position: [start.position.x, start.position.y],
++            end_position: [end.position.x, end.position.y],
++            start_alive: start.alive,
++            end_alive: end.alive,
++            frozen_at_start: start.frozen,
++            receipt_movement: receipt.map(|value| match value.movement {
++                MovementIntent::Stop => "Stop".to_owned(),
++                MovementIntent::Direction(direction) => format!("{direction:?}"),
++            }),
++            category,
++            stationary: start.id == end.id && start.position == end.position,
++        });
++    });
++}
++
++pub(super) fn classification_before(seat: SeatId, metrics: &FiniteWaitMetrics) -> Option<[u64; 5]> {
++    WAITS.with(|capture| {
++        capture
++            .borrow()
++            .as_ref()
++            .filter(|capture| capture.seat == seat)
++            .map(|_| counters(metrics))
++    })
++}
++
++fn counters(metrics: &FiniteWaitMetrics) -> [u64; 5] {
++    [
++        metrics.dead_at_start_updates,
++        metrics.frozen_at_start_updates,
++        metrics.known_directional_updates,
++        metrics.witnessed_wait_updates,
++        metrics.unknown_wait_updates,
++    ]
++}
++
++fn classification(before: [u64; 5], after: &FiniteWaitMetrics) -> &'static str {
++    if after.dead_at_start_updates == before[0] + 1 {
++        "deadAtStart"
++    } else if after.frozen_at_start_updates == before[1] + 1 {
++        "frozenAtStart"
++    } else if after.known_directional_updates == before[2] + 1 {
++        "knownDirectional"
++    } else if after.witnessed_wait_updates == before[3] + 1 {
++        "witnessedWait"
++    } else {
++        assert_eq!(after.unknown_wait_updates, before[4] + 1);
++        "unknownWait"
++    }
++}
++
++#[test]
++#[ignore = "opt-in frozen map-23 seat-One native stall diagnostic"]
++fn selected_map_23_seat_one_stall_diagnostic() {
++    capture_cohort(
++        ReferenceProfile::Standard62,
++        "STANDARD62",
++        "e4c1d16a93b46fb9",
++        912,
++    );
++    capture_cohort(ReferenceProfile::Hard70, "HARD70", "f4d06c3492751e1b", 859);
++}
++
++fn capture_cohort(
++    reference: ReferenceProfile,
++    label: &str,
++    fingerprint: &str,
++    directional_stationary: u64,
++) {
++    let case = map23_case(reference);
++    let ((((report, native), commands), waits), _rival_witness) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                capture_waits(SeatId::One, || {
++                    capture_commands(SeatId::One, true, || {
++                        map41_survival_capture::capture(SeatId::One, || {
++                            run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++                        })
++                    })
++                })
++            })
++        });
++    let report = report.expect("map-23 full native replay");
++    assert_capture(
++        &report,
++        &native,
++        &commands,
++        &waits,
++        fingerprint,
++        directional_stationary,
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_HAZARDS={}",
++        serde_json::to_string(&native.hazard_tail).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_COMMANDS={}",
++        serde_json::to_string(&commands).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_INPUTS={}",
++        serde_json::to_string(&native.inputs).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_WAITS={}",
++        serde_json::to_string(&waits).unwrap()
++    );
++}
++
++fn map23_case(reference: ReferenceProfile) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 23
++                && case.focal_seat == SeatId::One
++                && case.simulation_seed == 101
++                && case.reference == reference
++        })
++        .expect("fixed map-23 Search seat-One seed-101 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_capture(
++    report: &LeagueReport,
++    native: &map41_survival_capture::Map41SurvivalCapture,
++    commands: &[CommandWitness],
++    waits: &[WaitWitnessRow],
++    fingerprint: &str,
++    directional_stationary: u64,
++) {
++    let focal = &report.sides[SeatId::One.index()];
++    let metrics = focal.finite_wait_metrics.as_ref().expect("wait metrics");
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(
++        metrics.non_exempt_stationary_updates,
++        directional_stationary
++    );
++    assert_eq!(native.steps.len(), MAX_WAITS);
++    assert_eq!(waits.len(), MAX_WAITS);
++    assert_eq!(metrics.evaluator_classifications, MAX_WAITS as u64);
++    assert_eq!(waits.first().unwrap().execution_tick, 181);
++    assert_eq!(waits.last().unwrap().execution_tick, 10_980);
++    assert_eq!(
++        waits
++            .iter()
++            .filter(|row| row.category == "knownDirectional" && row.stationary)
++            .count() as u64,
++        directional_stationary
++    );
++    assert_eq!(commands.len() as u64, focal.decisions);
++    assert!(commands.iter().all(CommandWitness::admission_recorded));
++    assert_eq!(native.steps.first().unwrap().tick, 181);
++    assert_eq!(native.steps.last().unwrap().tick, 10_980);
++    assert_eq!(native.hazard_tail.len(), 241);
++    assert_eq!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "movement")
++            .count() as u64,
++        focal.movement_admitted
++    );
++    assert_eq!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "bomb")
++            .count() as u64,
++        focal.bombs_admitted
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -91 +90,0 @@
+-#[derive(Default)]
+@@ -92,0 +92 @@
++    focal_seat: SeatId,
+@@ -98,0 +99,12 @@
++impl Capture {
++    fn new(focal_seat: SeatId) -> Self {
++        Self {
++            focal_seat,
++            steps: Vec::new(),
++            hazard_tail: VecDeque::new(),
++            inputs: Vec::new(),
++            overflowed: false,
++        }
++    }
++}
++
+@@ -111 +123,4 @@
+-pub(super) fn capture<T>(operation: impl FnOnce() -> T) -> (T, Map41SurvivalCapture) {
++pub(super) fn capture<T>(
++    focal_seat: SeatId,
++    operation: impl FnOnce() -> T,
++) -> (T, Map41SurvivalCapture) {
+@@ -118 +133 @@
+-        *capture = Some(Capture::default());
++        *capture = Some(Capture::new(focal_seat));
+@@ -136,3 +150,0 @@
+-    if seat != SeatId::Two {
+-        return;
+-    }
+@@ -143,0 +156,3 @@
++        if seat != capture.focal_seat {
++            return;
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_tests.rs
+@@ -17,2 +17,4 @@
+-    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
+-    diagnostics_format::ProgramDiagnostic, map41_survival_capture, run_with_diagnostics,
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    diagnostics_format::{CoreDiagnostic, ProgramDiagnostic},
++    map41_survival_capture, run_with_diagnostics,
+@@ -26 +28 @@
+-struct CommandWitness {
++pub(super) struct CommandWitness {
+@@ -38,0 +41,16 @@
++    #[serde(skip_serializing_if = "Option::is_none")]
++    core: Option<CoreDiagnostic>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    scene: Option<Vec<super::map23_stall_tests::SceneCell>>,
++}
++
++impl CommandWitness {
++    pub(super) const fn admission_recorded(&self) -> bool {
++        self.movement_accepted.is_some() && self.bomb_accepted.is_some()
++    }
++}
++
++struct CommandCapture {
++    seat: SeatId,
++    rich_scene: bool,
++    rows: Vec<CommandWitness>,
+@@ -42 +60 @@
+-    static COMMANDS: RefCell<Option<Vec<CommandWitness>>> = const { RefCell::new(None) };
++    static COMMANDS: RefCell<Option<CommandCapture>> = const { RefCell::new(None) };
+@@ -53 +71,5 @@
+-fn capture_commands<T>(operation: impl FnOnce() -> T) -> (T, Vec<CommandWitness>) {
++pub(super) fn capture_commands<T>(
++    seat: SeatId,
++    rich_scene: bool,
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<CommandWitness>) {
+@@ -60 +82,5 @@
+-        *commands = Some(Vec::new());
++        *commands = Some(CommandCapture {
++            seat,
++            rich_scene,
++            rows: Vec::new(),
++        });
+@@ -64 +90,2 @@
+-    let commands = COMMANDS.with(|commands| commands.borrow_mut().take().expect("active capture"));
++    let commands =
++        COMMANDS.with(|commands| commands.borrow_mut().take().expect("active capture").rows);
+@@ -76 +103 @@
+-        let Some(commands) = commands.as_mut() else {
++        let Some(capture) = commands.as_mut() else {
+@@ -79 +106 @@
+-        assert!(commands.len() < MAX_COMMANDS);
++        assert!(capture.rows.len() < MAX_COMMANDS);
+@@ -81 +108 @@
+-        assert_eq!(parts.recipient, SeatId::Two);
++        assert_eq!(parts.recipient, capture.seat);
+@@ -101 +128 @@
+-        commands.push(CommandWitness {
++        capture.rows.push(CommandWitness {
+@@ -118,0 +146,6 @@
++            core: core
++                .filter(|_| capture.rich_scene)
++                .map(CoreDiagnostic::from_core),
++            scene: capture
++                .rich_scene
++                .then(|| super::map23_stall_tests::scene(parts, own.position.cell())),
+@@ -125,2 +158,3 @@
+-        if let Some(commands) = commands.borrow_mut().as_mut() {
+-            let last = commands
++        if let Some(capture) = commands.borrow_mut().as_mut() {
++            let last = capture
++                .rows
+@@ -221,2 +255,2 @@
+-    let ((report, native), commands) = capture_commands(|| {
+-        map41_survival_capture::capture(|| {
++    let ((report, native), commands) = capture_commands(SeatId::Two, false, || {
++        map41_survival_capture::capture(SeatId::Two, || {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_wait_metrics.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_wait_metrics.rs
+@@ -182,0 +183,8 @@
++            let end = ActorEnd {
++                id: actor.id(),
++                position: actor.position(),
++                alive: actor.alive(),
++            };
++            #[cfg(test)]
++            let before =
++                super::map23_stall_tests::classification_before(seat, &self.sides[seat.index()]);
+@@ -185,5 +193 @@
+-                ActorEnd {
+-                    id: actor.id(),
+-                    position: actor.position(),
+-                    alive: actor.alive(),
+-                },
++                end,
+@@ -195,3 +199,12 @@
+-        }
+-    }
+-}
++            #[cfg(test)]
++            super::map23_stall_tests::observe_wait(
++                execution_tick,
++                starts[seat.index()],
++                end,
++                receipt,
++                before,
++                &self.sides[seat.index()],
++            );
++        }
++    }
++}

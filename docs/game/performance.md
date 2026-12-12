@@ -45,7 +45,7 @@ process's resident-set peak.
 
 ## Reproduce a constrained Linux reference
 
-Use pinned Node 24.21.0 on PATH (or `NODE24_BIN`) for native runs. To prebuild the same
+Use pinned Node 26.14.0 on PATH (or `NODE26_BIN`) for native runs. To prebuild the same
 optimized harness in its pinned development image, then measure without network/build overhead:
 
 ```sh

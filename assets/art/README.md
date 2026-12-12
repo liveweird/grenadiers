@@ -7,7 +7,7 @@ preview workflow shares this artwork with the production 3D renderer; see the
 
 ## Prerequisites
 
-- Node.js 24.21.0, matching the repository toolchain.
+- Node.js 26.14.0, matching the repository toolchain.
 - Installed workspace dependencies: `npm --prefix web ci` and `npm --prefix e2e ci`.
 - The repository's installed Playwright Chromium (`npm --prefix e2e run install:browsers` when it
   is not already present).

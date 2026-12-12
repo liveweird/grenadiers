@@ -1,0 +1,474 @@
+--- a/core/src/cpu/experimental/approach_turn_rollout_tests.rs
++++ b/core/src/cpu/experimental/approach_turn_rollout_tests.rs
+@@ -8 +8 @@
+-use super::evaluation::all_bent_move_prefixes_progress;
++use super::evaluation::all_move_prefixes_progress;
+@@ -144,8 +144,2 @@
+-    assert!(!all_bent_move_prefixes_progress(
+-        &[progressed, blocked],
+-        start
+-    ));
+-    assert!(all_bent_move_prefixes_progress(
+-        &[progressed, progressed],
+-        start
+-    ));
++    assert!(!all_move_prefixes_progress(&[progressed, blocked], start));
++    assert!(all_move_prefixes_progress(&[progressed, progressed], start));
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -203 +203 @@
+-        && !all_bent_move_prefixes_progress(&branches, scene.own.position)
++        && !all_move_prefixes_progress(&branches, scene.own.position)
+@@ -205,0 +206,11 @@
++        return Ok(None);
++    }
++    if super::move_progress_experiment::rejects_stalled_straight_move(
++        execution_tick,
++        program,
++        bomb_and_flame_free_visible_scene(observation),
++        all_move_prefixes_progress(&branches, scene.own.position),
++    ) {
++        super::stall_candidates::reject_program(
++            "straight_move_branch_committed_prefix_did_not_progress",
++        );
+@@ -258 +269 @@
+-pub(super) fn all_bent_move_prefixes_progress(
++pub(super) fn all_move_prefixes_progress(
+@@ -270,0 +282,5 @@
++
++fn bomb_and_flame_free_visible_scene(observation: &Observation) -> bool {
++    matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && observation.parts().flames.is_empty()
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -17,0 +18 @@
++mod move_progress_experiment;
+@@ -43,0 +45,2 @@
++#[doc(hidden)]
++pub use move_progress_experiment::{MoveProgressExperiment, with_move_progress_experiment};
+--- /dev/null
++++ b/core/src/cpu/experimental/move_progress_experiment.rs
+@@ -0,0 +1,220 @@
++use std::cell::Cell;
++
++use crate::game::Tick;
++
++use super::program::OwnProgram;
++
++const SOUTH_STALL_START: Tick = Tick(8_776);
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum MoveProgressExperiment {
++    SouthFromStall,
++    RetainedControl,
++    RetainedCandidate,
++}
++
++thread_local! {
++    static MODE: Cell<Option<MoveProgressExperiment>> = const { Cell::new(None) };
++    static GUARD_SUPPRESSED: Cell<bool> = const { Cell::new(false) };
++}
++
++struct ModeGuard;
++
++impl Drop for ModeGuard {
++    fn drop(&mut self) {
++        MODE.with(|mode| mode.set(None));
++    }
++}
++
++#[doc(hidden)]
++pub fn with_move_progress_experiment<T>(
++    mode: MoveProgressExperiment,
++    operation: impl FnOnce() -> T,
++) -> T {
++    MODE.with(|active| {
++        assert!(
++            active.get().is_none(),
++            "move-progress experiment cannot be nested"
++        );
++        active.set(Some(mode));
++    });
++    let guard = ModeGuard;
++    let result = operation();
++    drop(guard);
++    result
++}
++
++pub(super) fn rejects_stalled_straight_move(
++    execution_tick: Tick,
++    program: OwnProgram,
++    bomb_and_flame_free_visible_scene: bool,
++    every_branch_progresses: bool,
++) -> bool {
++    guard_enabled(execution_tick)
++        && bomb_and_flame_free_visible_scene
++        && matches!(program, OwnProgram::Move(_))
++        && !every_branch_progresses
++}
++
++pub(super) fn side_exit_refinement_enabled() -> bool {
++    MODE.with(|mode| {
++        !matches!(
++            mode.get(),
++            Some(
++                MoveProgressExperiment::RetainedControl | MoveProgressExperiment::RetainedCandidate
++            )
++        )
++    })
++}
++
++pub(super) fn without_move_progress_guard<T>(operation: impl FnOnce() -> T) -> T {
++    GUARD_SUPPRESSED.with(|suppressed| {
++        assert!(
++            !suppressed.get(),
++            "move-progress guard suppression cannot be nested"
++        );
++        suppressed.set(true);
++    });
++    struct SuppressionGuard;
++    impl Drop for SuppressionGuard {
++        fn drop(&mut self) {
++            GUARD_SUPPRESSED.with(|suppressed| suppressed.set(false));
++        }
++    }
++    let guard = SuppressionGuard;
++    let result = operation();
++    drop(guard);
++    result
++}
++
++fn guard_enabled(execution_tick: Tick) -> bool {
++    if GUARD_SUPPRESSED.with(Cell::get) {
++        return false;
++    }
++    MODE.with(|mode| match mode.get() {
++        Some(MoveProgressExperiment::SouthFromStall) => execution_tick >= SOUTH_STALL_START,
++        Some(MoveProgressExperiment::RetainedCandidate) => true,
++        None | Some(MoveProgressExperiment::RetainedControl) => false,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use crate::game::Direction;
++
++    use super::*;
++
++    #[test]
++    fn default_and_retained_control_preserve_the_prior_guard_behavior() {
++        let stalled = || {
++            rejects_stalled_straight_move(
++                Tick(9_000),
++                OwnProgram::Move(Direction::East),
++                true,
++                false,
++            )
++        };
++
++        assert!(!stalled());
++        with_move_progress_experiment(MoveProgressExperiment::RetainedControl, || {
++            assert!(!stalled());
++            assert!(!side_exit_refinement_enabled());
++        });
++        assert!(side_exit_refinement_enabled());
++    }
++
++    #[test]
++    fn south_guard_starts_at_the_requested_execution_and_keeps_side_exit() {
++        with_move_progress_experiment(MoveProgressExperiment::SouthFromStall, || {
++            assert!(!rejects_stalled_straight_move(
++                Tick(SOUTH_STALL_START.0 - 1),
++                OwnProgram::Move(Direction::South),
++                true,
++                false,
++            ));
++            assert!(rejects_stalled_straight_move(
++                SOUTH_STALL_START,
++                OwnProgram::Move(Direction::South),
++                true,
++                false,
++            ));
++            assert!(side_exit_refinement_enabled());
++        });
++    }
++
++    #[test]
++    fn candidate_rejects_any_partly_or_entirely_stopped_straight_move_only() {
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            let move_east = OwnProgram::Move(Direction::East);
++            assert!(rejects_stalled_straight_move(
++                Tick(1),
++                move_east,
++                true,
++                false,
++            ));
++            assert!(!rejects_stalled_straight_move(
++                Tick(1),
++                move_east,
++                true,
++                true,
++            ));
++            assert!(!rejects_stalled_straight_move(
++                Tick(1),
++                move_east,
++                false,
++                false,
++            ));
++            assert!(!rejects_stalled_straight_move(
++                Tick(1),
++                OwnProgram::Plant(Direction::East),
++                true,
++                false,
++            ));
++            assert!(!side_exit_refinement_enabled());
++        });
++    }
++
++    #[test]
++    fn mode_resets_after_panic() {
++        let _ = catch_unwind(AssertUnwindSafe(|| {
++            with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++                panic!("expected")
++            });
++        }));
++
++        assert!(side_exit_refinement_enabled());
++        assert!(!guard_enabled(Tick(u64::MAX)));
++    }
++
++    #[test]
++    fn rejected_nesting_does_not_replace_the_outer_mode() {
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            let nested = catch_unwind(AssertUnwindSafe(|| {
++                with_move_progress_experiment(MoveProgressExperiment::RetainedControl, || {});
++            }));
++            assert!(nested.is_err());
++            assert!(guard_enabled(Tick(1)));
++            assert!(!side_exit_refinement_enabled());
++        });
++    }
++
++    #[test]
++    fn retained_challenger_suspension_is_guard_only_and_panic_safe() {
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            assert!(guard_enabled(Tick(1)));
++            let interrupted = catch_unwind(AssertUnwindSafe(|| {
++                without_move_progress_guard(|| {
++                    assert!(!guard_enabled(Tick(1)));
++                    assert!(!side_exit_refinement_enabled());
++                    panic!("expected");
++                });
++            }));
++            assert!(interrupted.is_err());
++            assert!(guard_enabled(Tick(1)));
++            assert!(!side_exit_refinement_enabled());
++        });
++    }
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -62,11 +62,14 @@
+-            && let Ok(completed) = search_inner(
+-                observation,
+-                scene,
+-                execution_tick,
+-                false,
+-                false,
+-                &mut cache,
+-                &mut terrain,
+-                work,
+-                &mut diagnostics,
+-            )
++            && let Ok(completed) =
++                super::move_progress_experiment::without_move_progress_guard(|| {
++                    search_inner(
++                        observation,
++                        scene,
++                        execution_tick,
++                        false,
++                        false,
++                        &mut cache,
++                        &mut terrain,
++                        work,
++                        &mut diagnostics,
++                    )
++                })
+@@ -246 +249,7 @@
+-        Some(completed) if !occupied && allow_approach_turn && !exhausted && !work.exhausted() => {
++        Some(completed)
++            if !occupied
++                && allow_approach_turn
++                && !exhausted
++                && !work.exhausted()
++                && super::move_progress_experiment::side_exit_refinement_enabled() =>
++        {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -48,0 +49,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_move_progress_tests.rs"]
++mod move_progress_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_approach_comparison_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_approach_comparison_tests.rs
+@@ -9 +9 @@
+-fn selected_cases() -> Vec<LeagueCase> {
++pub(super) fn selected_cases() -> Vec<LeagueCase> {
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_tests.rs
+@@ -0,0 +1,151 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        MoveProgressExperiment, StallDecisionWitness, StallProgramOutcome,
++        capture_map29_stall_candidates, with_map_29_south_choice, with_move_progress_experiment,
++    },
++    game::{Direction, SeatId, Tick},
++};
++use serde_json::json;
++
++use super::{
++    LeagueReport, ReferenceProfile, approach_comparison_tests::selected_cases, run,
++    south_replay_capture,
++};
++
++#[test]
++#[ignore = "opt-in map-29 committed displacement from the exact south stall"]
++fn selected_map_29_move_progress_from_stall() {
++    let case = selected_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 29
++                && case.focal_seat == SeatId::One
++                && case.reference == ReferenceProfile::Hard70
++        })
++        .expect("fixed map-29 Hard70 case");
++    assert_eq!(
++        (case.simulation_seed, case.focal_seed, case.reference_seed),
++        (101, 47, 31)
++    );
++    let (((report, applied), native), candidates) = capture_map29_stall_candidates(|| {
++        south_replay_capture::capture(|| {
++            with_move_progress_experiment(MoveProgressExperiment::SouthFromStall, || {
++                with_map_29_south_choice(|| run(case, super::LEAGUE_UPDATE_CAP))
++            })
++        })
++    });
++    let report = report.expect("native south displacement candidate");
++    assert!(applied);
++    assert_ordinary(&report);
++    assert_eq!(native.checkpoint_physical_hash, 0x9789_6404_a32c_0fc6);
++    assert_eq!(native.schedule_prefix.len(), 5_584);
++    assert!(!candidates.overflowed);
++    let step = native
++        .steps
++        .iter()
++        .find(|step| step.tick == 8775)
++        .expect("pre-guard physical step");
++    assert_eq!((step.actors[0].x, step.actors[0].y), (7680, 5339));
++    let candidate = candidates
++        .decisions
++        .iter()
++        .find(|d| d.execution_tick == Tick(8776))
++        .expect("first guarded decision");
++    assert_eq!(candidate.occupied, Some(false));
++    assert!(!candidate.continuation_present);
++    let directions = [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ];
++    let programs = directions.map(|direction| move_evidence(candidate, direction));
++    let first_decision = json!({
++        "executionTick": candidate.execution_tick.0,
++        "proposal": candidate.proposal.ok().map(|proposal| format!("{:?}", proposal.intent.movement)),
++        "refusal": candidate.proposal.err().map(|refusal| format!("{refusal:?}")),
++        "searchWorkSpent": candidate.work_spent,
++        "approachFallbackEntered": candidate.approach_fallback_entered,
++        "straightMoves": programs,
++    });
++    println!("GRENADIERS_CPU_MOVE_PROGRESS_FIRST_DECISION={first_decision}");
++    println!(
++        "GRENADIERS_CPU_MOVE_PROGRESS_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MOVE_PROGRESS_SOUTH_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++}
++
++fn move_evidence(candidate: &StallDecisionWitness, direction: Direction) -> serde_json::Value {
++    let mut rows = candidate
++        .programs
++        .iter()
++        .filter(|row| row.program.kind == "move" && row.program.root == direction);
++    let row = rows.next().expect("evaluated straight move");
++    assert!(rows.next().is_none());
++    let outcome = match row.outcome {
++        StallProgramOutcome::Completed { score } => json!({"status": "completed", "score": score}),
++        StallProgramOutcome::Rejected { stage } => json!({"status": "rejected", "stage": stage}),
++        StallProgramOutcome::Error(error) => {
++            json!({"status": "error", "reason": format!("{error:?}")})
++        }
++    };
++    let committed_endpoints = row
++        .branches
++        .iter()
++        .map(|branch| {
++            branch
++                .own_committed_endpoint
++                .map(|position| [position.x, position.y])
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "direction": format!("{direction:?}"),
++        "outcome": outcome,
++        "committedEndpoints": committed_endpoints,
++    })
++}
++
++#[test]
++#[ignore = "opt-in eight retained development controls for the displacement experiment"]
++fn selected_move_progress_retained_controls() {
++    matrix(MoveProgressExperiment::RetainedControl);
++}
++
++#[test]
++#[ignore = "opt-in eight matched development cases with the displacement guard"]
++fn selected_move_progress_retained_candidates() {
++    matrix(MoveProgressExperiment::RetainedCandidate);
++}
++
++fn matrix(mode: MoveProgressExperiment) {
++    with_move_progress_experiment(mode, || {
++        let cases = selected_cases();
++        assert_eq!(cases.len(), 8);
++        for case in cases {
++            let report =
++                run(case, super::LEAGUE_UPDATE_CAP).expect("fixed matched development case");
++            assert_ordinary(&report);
++            println!(
++                "GRENADIERS_CPU_MOVE_PROGRESS_MATRIX={}",
++                serde_json::to_string(&report).unwrap()
++            );
++        }
++    });
++}
++
++fn assert_ordinary(report: &LeagueReport) {
++    assert!(report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_ne!(report.terminal, report.censored);
++}

@@ -62,8 +62,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     turned the loss into a timeout draw by choosing south once, while raising non-exempt
     stationary time from 3.59% to 8.67%. The [stall observer](docs/history/cpu-map29-south-stall-2026-12-12.md)
     found that a blocked east move outranked moving roots and suppressed the approach-turn
-    fallback. Test requiring committed displacement for straight movement in bomb-free
-    scenes. Preserve intentional waits, known wins and budget behavior. Other
+    fallback. The [displacement guard](docs/history/cpu-map29-move-progress-2026-12-12.md)
+    ends that stall while preserving the south draw and all eight ordinary results. The
+    matched stationary rate falls from 4.15% to 1.91%. Evaluate the frozen guard on the
+    full ordinary development cohort, preserving intentional waits, known wins and
+    budget behavior. Other
     windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)

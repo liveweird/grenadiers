@@ -43,6 +43,8 @@ tick 9430. The fallback still was not called.
 The observed failure is a straight-direction candidate that completes
 without moving during its committed updates. This replay measures the
 existing policy on the single south trajectory.
+The [displacement experiment](cpu-map29-move-progress-2026-12-12.md)
+rejects those stationary roots at this decision and preserves the draw.
 
 ## Verification and reproduction
 

@@ -1,0 +1,23 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics_tests.rs
+@@ -329,0 +330,20 @@
++
++#[test]
++#[ignore = "opt-in historical map-37 corridor window"]
++fn selected_map_37_retained_corridor_window() {
++    let case = LeagueCase {
++        arena_seed: 37,
++        focal_seat: SeatId::Two,
++        ..losing_case()
++    };
++    let report = run_with_diagnostics(case, 6978, 80).expect("retained map-37 prefix");
++
++    assert!(report.shadow_exact && report.replay_exact);
++    assert_eq!(report.running_updates, 6978);
++    assert!(report.censored && !report.terminal && report.round_result.is_none());
++    assert_eq!(report.decision_diagnostics.as_ref().map(Vec::len), Some(80));
++    println!(
++        "GRENADIERS_CPU_MAP37_WINDOW={}",
++        serde_json::to_string(&report).expect("serialize retained map-37 prefix")
++    );
++}

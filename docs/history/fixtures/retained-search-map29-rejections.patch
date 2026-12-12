@@ -1,0 +1,303 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -9,0 +10 @@
++use super::rejection::record_evaluation_rejection;
+@@ -129,0 +131 @@
++        record_evaluation_rejection("committed_prefix_did_not_progress", scene.own.position);
+@@ -159,0 +162,4 @@
++        record_evaluation_rejection(
++            "bent_move_branch_prefix_did_not_progress",
++            scene.own.position,
++        );
+@@ -184 +190,4 @@
+-            None => return Ok(None),
++            None => {
++                record_evaluation_rejection("plant_continuation_not_bindable", scene.own.position);
++                return Ok(None);
++            }
+--- a/core/src/cpu/experimental/explanation.rs
++++ b/core/src/cpu/experimental/explanation.rs
+@@ -7,0 +8 @@
++use super::rejection::{RejectionCapture, RejectionExplanation};
+@@ -44,0 +46 @@
++    pub rejection: Option<RejectionExplanation>,
+@@ -166,0 +169 @@
++    let rejection_capture = RejectionCapture::start();
+@@ -204,0 +208,2 @@
++    let rejection = rejection_capture.finish();
++    let outcome = outcome(result);
+@@ -207 +212,4 @@
+-        outcome: outcome(result),
++        rejection: matches!(&outcome, CandidateOutcome::Rejected)
++            .then_some(rejection)
++            .flatten(),
++        outcome,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -22,0 +23 @@
++mod rejection;
+@@ -41,0 +43,2 @@
++#[doc(hidden)]
++pub use rejection::{ExplanationBombPlacement, RejectionExplanation};
+--- /dev/null
++++ b/core/src/cpu/experimental/rejection.rs
+@@ -0,0 +1,152 @@
++use std::cell::{Cell, RefCell};
++
++use crate::cpu::forecast::HypotheticalPlacement;
++use crate::game::{BlastKind, CellId, EntityId, Position, Tick};
++
++use super::duel::DuelMotion;
++use super::pair::MovementOrder;
++use super::program::RivalProgram;
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RejectionExplanation {
++    pub stage: &'static str,
++    pub rival_hypothesis: Option<String>,
++    pub movement_order: Option<String>,
++    pub offset: Option<u64>,
++    pub latest_own_position: Position,
++    pub committed_prefix_reached_alive: Option<bool>,
++    pub model_bombs: Vec<ExplanationBombPlacement>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ExplanationBombPlacement {
++    pub placed_at: Tick,
++    pub owner: EntityId,
++    pub cell: CellId,
++    pub range: u16,
++    pub blast: BlastKind,
++    pub detonates_at: Tick,
++}
++
++thread_local! {
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static FIRST: RefCell<Option<RejectionExplanation>> = const { RefCell::new(None) };
++}
++
++pub(super) struct RejectionCapture {
++    finished: bool,
++}
++
++impl RejectionCapture {
++    pub(super) fn start() -> Self {
++        ACTIVE.with(|active| {
++            assert!(
++                !active.replace(true),
++                "nested rejection explanation capture"
++            );
++        });
++        FIRST.with(|first| {
++            assert!(first.borrow().is_none());
++        });
++        Self { finished: false }
++    }
++
++    pub(super) fn finish(mut self) -> Option<RejectionExplanation> {
++        self.finished = true;
++        ACTIVE.with(|active| active.set(false));
++        FIRST.with(|first| first.borrow_mut().take())
++    }
++}
++
++impl Drop for RejectionCapture {
++    fn drop(&mut self) {
++        if !self.finished {
++            ACTIVE.with(|active| active.set(false));
++            FIRST.with(|first| {
++                first.borrow_mut().take();
++            });
++        }
++    }
++}
++
++pub(super) fn record_evaluation_rejection(stage: &'static str, latest_own_position: Position) {
++    record(|| RejectionExplanation {
++        stage,
++        rival_hypothesis: None,
++        movement_order: None,
++        offset: None,
++        latest_own_position,
++        committed_prefix_reached_alive: None,
++        model_bombs: Vec::new(),
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn record_rollout_rejection(
++    stage: &'static str,
++    rival: RivalProgram,
++    order: MovementOrder,
++    offset: u64,
++    duel: &DuelMotion,
++    committed_prefix_reached_alive: bool,
++    placements: &[HypotheticalPlacement],
++) {
++    record(|| RejectionExplanation {
++        stage,
++        rival_hypothesis: Some(format!("{rival:?}")),
++        movement_order: Some(format!("{order:?}")),
++        offset: Some(offset),
++        latest_own_position: duel.own.position,
++        committed_prefix_reached_alive: Some(committed_prefix_reached_alive),
++        model_bombs: placements.iter().copied().map(Into::into).collect(),
++    });
++}
++
++fn record(build: impl FnOnce() -> RejectionExplanation) {
++    ACTIVE.with(|active| {
++        if !active.get() {
++            return;
++        }
++        FIRST.with(|first| {
++            let mut first = first.borrow_mut();
++            if first.is_none() {
++                *first = Some(build());
++            }
++        });
++    });
++}
++
++impl From<HypotheticalPlacement> for ExplanationBombPlacement {
++    fn from(placement: HypotheticalPlacement) -> Self {
++        Self {
++            placed_at: placement.placed_at,
++            owner: placement.owner,
++            cell: placement.cell,
++            range: placement.range,
++            blast: placement.blast,
++            detonates_at: placement.detonates_at,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::game::Position;
++
++    use super::{RejectionCapture, record_evaluation_rejection};
++
++    #[test]
++    fn capture_keeps_only_the_first_rejection_and_resets() {
++        let position = Position { x: 1, y: 2 };
++        let capture = RejectionCapture::start();
++        record_evaluation_rejection("first", position);
++        record_evaluation_rejection("later", position);
++
++        let rejection = capture.finish().unwrap();
++        assert_eq!(rejection.stage, "first");
++        assert_eq!(rejection.committed_prefix_reached_alive, None);
++
++        record_evaluation_rejection("dormant", position);
++        assert!(RejectionCapture::start().finish().is_none());
++    }
++}
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -9,0 +10 @@
++use super::rejection::record_rollout_rejection;
+@@ -52,0 +54,14 @@
++    macro_rules! reject {
++        ($stage:literal, $offset:expr, $prefix:expr, $placements:expr) => {{
++            record_rollout_rejection(
++                $stage,
++                rival_program,
++                order,
++                $offset,
++                &duel,
++                $prefix,
++                $placements,
++            );
++            return Ok(None);
++        }};
++    }
+@@ -68 +83 @@
+-        return Ok(None);
++        reject!("initial_observed_hazard_damage", 0, false, &[]);
+@@ -85 +100 @@
+-        return Ok(None);
++        reject!("requested_bomb_not_placed", 0, false, &[]);
+@@ -144 +159 @@
+-        return Ok(None);
++        reject!("own_bomb_safety_exceeds_forecast", 0, false, &placements);
+@@ -148 +163 @@
+-            return Ok(None);
++            reject!("bent_plant_missing_own_bomb", 0, false, &placements);
+@@ -165 +180 @@
+-            return Ok(None);
++            reject!("bent_plant_timing_invalid", 0, false, &placements);
+@@ -170 +185 @@
+-            return Ok(None);
++            reject!("modeled_bomb_grace_not_granted", 0, false, &placements);
+@@ -182 +197 @@
+-        return Ok(None);
++        reject!("initial_newborn_or_finish_damage", 0, false, &placements);
+@@ -233 +248 @@
+-            return Ok(None);
++            reject!("modeled_update_damage", offset, offset > 2, &placements);
+@@ -236 +251 @@
+-            return Ok(None);
++            reject!("cross_owner_bomb_overlap", offset, true, &placements);
+@@ -270 +285 @@
+-                return Ok(None);
++                reject!("own_bomb_safety_not_reached", offset, true, &placements);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay_tests.rs
+@@ -9 +9,4 @@
+-    cpu::{MovementIntent, experimental::NoPlan},
++    cpu::{
++        MovementIntent,
++        experimental::{CandidateExplanation, CandidateOutcome, NoPlan},
++    },
+@@ -279,0 +283,11 @@
++        let observed_tick = explanation.execution_tick.0 - 1;
++        let rejections = (observed_tick == 8_814).then(|| {
++            assert_eq!(explanation.roots.len(), 8);
++            assert_eq!(explanation.approaches.len(), 2);
++            explanation
++                .roots
++                .iter()
++                .chain(&explanation.approaches)
++                .map(rejection_json)
++                .collect::<Vec<_>>()
++        });
+@@ -281 +295 @@
+-            "observedTick": explanation.execution_tick.0 - 1,
++            "observedTick": observed_tick,
+@@ -282,0 +297 @@
++            "rejections": rejections,
+@@ -285,0 +301,32 @@
++}
++
++fn rejection_json(candidate: &CandidateExplanation) -> serde_json::Value {
++    assert_eq!(candidate.outcome, CandidateOutcome::Rejected);
++    let witness = candidate
++        .rejection
++        .as_ref()
++        .expect("first rejection witness");
++    let placements = witness
++        .model_bombs
++        .iter()
++        .map(|bomb| {
++            serde_json::json!({
++                "placedAt": bomb.placed_at.0,
++                "owner": bomb.owner.0,
++                "cell": [bomb.cell.column, bomb.cell.row],
++                "range": bomb.range,
++                "blast": format!("{:?}", bomb.blast),
++                "detonatesAt": bomb.detonates_at.0,
++            })
++        })
++        .collect::<Vec<_>>();
++    serde_json::json!({
++        "program": candidate.program,
++        "stage": witness.stage,
++        "rival": witness.rival_hypothesis,
++        "order": witness.movement_order,
++        "offset": witness.offset,
++        "ownPosition": [witness.latest_own_position.x, witness.latest_own_position.y],
++        "committedPrefixReachedAlive": witness.committed_prefix_reached_alive,
++        "modelBombs": placements,
++    })

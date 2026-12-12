@@ -89,7 +89,7 @@ document the deterministic domain; the arena uses
 
 ## Prerequisites
 
-Use `mise install` for Node **24.21.0** and Rust **1.99.1**, then `mise exec -- <command>`
+Use `mise install` for Node **24.21.0** and Rust **1.100.1**, then `mise exec -- <command>`
 or activate mise in your shell. `rust-toolchain.toml` also selects the Rust toolchain.
 Docker is optional for local development and required for the complete Compose stack.
 

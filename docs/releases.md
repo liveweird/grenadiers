@@ -105,8 +105,9 @@ be byte-identical; treat it as a new candidate with new evidence rather than reu
 
 ## v1.3.79 — 2026-12-12
 
-Refresh the web, browser test and Debian dependencies. The [dated record](history/dependency-refresh-2026-12-12.md)
-documents the generated validators, Playwright diagnostics, security scans and runtime checks.
+Refresh web, browser test, backend and Debian dependencies, including the patched Serde packages.
+The [dated record](history/dependency-refresh-2026-12-12.md) documents the Node and Rust toolchain
+updates, generated validators, Playwright diagnostics, security scans and runtime checks.
 
 ## v1.3.78 — 2026-12-06
 

@@ -32,3 +32,22 @@ exit flow. The camera test resumes its clock before leaving the match.
 
 The frontend preview reused v1.3.78 backend evidence. The stable release uses a separately
 verified image with the subsequent Serde security fixes.
+
+
+## Final runtime candidate
+
+The release combines Node 26.14.0, Rust 1.100.1, the five reviewed Rust library updates
+and the patched Serde packages. `serde_json` 1.0.157 addresses
+[RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649),
+[RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) and
+[RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659). Serde 1.0.230 replaces
+the yanked 1.0.229 family. Cargo deny passes advisories, bans, licenses and sources.
+
+Node 26 passed the complete frontend gate with the same 7,473 tests and coverage floors.
+The final Linux arm64 image built from `decae18fddf12c05e31bbb547f8c3795683fa0df` has ID
+`sha256:267a8df125d5e76cba2cf3d652b9ec634fa1dbe8aaff3669333d67adec296920`.
+Its eleven web assets match the frontend preview byte for byte. The hardened Compose preview
+passed health and readiness with PostgreSQL. Readiness returned 503 when PostgreSQL stopped
+and returned to 200 after PostgreSQL recovered. Trivy found zero fixable HIGH or CRITICAL
+findings. The full HIGH/CRITICAL scan found eight HIGH and one CRITICAL without available fixes,
+and zero secrets. The published release notes record the final Rust and browser checks.

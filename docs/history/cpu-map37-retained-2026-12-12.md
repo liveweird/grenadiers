@@ -21,7 +21,7 @@ At the first different decision in the 76 overlapping rows, both builds saw
 Search at `(9896, 11776)` and the rival at `(13824, 11243)`. The older v1.3.53
 policy refused at tick 6927. Retained Search selected a bomb-free east-to-north
 route with a modeled switch at 6964. Subsequent ordinary replanning planted a
-bomb and turned north at physical tick 6967. Search survived past the older
+bomb at physical tick 6937 and turned north at 6967. Search survived past the older
 death tick 7144. Hard70 responded to the changed trajectory, so the two cases
 had different bomb placements after the divergence.
 

@@ -31,7 +31,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   the frozen baseline. Follow the [experimental contract](docs/game/cpu-challenger.md).
   The [committed-pickup experiment](docs/history/cpu-pickup-progress-2026-12-05.md) proves a native
   follow-through improvement but is weaker overall: 6/86/4 versus retained best v1.3.55's 10/84/2.
-  Keep v1.3.55's frozen source/binary as the best measured Search; preserve v1.3.57/v1.3.58 as
+  Keep v1.3.55's frozen source/binary as the retained Search baseline. Preserve v1.3.57/v1.3.58 as
   recorded alternatives, with no live promotion.
   - Use the bounded pickup/collection traces for further strategic diagnosis. More collected
     upgrades did not preserve combat conversion against the reactive opponent; neither objective
@@ -64,9 +64,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     found that a blocked east move outranked moving roots and suppressed the approach-turn
     fallback. The [displacement guard](docs/history/cpu-map29-move-progress-2026-12-12.md)
     ends that stall while preserving the south draw and all eight ordinary results. The
-    matched stationary rate falls from 4.15% to 1.91%. Evaluate the frozen guard on the
-    full ordinary development cohort, preserving intentional waits, known wins and
-    budget behavior. Other
+    matched stationary rate falls from 4.15% to 1.91%. The
+    [full development comparison](docs/history/cpu-move-progress-development-2026-12-12.md)
+    improves paired score from 52 to 55 out of 96 and lowers stationary time from
+    6.90% to 2.39%. The score gain sits below the promotion threshold. One map-41
+    Standard62 trajectory changes from timeout to mutual elimination under both
+    seed labels. Trace that survival regression before considering promotion.
+    Preserve intentional waits, known wins and budget behavior. Other
     windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)

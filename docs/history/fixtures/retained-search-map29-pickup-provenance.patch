@@ -1,0 +1,544 @@
+--- a/core/src/cpu/experimental/duel.rs
++++ b/core/src/cpu/experimental/duel.rs
+@@ -276,0 +277,6 @@
++                    super::pickup_provenance::record_collection(
++                        observation,
++                        pickup,
++                        tick,
++                        self.own.position,
++                    );
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -136,4 +136 @@
+-            let Some(result) = rollout_branch(
+-                observation,
+-                scene,
+-                empty,
++            let Some(result) = super::pickup_provenance::observe_branch(
+@@ -143 +139,0 @@
+-                retreat,
+@@ -145,5 +141,18 @@
+-                true,
+-                goal.target,
+-                cache,
+-                work,
+-                diagnostics,
++                observation,
++                || {
++                    rollout_branch(
++                        observation,
++                        scene,
++                        empty,
++                        execution_tick,
++                        program,
++                        rival,
++                        retreat,
++                        order,
++                        true,
++                        goal.target,
++                        cache,
++                        work,
++                        diagnostics,
++                    )
++                },
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -18,0 +19 @@
++mod pickup_provenance;
+@@ -37,0 +39,5 @@
++#[doc(hidden)]
++pub use pickup_provenance::{
++    PickupBranchWitness, PickupMovementOrder, PickupProvenance, PickupRivalHypothesis, PickupRoute,
++    ProjectedPickupCollection, capture_pickup_provenance_at,
++};
+--- /dev/null
++++ b/core/src/cpu/experimental/pickup_provenance.rs
+@@ -0,0 +1,264 @@
++use std::cell::RefCell;
++
++use crate::cpu::{Observation, ObservedPickup};
++use crate::game::{Direction, Position, Tick};
++
++use super::NoPlan;
++use super::pair::MovementOrder;
++use super::program::{OwnProgram, RivalProgram};
++use super::rollout::BranchResult;
++
++const MAX_BRANCHES: usize = 8;
++const MAX_COLLECTIONS: usize = 128;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct PickupProvenance {
++    pub visible_pickups: Vec<ObservedPickup>,
++    pub branches: Vec<PickupBranchWitness>,
++    pub overflowed: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct PickupBranchWitness {
++    pub route: PickupRoute,
++    pub rival: PickupRivalHypothesis,
++    pub movement_order: PickupMovementOrder,
++    pub own_upgrade: u16,
++    pub collections: Vec<ProjectedPickupCollection>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct PickupRoute {
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum PickupRivalHypothesis {
++    Continue,
++    Counter,
++    Stationary,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum PickupMovementOrder {
++    OwnFirst,
++    RivalFirst,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ProjectedPickupCollection {
++    pub visible_index: usize,
++    pub pickup: ObservedPickup,
++    pub tick: Tick,
++    pub own_position: Position,
++}
++
++#[derive(Default)]
++struct Capture {
++    execution_tick: Option<Tick>,
++    visible_initialized: bool,
++    provenance: PickupProvenance,
++    branch: Option<BranchDraft>,
++}
++
++struct BranchDraft {
++    route: PickupRoute,
++    rival: PickupRivalHypothesis,
++    movement_order: PickupMovementOrder,
++    collections: Vec<ProjectedPickupCollection>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Capture> = RefCell::new(Capture::default());
++}
++
++struct CaptureGuard;
++
++impl Drop for CaptureGuard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = Capture::default());
++    }
++}
++
++pub fn capture_pickup_provenance_at<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, PickupProvenance) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(
++            capture.execution_tick.is_none(),
++            "pickup provenance capture cannot be nested"
++        );
++        capture.execution_tick = Some(execution_tick);
++    });
++    let guard = CaptureGuard;
++    let result = operation();
++    let provenance = CAPTURE.with(|capture| std::mem::take(&mut capture.borrow_mut().provenance));
++    drop(guard);
++    (result, provenance)
++}
++
++pub(super) fn observe_branch(
++    execution_tick: Tick,
++    program: OwnProgram,
++    rival: RivalProgram,
++    order: MovementOrder,
++    observation: &Observation,
++    operation: impl FnOnce() -> Result<Option<BranchResult>, NoPlan>,
++) -> Result<Option<BranchResult>, NoPlan> {
++    let Some(route) = target_route(program) else {
++        return operation();
++    };
++    let active = CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        if capture.execution_tick != Some(execution_tick) {
++            return false;
++        }
++        if capture.visible_initialized {
++            assert_eq!(
++                capture.provenance.visible_pickups,
++                observation.parts().pickups
++            );
++        } else {
++            capture.provenance.visible_pickups = observation.parts().pickups.clone();
++            capture.visible_initialized = true;
++        }
++        assert!(capture.branch.is_none(), "pickup provenance branch nested");
++        capture.branch = Some(BranchDraft {
++            route,
++            rival: rival.into(),
++            movement_order: order.into(),
++            collections: Vec::new(),
++        });
++        true
++    });
++    if !active {
++        return operation();
++    }
++    let result = operation();
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let branch = capture
++            .branch
++            .take()
++            .expect("active pickup provenance branch");
++        if let Ok(Some(result)) = &result {
++            if capture.provenance.branches.len() < MAX_BRANCHES {
++                capture.provenance.branches.push(PickupBranchWitness {
++                    route: branch.route,
++                    rival: branch.rival,
++                    movement_order: branch.movement_order,
++                    own_upgrade: result.own_upgrade,
++                    collections: branch.collections,
++                });
++            } else {
++                capture.provenance.overflowed = true;
++            }
++        }
++    });
++    result
++}
++
++pub(super) fn record_collection(
++    observation: &Observation,
++    pickup: ObservedPickup,
++    tick: Tick,
++    own_position: Position,
++) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        if capture.branch.is_none() {
++            return;
++        }
++        let visible_index = observation
++            .parts()
++            .pickups
++            .iter()
++            .position(|visible| *visible == pickup);
++        let Some(visible_index) = visible_index else {
++            capture.provenance.overflowed = true;
++            return;
++        };
++        let branch = capture.branch.as_mut().expect("checked pickup branch");
++        let overflowed = branch.collections.len() >= MAX_COLLECTIONS;
++        if !overflowed {
++            branch.collections.push(ProjectedPickupCollection {
++                visible_index,
++                pickup,
++                tick,
++                own_position,
++            });
++        }
++        if overflowed {
++            capture.provenance.overflowed = true;
++        }
++    });
++}
++
++fn target_route(program: OwnProgram) -> Option<PickupRoute> {
++    let OwnProgram::BentPlant(bend) = program else {
++        return None;
++    };
++    if bend.root != Direction::East
++        || bend.switch_offset != 30
++        || !matches!(
++            (bend.turn, bend.end_offset),
++            (Direction::North, 60) | (Direction::South, 72)
++        )
++    {
++        return None;
++    }
++    Some(PickupRoute {
++        root: bend.root,
++        turn: bend.turn,
++        switch_offset: bend.switch_offset,
++        end_offset: bend.end_offset,
++    })
++}
++
++impl From<RivalProgram> for PickupRivalHypothesis {
++    fn from(value: RivalProgram) -> Self {
++        match value {
++            RivalProgram::Continue => Self::Continue,
++            RivalProgram::Counter => Self::Counter,
++            RivalProgram::Stationary => Self::Stationary,
++        }
++    }
++}
++
++impl From<MovementOrder> for PickupMovementOrder {
++    fn from(value: MovementOrder) -> Self {
++        match value {
++            MovementOrder::OwnFirst => Self::OwnFirst,
++            MovementOrder::RivalFirst => Self::RivalFirst,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++
++    #[test]
++    fn capture_is_opt_in_and_resets() {
++        let (_, first) = capture_pickup_provenance_at(Tick(41), || {});
++        let (_, second) = capture_pickup_provenance_at(Tick(42), || {});
++        assert_eq!(first, PickupProvenance::default());
++        assert_eq!(second, PickupProvenance::default());
++    }
++
++    #[test]
++    fn capture_resets_after_panic() {
++        let _ = catch_unwind(AssertUnwindSafe(|| {
++            capture_pickup_provenance_at(Tick(41), || panic!("expected"));
++        }));
++        let (_, captured) = capture_pickup_provenance_at(Tick(42), || {});
++        assert_eq!(captured, PickupProvenance::default());
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -48,0 +49,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_pickup_provenance.rs"]
++mod pickup_provenance;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_provenance.rs
+@@ -0,0 +1,115 @@
++use std::cell::RefCell;
++
++use grenadiers_core::game::{SeatId, State, StepEvent, StepEventKind};
++use serde::Serialize;
++use serde_json::{Value, json};
++
++const START: u64 = 8556;
++const END: u64 = 8779;
++
++#[derive(Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct NativePickupWindow {
++    pub(super) steps: Vec<NativeStep>,
++    exposed_at_start: Vec<Value>,
++    exposed_at_end: Vec<Value>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct NativeStep {
++    pub(super) tick: u64,
++    actors: [Value; 2],
++    collections: Vec<Value>,
++}
++
++thread_local! {
++    static WINDOW: RefCell<Option<NativePickupWindow>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        WINDOW.with(|window| *window.borrow_mut() = None);
++    }
++}
++
++pub(super) fn capture<T>(operation: impl FnOnce() -> T) -> (T, NativePickupWindow) {
++    WINDOW.with(|window| {
++        let mut window = window.borrow_mut();
++        assert!(window.is_none());
++        *window = Some(NativePickupWindow::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let capture = WINDOW.with(|window| window.borrow_mut().take().expect("active pickup capture"));
++    drop(guard);
++    (result, capture)
++}
++
++pub(super) fn observe(state: &State, events: &[StepEvent]) {
++    let tick = state.tick().0;
++    if !(START..=END).contains(&tick) {
++        return;
++    }
++    WINDOW.with(|window| {
++        let mut window = window.borrow_mut();
++        let Some(window) = window.as_mut() else {
++            return;
++        };
++        assert_eq!(tick, START + window.steps.len() as u64);
++
++        if tick == START || tick == END {
++            let exposed = state
++                .public_view()
++                .pickups
++                .iter()
++                .map(|pickup| {
++                    json!({
++                        "column": pickup.cell.column, "row": pickup.cell.row,
++                        "kind": format!("{:?}", pickup.kind),
++                    })
++                })
++                .collect();
++            if tick == START {
++                window.exposed_at_start = exposed;
++            } else {
++                window.exposed_at_end = exposed;
++            }
++        }
++        let actors = [SeatId::One, SeatId::Two].map(|seat| {
++            let actor = state.actor(seat).expect("fixed league seat");
++            let position = actor.position();
++            json!({
++                "seat": super::seat_name(seat), "x": position.x, "y": position.y,
++                "cell": position.cell().map(|cell| [cell.column, cell.row]),
++                "alive": actor.alive(), "speed": format!("{:?}", actor.speed()),
++                "bombCapacity": actor.bomb_capacity(), "bombRange": actor.bomb_range(),
++            })
++        });
++        let collections = events
++            .iter()
++            .filter_map(|event| {
++                let StepEventKind::PickupCollected {
++                    id,
++                    seat,
++                    cell,
++                    kind,
++                } = event.kind
++                else {
++                    return None;
++                };
++                Some(json!({
++                    "tick": event.tick.0, "actorId": id.0, "seat": super::seat_name(seat),
++                    "column": cell.column, "row": cell.row, "kind": format!("{kind:?}"),
++                }))
++            })
++            .collect();
++        window.steps.push(NativeStep {
++            tick,
++            actors,
++            collections,
++        });
++    });
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_side_exit_decision_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_side_exit_decision_tests.rs
+@@ -2 +2,4 @@
+-    cpu::experimental::capture_side_exit_at,
++    cpu::{
++        ObservedPickup,
++        experimental::{PickupProvenance, capture_pickup_provenance_at, capture_side_exit_at},
++    },
+@@ -24,2 +27,5 @@
+-    let (report, witness) =
+-        capture_side_exit_at(Tick(8557), || run(case, super::LEAGUE_UPDATE_CAP));
++    let (((report, witness), projected), native) = super::pickup_provenance::capture(|| {
++        capture_pickup_provenance_at(Tick(8557), || {
++            capture_side_exit_at(Tick(8557), || run(case, super::LEAGUE_UPDATE_CAP))
++        })
++    });
+@@ -40,0 +47,3 @@
++    assert_eq!(native.steps.len(), 224);
++    assert_eq!(native.steps.first().unwrap().tick, 8556);
++    assert_eq!(native.steps.last().unwrap().tick, 8779);
+@@ -43,0 +53,5 @@
++    let projected = projected_pickup_evidence(
++        projected,
++        witness.original_score[3],
++        witness.alternate_score[3],
++    );
+@@ -57,0 +72,5 @@
++    println!("GRENADIERS_CPU_MAP29_PICKUP_PROJECTION={projected}");
++    println!(
++        "GRENADIERS_CPU_MAP29_PICKUP_NATIVE={}",
++        serde_json::to_string(&native).unwrap()
++    );
+@@ -62,0 +82,62 @@
++
++fn projected_pickup_evidence(
++    projected: PickupProvenance,
++    north_score: i64,
++    south_score: i64,
++) -> serde_json::Value {
++    use serde_json::json;
++
++    fn pickup(row: ObservedPickup) -> serde_json::Value {
++        json!({
++            "column": row.cell.column, "row": row.cell.row,
++            "kind": format!("{:?}", row.kind),
++        })
++    }
++
++    assert!(!projected.overflowed);
++    assert_eq!(projected.branches.len(), 8);
++    for (turn, end, score) in [
++        (Direction::North, 60, north_score),
++        (Direction::South, 72, south_score),
++    ] {
++        let branches = projected
++            .branches
++            .iter()
++            .filter(|branch| branch.route.turn == turn)
++            .collect::<Vec<_>>();
++        assert_eq!(branches.len(), 4);
++        assert!(branches.iter().all(|branch| {
++            branch.route.root == Direction::East
++                && branch.route.switch_offset == 30
++                && branch.route.end_offset == end
++        }));
++        assert_eq!(
++            branches
++                .iter()
++                .map(|branch| i64::from(branch.own_upgrade))
++                .min(),
++            Some(score)
++        );
++    }
++    let branches = projected.branches.iter().map(|branch| {
++        let collections = branch.collections.iter().enumerate().map(|(index, collection)| {
++            assert_eq!(projected.visible_pickups[collection.visible_index], collection.pickup);
++            assert_eq!(collection.own_position.cell(), Some(collection.pickup.cell));
++            json!({
++                "visibleIndex": collection.visible_index, "pickup": pickup(collection.pickup),
++                "tick": collection.tick.0, "position": [collection.own_position.x, collection.own_position.y],
++                "credited": index < usize::from(branch.own_upgrade),
++            })
++        }).collect::<Vec<_>>();
++        assert!(collections.len() >= usize::from(branch.own_upgrade));
++        json!({
++            "turn": format!("{:?}", branch.route.turn), "endOffset": branch.route.end_offset,
++            "rival": format!("{:?}", branch.rival), "movementOrder": format!("{:?}", branch.movement_order),
++            "ownUpgrade": branch.own_upgrade, "collections": collections,
++        })
++    }).collect::<Vec<_>>();
++    json!({
++        "visiblePickups": projected.visible_pickups.into_iter().map(pickup).collect::<Vec<_>>(),
++        "branches": branches,
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -75,0 +76,2 @@
++    #[cfg(test)]
++    super::pickup_provenance::observe(state, &report.events);

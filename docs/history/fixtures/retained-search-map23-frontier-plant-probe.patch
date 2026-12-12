@@ -1,0 +1,710 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -218,0 +219,4 @@
++    if super::frontier_plant_probe::rejects_non_productive_branch(program, &branches, work)? {
++        super::stall_candidates::reject_program("frontier_probe_non_productive_branch");
++        return Ok(None);
++    }
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_plant_probe.rs
+@@ -0,0 +1,398 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{BlastKind, CellId, Direction, Position, Tick};
++
++use super::approach_turn::approach_turn_programs;
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram, retreat_direction};
++use super::rollout::BranchResult;
++use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Objective, Proposal};
++
++const MAP_23_EXECUTION_TICK: Tick = Tick(805);
++const MAP_23_POSITION: Position = Position { x: 1_536, y: 3_750 };
++const MAP_23_CELL: CellId = CellId::new(1, 3);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierPlantProbeGate {
++    NotReached,
++    RenewalNotForeign,
++    RenewalNotAnchored,
++    RenewalNotDirectionOnly,
++    OwnBombLive,
++    RivalBombShape,
++    FlamesVisible,
++    WrongPosition,
++    ObjectiveNotOwnFrontier,
++    Eligible,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierPlantProbeResult {
++    NotRun,
++    Ineligible,
++    Selected,
++    MathematicallyExhausted,
++    OrdinaryFallback(NoPlan),
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierPlantProbeAttemptResult {
++    NotEvaluated,
++    BranchWithoutDemolition,
++    Rejected,
++    Selected,
++    WorkExhausted,
++    Unsupported,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierPlantProbeAttempt {
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++    pub completed_branches: usize,
++    pub minimum_branch_demolition: Option<u16>,
++    pub result: FrontierPlantProbeAttemptResult,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierPlantProbeWitness {
++    pub execution_tick: Tick,
++    pub entered: bool,
++    pub gate: FrontierPlantProbeGate,
++    pub result: FrontierPlantProbeResult,
++    pub attempts: [Option<FrontierPlantProbeAttempt>; 2],
++    pub work_spent: u32,
++}
++
++struct ProbeState {
++    witness: FrontierPlantProbeWitness,
++    active_attempt: Option<(usize, BendProgram)>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<ProbeState>> = const { RefCell::new(None) };
++}
++
++struct ProbeGuard;
++
++impl Drop for ProbeGuard {
++    fn drop(&mut self) {
++        STATE.with(|state| state.borrow_mut().take());
++    }
++}
++
++#[doc(hidden)]
++pub fn with_frontier_plant_probe<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierPlantProbeWitness) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(state.is_none(), "frontier plant probe cannot be nested");
++        *state = Some(ProbeState {
++            witness: FrontierPlantProbeWitness {
++                execution_tick,
++                entered: false,
++                gate: FrontierPlantProbeGate::NotReached,
++                result: FrontierPlantProbeResult::NotRun,
++                attempts: [None, None],
++                work_spent: 0,
++            },
++            active_attempt: None,
++        });
++    });
++    let guard = ProbeGuard;
++    let result = operation();
++    let witness = STATE.with(|state| {
++        state
++            .borrow_mut()
++            .take()
++            .expect("frontier plant probe state remains installed")
++            .witness
++    });
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn try_after_renewal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<Completed> {
++    if !enabled(execution_tick) {
++        return None;
++    }
++    let before = work.spent();
++    update(|state| state.witness.entered = true);
++    let gate = eligibility(observation, scene, continuation, renewed);
++    update(|state| state.witness.gate = gate);
++    if gate != FrontierPlantProbeGate::Eligible {
++        update(|state| state.witness.result = FrontierPlantProbeResult::Ineligible);
++        return None;
++    }
++    let completed = probe_eligible(
++        observation,
++        scene,
++        execution_tick,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    update(|state| state.witness.work_spent = work.spent() - before);
++    completed
++}
++
++#[allow(clippy::too_many_arguments)]
++fn probe_eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<Completed> {
++    let goal = match StrategicGoal::select(observation, scene, work) {
++        Ok(goal) => goal,
++        Err(error) => return fallback(error),
++    };
++    if goal.objective != Objective::Frontier
++        || goal.target.and_then(Position::cell) != Some(MAP_23_CELL)
++    {
++        update(|state| {
++            state.witness.gate = FrontierPlantProbeGate::ObjectiveNotOwnFrontier;
++            state.witness.result = FrontierPlantProbeResult::Ineligible;
++        });
++        return None;
++    }
++    diagnostics.objective = goal.objective;
++    diagnostics.objective_target = Some(MAP_23_CELL);
++    let empty = match build_owned_scenario(
++        observation,
++        &[],
++        scene.origin_grace,
++        scene.observed_owned_bomb,
++        work,
++    ) {
++        Ok(empty) => empty,
++        Err(error) => return fallback(error),
++    };
++    let retreat =
++        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
++            Ok(direction) => direction,
++            Err(error) => return fallback(error),
++        };
++    let programs = match approach_turn_programs(observation, scene, work) {
++        Ok(programs) => programs,
++        Err(error) => return fallback(error),
++    };
++    let Ok(program_scans) = u32::try_from(programs.len()) else {
++        return fallback(NoPlan::WorkExhausted);
++    };
++    if work.try_take(program_scans).is_err() {
++        return fallback(NoPlan::WorkExhausted);
++    }
++    let candidates = programs
++        .into_iter()
++        .filter(|bend| {
++            bend.root == Direction::North && bend.turn == Direction::East && bend.switch_offset > 0
++        })
++        .take(2);
++    for (index, bend) in candidates.enumerate() {
++        begin_attempt(index, bend);
++        let evaluated = evaluate(
++            observation,
++            scene,
++            &empty,
++            execution_tick,
++            OwnProgram::BentPlant(bend),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        end_attempt();
++        match evaluated {
++            Ok(Some(completed)) => {
++                finish_attempt(index, FrontierPlantProbeAttemptResult::Selected);
++                update(|state| state.witness.result = FrontierPlantProbeResult::Selected);
++                diagnostics.completed_candidates =
++                    diagnostics.completed_candidates.saturating_add(1);
++                return Some(completed);
++            }
++            Ok(None) => finish_rejected_attempt(index),
++            Err(NoPlan::WorkExhausted) => {
++                finish_attempt(index, FrontierPlantProbeAttemptResult::WorkExhausted);
++                fallback(NoPlan::WorkExhausted);
++                return None;
++            }
++            Err(error) => {
++                finish_attempt(index, FrontierPlantProbeAttemptResult::Unsupported);
++                fallback(error);
++                return None;
++            }
++        }
++    }
++    update(|state| state.witness.result = FrontierPlantProbeResult::MathematicallyExhausted);
++    None
++}
++
++fn eligibility(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++) -> FrontierPlantProbeGate {
++    if continuation.owner == scene.own.id {
++        return FrontierPlantProbeGate::RenewalNotForeign;
++    }
++    if continuation.placed_at >= continuation.started_at {
++        return FrontierPlantProbeGate::RenewalNotAnchored;
++    }
++    if !matches!(renewed.intent.movement, MovementIntent::Direction(_))
++        || renewed.intent.manual.is_some()
++    {
++        return FrontierPlantProbeGate::RenewalNotDirectionOnly;
++    }
++    if scene.own.live_bomb_count != 0 || scene.observed_owned_bomb {
++        return FrontierPlantProbeGate::OwnBombLive;
++    }
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return FrontierPlantProbeGate::RivalBombShape;
++    };
++    if bombs.len() != 1
++        || bombs[0].owner != scene.rival.id
++        || bombs[0].cell != CellId::new(12, 11)
++        || bombs[0].blast != BlastKind::Standard
++        || !matches!(
++            bombs[0].trigger,
++            ObservedBombTrigger::Timed {
++                paused: false,
++                remaining_ticks: 1..
++            }
++        )
++    {
++        return FrontierPlantProbeGate::RivalBombShape;
++    }
++    if !observation.parts().flames.is_empty() {
++        return FrontierPlantProbeGate::FlamesVisible;
++    }
++    if scene.own.position != MAP_23_POSITION || scene.own.position.cell() != Some(MAP_23_CELL) {
++        return FrontierPlantProbeGate::WrongPosition;
++    }
++    FrontierPlantProbeGate::Eligible
++}
++
++pub(super) fn rejects_non_productive_branch(
++    program: OwnProgram,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let OwnProgram::BentPlant(bend) = program else {
++        return Ok(false);
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return Ok(false);
++        };
++        let Some((index, active)) = state.active_attempt else {
++            return Ok(false);
++        };
++        if active != bend {
++            return Ok(false);
++        }
++        work.try_take(u32::try_from(branches.len()).map_err(|_| NoPlan::WorkExhausted)?)
++            .map_err(|_| NoPlan::WorkExhausted)?;
++        let minimum = branches.iter().map(|branch| branch.own_demolition).min();
++        if let Some(attempt) = state.witness.attempts[index].as_mut() {
++            attempt.completed_branches = branches.len();
++            attempt.minimum_branch_demolition = minimum;
++            if minimum == Some(0) {
++                attempt.result = FrontierPlantProbeAttemptResult::BranchWithoutDemolition;
++            }
++        }
++        Ok(minimum.is_none_or(|value| value == 0))
++    })
++}
++
++fn enabled(execution_tick: Tick) -> bool {
++    execution_tick == MAP_23_EXECUTION_TICK
++        && STATE.with(|state| {
++            state
++                .borrow()
++                .as_ref()
++                .is_some_and(|state| state.witness.execution_tick == execution_tick)
++        })
++}
++
++fn begin_attempt(index: usize, bend: BendProgram) {
++    update(|state| {
++        state.active_attempt = Some((index, bend));
++        state.witness.attempts[index] = Some(FrontierPlantProbeAttempt {
++            root: bend.root,
++            turn: bend.turn,
++            switch_offset: bend.switch_offset,
++            end_offset: bend.end_offset,
++            completed_branches: 0,
++            minimum_branch_demolition: None,
++            result: FrontierPlantProbeAttemptResult::NotEvaluated,
++        });
++    });
++}
++
++fn end_attempt() {
++    update(|state| state.active_attempt = None);
++}
++
++fn finish_rejected_attempt(index: usize) {
++    update(|state| {
++        let attempt = state.witness.attempts[index]
++            .as_mut()
++            .expect("attempt exists");
++        if attempt.result == FrontierPlantProbeAttemptResult::NotEvaluated {
++            attempt.result = FrontierPlantProbeAttemptResult::Rejected;
++        }
++    });
++}
++
++fn finish_attempt(index: usize, result: FrontierPlantProbeAttemptResult) {
++    update(|state| {
++        state.witness.attempts[index]
++            .as_mut()
++            .expect("attempt exists")
++            .result = result;
++    });
++}
++
++fn fallback(error: NoPlan) -> Option<Completed> {
++    update(|state| state.witness.result = FrontierPlantProbeResult::OrdinaryFallback(error));
++    None
++}
++
++fn update(operation: impl FnOnce(&mut ProbeState)) {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            operation(state);
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_plant_probe_tests.rs
+@@ -0,0 +1,31 @@
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use super::frontier_plant_probe::{
++    FrontierPlantProbeGate, FrontierPlantProbeResult, with_frontier_plant_probe,
++};
++use crate::game::Tick;
++
++const MAP_23_EXECUTION_TICK: Tick = Tick(805);
++
++#[test]
++fn scope_reports_unreached_and_resets_after_panic() {
++    let (_, witness) = with_frontier_plant_probe(MAP_23_EXECUTION_TICK, || ());
++    assert_eq!(witness.gate, FrontierPlantProbeGate::NotReached);
++    let interrupted = catch_unwind(AssertUnwindSafe(|| {
++        with_frontier_plant_probe(MAP_23_EXECUTION_TICK, || panic!("expected"));
++    }));
++    assert!(interrupted.is_err());
++    let (_, witness) = with_frontier_plant_probe(MAP_23_EXECUTION_TICK, || ());
++    assert_eq!(witness.result, FrontierPlantProbeResult::NotRun);
++}
++
++#[test]
++fn nested_scope_panics_without_replacing_outer_scope() {
++    let (_, outer) = with_frontier_plant_probe(MAP_23_EXECUTION_TICK, || {
++        let nested = catch_unwind(AssertUnwindSafe(|| {
++            with_frontier_plant_probe(MAP_23_EXECUTION_TICK, || ());
++        }));
++        assert!(nested.is_err());
++    });
++    assert_eq!(outer.execution_tick, MAP_23_EXECUTION_TICK);
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -11,0 +12 @@
++mod frontier_plant_probe;
+@@ -41,0 +43,5 @@
++};
++#[doc(hidden)]
++pub use frontier_plant_probe::{
++    FrontierPlantProbeAttempt, FrontierPlantProbeAttemptResult, FrontierPlantProbeGate,
++    FrontierPlantProbeResult, FrontierPlantProbeWitness, with_frontier_plant_probe,
+@@ -191,0 +198,2 @@
++mod frontier_plant_probe_tests;
++#[cfg(test)]
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -58,0 +59,18 @@
++        if let Ok(renewed) = proposal
++            && let (mut cache, mut terrain) = (ScenarioCache::default(), TerrainCache::default())
++            && let Some(completed) = super::frontier_plant_probe::try_after_renewal(
++                observation,
++                scene,
++                execution_tick,
++                continuation,
++                renewed,
++                &mut cache,
++                &mut terrain,
++                work,
++                &mut diagnostics,
++            )
++        {
++            diagnostics.selected = Some(completed.selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(completed.proposal), completed.continuation, diagnostics);
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -48,0 +49,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map23_probe_tests.rs"]
++mod map23_probe_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_probe_tests.rs
+@@ -0,0 +1,209 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierPlantProbeAttemptResult, FrontierPlantProbeGate, FrontierPlantProbeResult,
++        MoveProgressExperiment, RivalStopPlantExperiment, with_frontier_plant_probe,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::{CellId, Direction, SeatId, State, Tick},
++};
++use serde::Serialize;
++
++use super::{
++    ReferenceProfile, map23_stall_tests, map41_survival_capture,
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++const SAMPLE_TICKS: [u64; 6] = [804, 805, 966, 984, 985, 1015];
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct EvaluatorBlockWitness {
++    tick: u64,
++    one_position: [i32; 2],
++    two_position: [i32; 2],
++    one_alive: bool,
++    two_alive: bool,
++    block_2_3: bool,
++    block_1_4: bool,
++}
++
++thread_local! {
++    static EVALUATOR: RefCell<Option<Vec<EvaluatorBlockWitness>>> = const { RefCell::new(None) };
++}
++
++struct EvaluatorGuard;
++
++impl Drop for EvaluatorGuard {
++    fn drop(&mut self) {
++        EVALUATOR.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++fn capture_evaluator<T>(operation: impl FnOnce() -> T) -> (T, Vec<EvaluatorBlockWitness>) {
++    EVALUATOR.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(
++            capture.is_none(),
++            "map-23 evaluator capture cannot be nested"
++        );
++        *capture = Some(Vec::with_capacity(SAMPLE_TICKS.len()));
++    });
++    let guard = EvaluatorGuard;
++    let result = operation();
++    let rows = EVALUATOR.with(|capture| capture.borrow_mut().take().expect("active capture"));
++    drop(guard);
++    (result, rows)
++}
++
++pub(super) fn observe_step(state: &State) {
++    let tick = state.tick().0;
++    if !SAMPLE_TICKS.contains(&tick) {
++        return;
++    }
++    EVALUATOR.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(rows) = capture.as_mut() else { return };
++        assert!(rows.len() < SAMPLE_TICKS.len());
++        let public = state.public_view();
++        let one = public.actors[SeatId::One.index()];
++        let two = public.actors[SeatId::Two.index()];
++        rows.push(EvaluatorBlockWitness {
++            tick,
++            one_position: [one.position.x, one.position.y],
++            two_position: [two.position.x, two.position.y],
++            one_alive: one.alive,
++            two_alive: two.alive,
++            block_2_3: public.arena.blocks.contains(&CellId::new(2, 3)),
++            block_1_4: public.arena.blocks.contains(&CellId::new(1, 4)),
++        });
++    });
++}
++
++#[test]
++#[ignore = "opt-in map-23 frontier-plant probe replay"]
++fn selected_map_23_frontier_plant_probe() {
++    capture_probe(
++        ReferenceProfile::Standard62,
++        "PROBE_STANDARD62",
++        "2b3e4669f87ef4f4",
++    );
++    capture_probe(ReferenceProfile::Hard70, "PROBE_HARD70", "fb3067491c6df39e");
++}
++
++fn capture_probe(reference: ReferenceProfile, label: &str, fingerprint: &str) {
++    let case = map23_stall_tests::map23_case(reference);
++    let ((((((report, native), commands), waits), evaluator), witness), _rival_witness) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_plant_probe(Tick(805), || {
++                    capture_evaluator(|| {
++                        map23_stall_tests::capture_waits(SeatId::One, || {
++                            capture_commands(SeatId::One, true, || {
++                                map41_survival_capture::capture(SeatId::One, || {
++                                    run_with_diagnostics(
++                                        case,
++                                        super::LEAGUE_UPDATE_CAP,
++                                        DECISION_LIMIT,
++                                    )
++                                })
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    let report = report.expect("map-23 frontier-plant probe replay");
++    let focal = &report.sides[SeatId::One.index()];
++    assert!(report.terminal && !report.censored);
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert!(witness.entered);
++    assert_eq!(witness.execution_tick, Tick(805));
++    assert_eq!(witness.gate, FrontierPlantProbeGate::Eligible);
++    assert_eq!(witness.result, FrontierPlantProbeResult::Selected);
++    assert_eq!(witness.work_spent, 29_895);
++    let [Some(attempt), None] = witness.attempts else {
++        panic!("expected one successful frontier plant attempt");
++    };
++    assert_eq!(
++        (attempt.root, attempt.turn),
++        (Direction::North, Direction::East)
++    );
++    assert_eq!((attempt.switch_offset, attempt.end_offset), (36, 96));
++    assert_eq!(attempt.completed_branches, 6);
++    assert_eq!(attempt.minimum_branch_demolition, Some(2));
++    assert_eq!(attempt.result, FrontierPlantProbeAttemptResult::Selected);
++    for row in &evaluator {
++        assert_eq!(
++            (row.block_2_3, row.block_1_4),
++            (row.tick < 985, row.tick < 985)
++        );
++        assert!(row.one_alive);
++    }
++    assert_eq!(evaluator.last().unwrap().one_position, [3776, 1536]);
++    assert!(report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(native.steps.len() as u64, report.running_updates);
++    assert_eq!(waits.len() as u64, report.running_updates);
++    assert_eq!(commands.len() as u64, focal.decisions);
++    assert!(commands.iter().all(CommandWitness::admission_recorded));
++    assert!(evaluator.iter().map(|row| row.tick).eq(SAMPLE_TICKS));
++    assert_eq!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "movement")
++            .count() as u64,
++        focal.movement_admitted
++    );
++    assert_eq!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "bomb")
++            .count() as u64,
++        focal.bombs_admitted
++    );
++    println!("GRENADIERS_CPU_MAP23_STALL_{label}_WITNESS={witness:?}");
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_EVALUATOR_BLOCKS={}",
++        serde_json::to_string(&evaluator).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_HAZARDS={}",
++        serde_json::to_string(&native.hazard_tail).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_COMMANDS={}",
++        serde_json::to_string(&commands).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_INPUTS={}",
++        serde_json::to_string(&native.inputs).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_STALL_{label}_WAITS={}",
++        serde_json::to_string(&waits).unwrap()
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_stall_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_stall_tests.rs
+@@ -132 +132,4 @@
+-fn capture_waits<T>(seat: SeatId, operation: impl FnOnce() -> T) -> (T, Vec<WaitWitnessRow>) {
++pub(super) fn capture_waits<T>(
++    seat: SeatId,
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<WaitWitnessRow>) {
+@@ -291 +294 @@
+-fn map23_case(reference: ReferenceProfile) -> LeagueCase {
++pub(super) fn map23_case(reference: ReferenceProfile) -> LeagueCase {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -87,0 +88,2 @@
++    #[cfg(test)]
++    super::map23_probe_tests::observe_step(state);

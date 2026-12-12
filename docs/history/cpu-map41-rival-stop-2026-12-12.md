@@ -72,4 +72,4 @@ Local evidence is in `target/cpu-map41-rival-stop/`.
 | Source proof | `50960b4b9800608b0fa5b5e07076b8c29d5bf1a4c649dc09cb28932513f27863` |
 | Targeted native replay | `9f43287b9d5b48bac863caf7133729bba017a649481b697a7a7c402e06eb3e9b` |
 | Targeted assessment | `3323eec9372d7535f009874849c8fa91cb8aed8de940e4b53d0528738bbffcce` |
-| Development assessment | `3b04e5d640f389696aa8727e2d8e6fd1732cdd3bcfe1e944ce9ae454b720f477` |
+| Recomputed development assessment | `2a8148335f5d7cd7e87b08aa84b0e73233c4152cc2a4989e8078cb04bbd5ea6c` |

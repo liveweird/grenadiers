@@ -1,0 +1,307 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -18,0 +19,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_map17_native_tests.rs"]
++mod frontier_map17_native_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_map17_native_tests.rs
+@@ -0,0 +1,298 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierPlantDevelopmentSummary, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_frontier_plant_development, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map23_stall_tests::{WaitWitnessRow, capture_waits},
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++
++#[derive(Clone, Copy)]
++struct Expected {
++    result: &'static str,
++    fingerprint: &'static str,
++    running_updates: u64,
++}
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    label: &'static str,
++    arena_seed: u8,
++    focal_seat: SeatId,
++    reference: ReferenceProfile,
++    control: Expected,
++    candidate: Expected,
++}
++
++const CASES: [FrozenCase; 5] = [
++    FrozenCase {
++        label: "MAP17_ONE_HARD70",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        control: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "5b4404466a834014",
++            running_updates: 10_800,
++        },
++        candidate: Expected {
++            result: "Winner(Two)",
++            fingerprint: "a40b9ae8f126f639",
++            running_updates: 7_234,
++        },
++    },
++    FrozenCase {
++        label: "MAP17_TWO_HARD70",
++        arena_seed: 17,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++        control: Expected {
++            result: "Winner(Two)",
++            fingerprint: "a68302cd6312e1ed",
++            running_updates: 9_379,
++        },
++        candidate: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "70a969bad523f61d",
++            running_updates: 10_800,
++        },
++    },
++    FrozenCase {
++        label: "MAP17_ONE_REACTIVE",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        control: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "88b244e16d1e1f6b",
++            running_updates: 10_800,
++        },
++        candidate: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "64c9c28033f3d54e",
++            running_updates: 10_800,
++        },
++    },
++    FrozenCase {
++        label: "MAP17_TWO_REACTIVE",
++        arena_seed: 17,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++        control: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "5b03b5646ea56ba1",
++            running_updates: 10_800,
++        },
++        candidate: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "fa700365026cbcdd",
++            running_updates: 10_800,
++        },
++    },
++    FrozenCase {
++        label: "MAP23_ONE_STANDARD62",
++        arena_seed: 23,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++        control: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "e4c1d16a93b46fb9",
++            running_updates: 10_800,
++        },
++        candidate: Expected {
++            result: "Draw(Timeout)",
++            fingerprint: "5873b44ca00472f7",
++            running_updates: 10_800,
++        },
++    },
++];
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<CommandWitness>,
++    waits: Vec<WaitWitnessRow>,
++}
++
++#[test]
++#[ignore = "opt-in frontier map-17 Hard70 native comparison"]
++fn selected_frontier_map17_native_hard70_comparisons() {
++    run_cases(&CASES[..2]);
++}
++
++#[test]
++#[ignore = "opt-in frontier map-17 reactive and positive-control native comparison"]
++fn selected_frontier_map17_native_reactive_and_positive_control() {
++    run_cases(&CASES[2..]);
++}
++
++fn run_cases(cases: &[FrozenCase]) {
++    for &frozen in cases {
++        run_mode(frozen, false);
++        run_mode(frozen, true);
++    }
++}
++
++fn run_mode(frozen: FrozenCase, candidate: bool) {
++    let case = fixed_case(frozen);
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        let ((captured, summary), _rival_witness) =
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                if candidate {
++                    let (captured, summary) = with_frontier_plant_development(|| capture(case));
++                    (captured, Some(summary))
++                } else {
++                    (capture(case), None)
++                }
++            });
++        let mode = if candidate { "CANDIDATE" } else { "CONTROL" };
++        let expected = if candidate {
++            frozen.candidate
++        } else {
++            frozen.control
++        };
++        assert_capture(&captured, case, expected);
++        print_capture(frozen.label, mode, &captured, summary);
++    });
++}
++
++fn capture(case: LeagueCase) -> Captured {
++    let (((report, native), commands), waits) = capture_waits(case.focal_seat, || {
++        capture_commands(case.focal_seat, true, || {
++            map41_survival_capture::capture(case.focal_seat, || {
++                run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++            })
++        })
++    });
++    Captured {
++        report: report.expect("frozen frontier native replay"),
++        native,
++        commands,
++        waits,
++    }
++}
++
++fn fixed_case(frozen: FrozenCase) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == frozen.arena_seed
++                && case.focal_seat == frozen.focal_seat
++                && case.simulation_seed == 101
++                && case.reference == frozen.reference
++        })
++        .expect("frozen development case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_capture(captured: &Captured, case: LeagueCase, expected: Expected) {
++    let report = &captured.report;
++    let focal = &report.sides[case.focal_seat.index()];
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(report.round_result.as_deref(), Some(expected.result));
++    assert_eq!(report.physical_subset_fingerprint, expected.fingerprint);
++    assert_eq!(report.running_updates, expected.running_updates);
++    assert_eq!(captured.native.steps.len() as u64, report.running_updates);
++    assert_eq!(captured.native.steps.first().unwrap().tick, 181);
++    assert_eq!(
++        captured.native.steps.last().unwrap().tick,
++        180 + report.running_updates
++    );
++    assert_eq!(captured.waits.len() as u64, report.running_updates);
++    assert_eq!(captured.commands.len() as u64, focal.decisions);
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert_eq!(captured.native.hazard_tail.len(), 241);
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "movement")
++            .count() as u64,
++        focal.movement_admitted
++    );
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "bomb")
++            .count() as u64,
++        focal.bombs_admitted
++    );
++}
++
++fn print_capture(
++    label: &str,
++    mode: &str,
++    captured: &Captured,
++    summary: Option<FrontierPlantDevelopmentSummary>,
++) {
++    let prefix = format!("GRENADIERS_CPU_FRONTIER_NATIVE_{label}_{mode}");
++    println!(
++        "{prefix}_REPORT={}",
++        serde_json::to_string(&captured.report).unwrap()
++    );
++    println!(
++        "{prefix}_STEPS={}",
++        serde_json::to_string(&captured.native.steps).unwrap()
++    );
++    println!(
++        "{prefix}_COMMANDS={}",
++        serde_json::to_string(&captured.commands).unwrap()
++    );
++    println!(
++        "{prefix}_INPUTS={}",
++        serde_json::to_string(&captured.native.inputs).unwrap()
++    );
++    println!(
++        "{prefix}_WAITS={}",
++        serde_json::to_string(&captured.waits).unwrap()
++    );
++    println!(
++        "{prefix}_HAZARDS={}",
++        serde_json::to_string(&captured.native.hazard_tail).unwrap()
++    );
++    if let Some(summary) = summary {
++        println!(
++            "{prefix}_SUMMARY={}",
++            serde_json::json!({
++                "renewalEvaluations": summary.renewal_evaluations,
++                "eligibleDecisions": summary.eligible_decisions,
++                "examinedCandidates": summary.examined_candidates,
++                "selectedPlantProposals": summary.selected_plant_proposals,
++                "workExhaustedDecisions": summary.work_exhausted_decisions,
++                "mathematicallyExhaustedDecisions": summary.mathematically_exhausted_decisions,
++                "extensionWork": summary.extension_work,
++                "guardWork": summary.guard_work,
++            })
++        );
++    }
++}

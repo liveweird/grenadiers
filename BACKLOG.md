@@ -89,8 +89,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     single alternative decision. The [96-case frontier screen](docs/history/cpu-frontier-plant-development-2026-12-13.md)
     lowers map-23 stationary time by about 83% in both cases but drops the
     score from 55 to 53 and introduces a map-17 survival regression. Keep
-    the prior combined candidate. Trace the map-17 divergences before
-    narrowing the trigger for another development screen.
+    the prior combined candidate. The [native map-17 traces](docs/history/cpu-frontier-map17-regressions-2026-12-13.md)
+    reproduce the first changed plant and the later Hard70 elimination.
+    The [fixed movement replay](docs/history/cpu-frontier-map17-regressions-2026-12-13.md#fixed-movement-replay-from-the-lease-stop)
+    survives both blasts by completing the original southward escape and
+    stopping in the refuge. Test an evaluated bound continuation in the
+    normal closed loop. Keep the second Hard70 result and Reactive stalls
+    in the regression set for any later candidate.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

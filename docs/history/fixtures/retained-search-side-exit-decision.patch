@@ -1,0 +1,279 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -29,0 +30 @@
++mod side_exit_decision;
+@@ -37,0 +39,2 @@
++#[doc(hidden)]
++pub use side_exit_decision::{SideExitDecisionWitness, capture_side_exit_at};
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -18,3 +18,2 @@
+-    if candidate.worst_terminal < original.worst_terminal
+-        || candidate.winning_hypotheses < original.winning_hypotheses
+-    {
++    let checks = side_exit_checks(candidate, original);
++    if !checks.0 || !checks.1 {
+@@ -22,0 +22,6 @@
++    checks.2
++}
++
++pub(super) fn side_exit_checks(candidate: Score, original: Score) -> (bool, bool, bool) {
++    let terminal_preserved = candidate.worst_terminal >= original.worst_terminal;
++    let wins_preserved = candidate.winning_hypotheses >= original.winning_hypotheses;
+@@ -27 +32,16 @@
+-    normalized(candidate) >= normalized(original)
++    (
++        terminal_preserved,
++        wins_preserved,
++        normalized(candidate) >= normalized(original),
++    )
++}
++
++pub(super) const fn score_diagnostic(score: Score) -> [i64; 6] {
++    [
++        score.worst_terminal as i64,
++        score.winning_hypotheses as i64,
++        score.own_demolition as i64,
++        score.own_upgrade as i64,
++        score.worst_committed_progress,
++        score.safe_approach as i64,
++    ]
+--- a/core/src/cpu/experimental/side_exit.rs
++++ b/core/src/cpu/experimental/side_exit.rs
+@@ -12,2 +12,2 @@
+-use super::scoring::side_exit_not_worse;
+-use super::{Diagnostics, NoPlan};
++use super::scoring::{score_diagnostic, side_exit_checks, side_exit_not_worse};
++use super::{Diagnostics, NoPlan, SideExitDecisionWitness};
+@@ -31,0 +32 @@
++    let work_before = work.spent();
+@@ -53,3 +54,18 @@
+-    if same_plant(original, candidate, program)
+-        && side_exit_not_worse(candidate.score, original.score)
+-    {
++    let same_plant = same_plant(original, candidate, program);
++    let (terminal_preserved, wins_preserved, early_score_not_worse) =
++        side_exit_checks(candidate.score, original.score);
++    let selected_alternate = same_plant && side_exit_not_worse(candidate.score, original.score);
++    super::side_exit_decision::record(SideExitDecisionWitness {
++        execution_tick,
++        original_score: score_diagnostic(original.score),
++        alternate_score: score_diagnostic(candidate.score),
++        original: original.selected,
++        alternate: candidate.selected,
++        same_plant,
++        terminal_preserved,
++        wins_preserved,
++        early_score_not_worse,
++        selected_alternate,
++        work_spent: work.spent().saturating_sub(work_before),
++    });
++    if selected_alternate {
+--- /dev/null
++++ b/core/src/cpu/experimental/side_exit_decision.rs
+@@ -0,0 +1,129 @@
++use std::cell::RefCell;
++
++use crate::game::Tick;
++
++use super::SelectedProgramDiagnostic;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct SideExitDecisionWitness {
++    pub execution_tick: Tick,
++    pub original_score: [i64; 6],
++    pub alternate_score: [i64; 6],
++    pub original: SelectedProgramDiagnostic,
++    pub alternate: SelectedProgramDiagnostic,
++    pub same_plant: bool,
++    pub terminal_preserved: bool,
++    pub wins_preserved: bool,
++    pub early_score_not_worse: bool,
++    pub selected_alternate: bool,
++    pub work_spent: u32,
++}
++
++#[derive(Default)]
++struct Capture {
++    execution_tick: Option<Tick>,
++    witness: Option<SideExitDecisionWitness>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Capture> = RefCell::new(Capture::default());
++}
++
++struct CaptureGuard;
++
++impl Drop for CaptureGuard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = Capture::default());
++    }
++}
++
++pub fn capture_side_exit_at<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<SideExitDecisionWitness>) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(
++            capture.execution_tick.is_none(),
++            "side-exit decision capture cannot be nested"
++        );
++        capture.execution_tick = Some(execution_tick);
++    });
++    let guard = CaptureGuard;
++    let result = operation();
++    let witness = CAPTURE.with(|capture| capture.borrow_mut().witness.take());
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn record(witness: SideExitDecisionWitness) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        if capture.execution_tick == Some(witness.execution_tick) && capture.witness.is_none() {
++            capture.witness = Some(witness);
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use crate::cpu::MovementIntent;
++    use crate::game::Direction;
++
++    use super::*;
++    use crate::cpu::experimental::SelectionKind;
++
++    fn witness(tick: Tick) -> SideExitDecisionWitness {
++        let selected = SelectedProgramDiagnostic {
++            kind: SelectionKind::ProjectedMove,
++            execution_tick: tick,
++            movement: MovementIntent::Direction(Direction::North),
++            manual: None,
++            root: Some(Direction::North),
++            turn: None,
++            switch_at: None,
++            end_at: None,
++            retire_at: None,
++            bomb: None,
++            command_phase: None,
++        };
++        SideExitDecisionWitness {
++            execution_tick: tick,
++            original_score: [0; 6],
++            alternate_score: [0; 6],
++            original: selected,
++            alternate: selected,
++            same_plant: true,
++            terminal_preserved: true,
++            wins_preserved: true,
++            early_score_not_worse: true,
++            selected_alternate: true,
++            work_spent: 0,
++        }
++    }
++
++    #[test]
++    fn capture_is_scoped_to_tick_and_one_witness() {
++        let tick = Tick(41);
++        let (_, captured) = capture_side_exit_at(tick, || {
++            record(witness(Tick(40)));
++            record(witness(tick));
++            record(witness(tick));
++        });
++        assert_eq!(captured, Some(witness(tick)));
++        record(witness(tick));
++        let (_, captured) = capture_side_exit_at(tick, || {});
++        assert_eq!(captured, None);
++    }
++
++    #[test]
++    fn capture_resets_after_panic() {
++        let _ = catch_unwind(AssertUnwindSafe(|| {
++            capture_side_exit_at(Tick(41), || panic!("expected"));
++        }));
++        let (_, captured) = capture_side_exit_at(Tick(42), || record(witness(Tick(42))));
++        assert_eq!(captured, Some(witness(Tick(42))));
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -58,0 +59,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_side_exit_decision_tests.rs"]
++mod side_exit_decision_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics_format.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics_format.rs
+@@ -37 +37 @@
+-struct ProgramDiagnostic {
++pub(super) struct ProgramDiagnostic {
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_side_exit_decision_tests.rs
+@@ -0,0 +1,62 @@
++use grenadiers_core::{
++    cpu::experimental::capture_side_exit_at,
++    game::{Direction, SeatId, Tick},
++};
++
++use super::{
++    Focal, ReferenceProfile, cases::development_cases, diagnostics_format::ProgramDiagnostic, run,
++};
++
++#[test]
++#[ignore = "opt-in single map-29 side-exit replacement witness"]
++fn selected_map_29_side_exit_replacement_witness() {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 29
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::Hard70
++        })
++        .expect("fixed map-29 Hard70 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    let (report, witness) =
++        capture_side_exit_at(Tick(8557), || run(case, super::LEAGUE_UPDATE_CAP));
++    let report = report.expect("ordinary map-29 replay");
++    let witness = witness.expect("completed replacement comparison at tick 8557");
++
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_eq!(report.round_result.as_deref(), Some("Winner(Two)"));
++    assert_eq!(report.running_updates, 8_827);
++    assert_eq!(report.physical_subset_fingerprint, "15be4c82bdf5436c");
++    assert_eq!(witness.original.turn, Some(Direction::North));
++    assert_eq!(witness.alternate.turn, Some(Direction::South));
++    assert!(!witness.selected_alternate);
++    let evidence = serde_json::json!({
++        "executionTick": witness.execution_tick.0,
++        "original": ProgramDiagnostic::from(witness.original),
++        "alternate": ProgramDiagnostic::from(witness.alternate),
++        "originalScore": witness.original_score,
++        "alternateScore": witness.alternate_score,
++        "samePlant": witness.same_plant,
++        "terminalPreserved": witness.terminal_preserved,
++        "winsPreserved": witness.wins_preserved,
++        "earlyScoreNotWorse": witness.early_score_not_worse,
++        "selectedAlternate": witness.selected_alternate,
++        "workSpent": witness.work_spent,
++    });
++    println!("GRENADIERS_CPU_MAP29_REPLACEMENT={evidence}");
++    println!(
++        "GRENADIERS_CPU_MAP29_REPLACEMENT_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++}

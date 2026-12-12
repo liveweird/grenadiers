@@ -54,8 +54,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     time. The [earlier bomb-escape experiment](docs/history/cpu-map29-side-exit-2026-12-12.md)
     completed a south alternate at the critical junction, but the selector kept the original
     north route. It preserved the Reactive win and the Hard70 loss. Map-37 Hard70 stalls
-    increased, so retain v1.3.55. A further variant needs evidence for the replacement decision
-    or a different earlier commitment, preserving known wins and budget behavior. Other
+    increased, so retain v1.3.55. The [replacement decision](docs/history/cpu-map29-side-exit-decision-2026-12-12.md)
+    tied on both win checks. North scored one minimum projected upgrade to south's zero,
+    which decided the comparison. Trace that projected pickup before proposing a scoring
+    change. Preserve known wins and budget behavior in any further variant. Other
     windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)

@@ -51,8 +51,9 @@ Every episode requires ordinary inputs and exact shadow and replay.
 Both map-29 physical fingerprints match the retained runs. At tick 8556,
 the alternate brought the completed-candidate count from six to seven and
 charged work from 48,792 to 57,585 units. The final choice remained the
-original north turn. The observer records the additional completed candidate
-and the final selection. It leaves the precise replacement check unresolved.
+original north turn. The
+[one-decision replay](cpu-map29-side-exit-decision-2026-12-12.md) traces the
+rejection to the lower minimum projected upgrade count on the south route.
 All 160 recorded focal positions, proposals, visible bombs and selected
 programs match across the two pre-stall windows.
 

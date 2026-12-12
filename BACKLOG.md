@@ -93,9 +93,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproduce the first changed plant and the later Hard70 elimination.
     The [fixed movement replay](docs/history/cpu-frontier-map17-regressions-2026-12-13.md#fixed-movement-replay-from-the-lease-stop)
     survives both blasts by completing the original southward escape and
-    stopping in the refuge. Test an evaluated bound continuation in the
-    normal closed loop. Keep the second Hard70 result and Reactive stalls
-    in the regression set for any later candidate.
+    stopping in the refuge. The [closed-loop bound continuation](docs/history/cpu-frontier-map17-regressions-2026-12-13.md#closed-loop-replay-with-a-bound-refuge)
+    reproduces that survival and reaches a timeout with responsive Hard70.
+    Screen the general binding rule against both map-17 opponents,
+    the map-23 improvement and the protected map-29/map-41 cases.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

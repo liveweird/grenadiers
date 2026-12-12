@@ -60,8 +60,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     traced the difference to a visible extra bomb which Search collected on the predicted
     tick. The [paired native replay](docs/history/cpu-map29-south-replay-2026-12-12.md)
     turned the loss into a timeout draw by choosing south once, while raising non-exempt
-    stationary time from 3.59% to 8.67%. Diagnose the new row-5 stall before proposing
-    a scoring change. Preserve known wins and budget behavior in any further variant. Other
+    stationary time from 3.59% to 8.67%. The [stall observer](docs/history/cpu-map29-south-stall-2026-12-12.md)
+    found that a blocked east move outranked moving roots and suppressed the approach-turn
+    fallback. Test requiring committed displacement for straight movement in bomb-free
+    scenes. Preserve intentional waits, known wins and budget behavior. Other
     windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)

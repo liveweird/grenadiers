@@ -39,22 +39,22 @@ fi
 mkdir -p "$output"
 : > "$output/results.jsonl"
 
-node24="${NODE24_BIN:-$(command -v node || true)}"
-if [[ ! -x "$node24" ]]; then
-  echo "pinned Node 24 executable is unavailable: $node24" >&2
+node26="${NODE26_BIN:-$(command -v node || true)}"
+if [[ ! -x "$node26" ]]; then
+  echo "pinned Node 26 executable is unavailable: $node26" >&2
   exit 1
 fi
 
-node_version="$("$node24" --version)"
-if [[ "$node_version" != v24.21.0 ]]; then
-  echo "measurement helper requires Node v24.21.0; found $node_version" >&2
+node_version="$("$node26" --version)"
+if [[ "$node_version" != v26.14.0 ]]; then
+  echo "measurement helper requires Node v26.14.0; found $node_version" >&2
   exit 1
 fi
 
 cargo_messages="$output/cargo-artifacts.jsonl"
 cargo test --release --locked -p grenadiers-server --lib --no-run \
   --message-format=json-render-diagnostics > "$cargo_messages"
-test_binary="$("$node24" scripts/measure-game-artifact.mjs select < "$cargo_messages")"
+test_binary="$("$node26" scripts/measure-game-artifact.mjs select < "$cargo_messages")"
 if [[ ! -x "$test_binary" ]]; then
   echo "Cargo reported a non-executable libtest artifact: $test_binary" >&2
   exit 1
@@ -155,7 +155,7 @@ run_case() {
     MEASUREMENT_SOURCE_STATE="$source_state" \
     MEASUREMENT_BINARY_SHA256="$binary_sha256" \
     MEASUREMENT_IMAGE_IDENTITY="$image_identity" \
-    "$node24" scripts/measure-game-artifact.mjs identify \
+    "$node26" scripts/measure-game-artifact.mjs identify \
       <<< "$record" >> "$output/results.jsonl"
 }
 

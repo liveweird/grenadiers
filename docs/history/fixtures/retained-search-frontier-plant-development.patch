@@ -1,0 +1,1011 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -219 +219 @@
+-    if super::frontier_plant_probe::rejects_non_productive_branch(program, &branches, work)? {
++    if super::frontier_plant_search::rejects_non_productive_branch(program, &branches, work)? {
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_plant_development.rs
+@@ -0,0 +1,321 @@
++use std::cell::{Cell, RefCell};
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{BlastKind, CellId, Direction, Terrain};
++
++use super::navigation::StrategicGoal;
++use super::program::{BendProgram, OwnProgram};
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{EscapeContinuation, NoPlan, Objective, Proposal};
++
++const STRUCTURAL_READS: u32 = 16;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct FrontierPlantDevelopmentSummary {
++    pub renewal_evaluations: u32,
++    pub eligible_decisions: u32,
++    pub examined_candidates: u32,
++    pub selected_plant_proposals: u32,
++    pub work_exhausted_decisions: u32,
++    pub mathematically_exhausted_decisions: u32,
++    pub extension_work: u32,
++    pub guard_work: u32,
++}
++
++#[derive(Default)]
++struct DevelopmentState {
++    summary: FrontierPlantDevelopmentSummary,
++    active: Option<BendProgram>,
++}
++
++#[derive(Clone)]
++pub(super) struct DevelopmentGeometry {
++    root: Direction,
++    arms: Vec<Direction>,
++}
++
++thread_local! {
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<DevelopmentState> = RefCell::new(DevelopmentState::default());
++}
++
++struct DevelopmentGuard;
++
++impl Drop for DevelopmentGuard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| active.set(false));
++        STATE.with(|state| *state.borrow_mut() = DevelopmentState::default());
++    }
++}
++
++pub fn with_frontier_plant_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierPlantDevelopmentSummary) {
++    ACTIVE.with(|active| {
++        assert!(!active.get(), "frontier plant development cannot be nested");
++        active.set(true);
++    });
++    STATE.with(|state| *state.borrow_mut() = DevelopmentState::default());
++    let guard = DevelopmentGuard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn enabled() -> bool {
++    ACTIVE.with(Cell::get)
++}
++
++pub(super) fn begin_evaluation() {
++    update(|summary| summary.renewal_evaluations = summary.renewal_evaluations.saturating_add(1));
++}
++
++pub(super) fn renewal_eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++) -> bool {
++    if continuation.owner == scene.own.id
++        || continuation.placed_at >= continuation.started_at
++        || !matches!(renewed.intent.movement, MovementIntent::Direction(_))
++        || renewed.intent.manual.is_some()
++        || scene.own.live_bomb_count != 0
++        || scene.observed_owned_bomb
++        || !observation.parts().flames.is_empty()
++    {
++        return false;
++    }
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return false;
++    };
++    let [rival] = bombs.as_slice() else {
++        return false;
++    };
++    rival.owner == scene.rival.id
++        && rival.blast == BlastKind::Standard
++        && matches!(
++            rival.trigger,
++            ObservedBombTrigger::Timed {
++                paused: false,
++                remaining_ticks: 1..
++            }
++        )
++}
++
++pub(super) fn goal_allowed(goal: StrategicGoal, scene: &TacticalScene) -> bool {
++    goal.objective == Objective::Frontier
++        && goal.target.and_then(crate::game::Position::cell) == scene.own.position.cell()
++}
++
++pub(super) fn select_candidates(
++    geometry: DevelopmentGeometry,
++    programs: Vec<BendProgram>,
++    work: &mut WorkBudget,
++) -> Result<Vec<BendProgram>, NoPlan> {
++    charge_guard(
++        work,
++        u32::try_from(programs.len()).map_err(|_| NoPlan::WorkExhausted)?,
++    )?;
++    Ok(programs
++        .into_iter()
++        .filter(|bend| {
++            bend.root == geometry.root
++                && geometry.arms.contains(&bend.turn)
++                && bend.switch_offset > 0
++        })
++        .take(4)
++        .collect())
++}
++
++pub(super) fn mark_eligible() {
++    update(|summary| summary.eligible_decisions = summary.eligible_decisions.saturating_add(1));
++}
++
++pub(super) fn structural_geometry(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<Option<DevelopmentGeometry>, NoPlan> {
++    let parts = observation.parts();
++    charge_guard(
++        work,
++        u32::try_from(parts.arena.blocks.len()).map_err(|_| NoPlan::WorkExhausted)?,
++    )?;
++    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    charge_guard(work, STRUCTURAL_READS)?;
++    let Some(origin) = scene.own.position.cell() else {
++        return Ok(None);
++    };
++    let mut exits = Vec::new();
++    let mut soft = 0;
++    let mut walls = 0;
++    for direction in directions() {
++        let Some(cell) = adjacent(origin, direction) else {
++            return Ok(None);
++        };
++        if blocked.contains(&cell) {
++            soft += 1;
++        } else {
++            match terrain(parts, cell) {
++                Some(Terrain::Wall) => walls += 1,
++                Some(Terrain::Floor) => exits.push(direction),
++                None => return Ok(None),
++            }
++        }
++    }
++    if soft != 2 || walls != 1 || exits.len() != 1 {
++        return Ok(None);
++    }
++    let root = exits[0];
++    let rival_bomb = match &parts.bombs {
++        BombKnowledge::Visible(bombs) => match bombs.as_slice() {
++            [rival] => rival.cell,
++            _ => return Ok(None),
++        },
++        BombKnowledge::Unavailable => return Ok(None),
++    };
++    let mut cell = origin;
++    for distance in 0..=3 {
++        if distance > 0 {
++            let Some(next) = adjacent(cell, root) else {
++                return Ok(None);
++            };
++            cell = next;
++            if !open(parts, &blocked, cell) || cell == rival_bomb {
++                return Ok(None);
++            }
++        }
++        let arms = perpendicular(root)
++            .into_iter()
++            .filter(|turn| {
++                adjacent(cell, *turn)
++                    .is_some_and(|next| open(parts, &blocked, next) && next != rival_bomb)
++            })
++            .collect::<Vec<_>>();
++        if !arms.is_empty() {
++            return Ok(((2..=3).contains(&distance)).then_some(DevelopmentGeometry { root, arms }));
++        }
++    }
++    Ok(None)
++}
++
++pub(super) fn begin_candidate(bend: BendProgram) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        state.active = Some(bend);
++        state.summary.examined_candidates = state.summary.examined_candidates.saturating_add(1);
++    });
++}
++
++pub(super) fn end_candidate() {
++    STATE.with(|state| state.borrow_mut().active = None);
++}
++
++pub(super) fn selected() {
++    update(|summary| {
++        summary.selected_plant_proposals = summary.selected_plant_proposals.saturating_add(1)
++    });
++}
++
++pub(super) fn work_exhausted() {
++    update(|summary| {
++        summary.work_exhausted_decisions = summary.work_exhausted_decisions.saturating_add(1)
++    });
++}
++
++pub(super) fn mathematically_exhausted() {
++    update(|summary| {
++        summary.mathematically_exhausted_decisions =
++            summary.mathematically_exhausted_decisions.saturating_add(1)
++    });
++}
++
++pub(super) fn add_extension_work(units: u32) {
++    update(|summary| summary.extension_work = summary.extension_work.saturating_add(units));
++}
++
++pub(super) fn rejects_non_productive_branch(
++    program: OwnProgram,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let OwnProgram::BentPlant(bend) = program else {
++        return Ok(false);
++    };
++    let active = STATE.with(|state| state.borrow().active);
++    if active != Some(bend) {
++        return Ok(false);
++    }
++    charge_guard(
++        work,
++        u32::try_from(branches.len()).map_err(|_| NoPlan::WorkExhausted)?,
++    )?;
++    Ok(branches
++        .iter()
++        .map(|branch| branch.own_demolition)
++        .min()
++        .is_none_or(|minimum| minimum == 0))
++}
++
++fn charge_guard(work: &mut WorkBudget, units: u32) -> Result<(), NoPlan> {
++    work.try_take(units).map_err(|_| NoPlan::WorkExhausted)?;
++    update(|summary| summary.guard_work = summary.guard_work.saturating_add(units));
++    Ok(())
++}
++
++fn update(operation: impl FnOnce(&mut FrontierPlantDevelopmentSummary)) {
++    STATE.with(|state| operation(&mut state.borrow_mut().summary));
++}
++
++fn terrain(parts: &crate::cpu::ObservationParts, cell: CellId) -> Option<Terrain> {
++    parts
++        .arena
++        .index(cell)
++        .and_then(|index| parts.arena.terrain.get(index))
++        .copied()
++}
++
++fn open(parts: &crate::cpu::ObservationParts, blocked: &BTreeSet<CellId>, cell: CellId) -> bool {
++    terrain(parts, cell) == Some(Terrain::Floor) && !blocked.contains(&cell)
++}
++
++const fn directions() -> [Direction; 4] {
++    [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++}
++
++const fn perpendicular(direction: Direction) -> [Direction; 2] {
++    match direction {
++        Direction::North | Direction::South => [Direction::West, Direction::East],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    }
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_plant_development_tests.rs
+@@ -0,0 +1,33 @@
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use super::frontier_plant_development::{
++    FrontierPlantDevelopmentSummary, with_frontier_plant_development,
++};
++
++#[test]
++fn development_is_inert_until_the_post_renewal_hook_is_visited() {
++    let (value, summary) = with_frontier_plant_development(|| 17);
++    assert_eq!(value, 17);
++    assert_eq!(summary, FrontierPlantDevelopmentSummary::default());
++}
++
++#[test]
++fn development_scope_resets_after_panic() {
++    let interrupted = catch_unwind(AssertUnwindSafe(|| {
++        with_frontier_plant_development(|| panic!("expected"));
++    }));
++    assert!(interrupted.is_err());
++    let (_, summary) = with_frontier_plant_development(|| ());
++    assert_eq!(summary, FrontierPlantDevelopmentSummary::default());
++}
++
++#[test]
++fn nesting_does_not_replace_the_outer_summary() {
++    let (_, summary) = with_frontier_plant_development(|| {
++        let nested = catch_unwind(AssertUnwindSafe(|| {
++            with_frontier_plant_development(|| ());
++        }));
++        assert!(nested.is_err());
++    });
++    assert_eq!(summary, FrontierPlantDevelopmentSummary::default());
++}
+--- a/core/src/cpu/experimental/frontier_plant_probe.rs
++++ b/core/src/cpu/experimental/frontier_plant_probe.rs
+@@ -6,4 +6,2 @@
+-use super::approach_turn::approach_turn_programs;
+-use super::evaluation::{Completed, evaluate};
+-use super::navigation::{StrategicGoal, TerrainCache};
+-use super::program::{BendProgram, OwnProgram, retreat_direction};
++use super::navigation::StrategicGoal;
++use super::program::{BendProgram, OwnProgram};
+@@ -11 +8,0 @@
+-use super::scenario_build::{ScenarioCache, build_owned_scenario};
+@@ -13 +10 @@
+-use super::{Diagnostics, EscapeContinuation, NoPlan, Objective, Proposal};
++use super::{EscapeContinuation, NoPlan, Objective, Proposal};
+@@ -126,134 +123 @@
+-#[allow(clippy::too_many_arguments)]
+-pub(super) fn try_after_renewal(
+-    observation: &Observation,
+-    scene: &TacticalScene,
+-    execution_tick: Tick,
+-    continuation: EscapeContinuation,
+-    renewed: Proposal,
+-    cache: &mut ScenarioCache,
+-    terrain: &mut TerrainCache,
+-    work: &mut WorkBudget,
+-    diagnostics: &mut Diagnostics,
+-) -> Option<Completed> {
+-    if !enabled(execution_tick) {
+-        return None;
+-    }
+-    let before = work.spent();
+-    update(|state| state.witness.entered = true);
+-    let gate = eligibility(observation, scene, continuation, renewed);
+-    update(|state| state.witness.gate = gate);
+-    if gate != FrontierPlantProbeGate::Eligible {
+-        update(|state| state.witness.result = FrontierPlantProbeResult::Ineligible);
+-        return None;
+-    }
+-    let completed = probe_eligible(
+-        observation,
+-        scene,
+-        execution_tick,
+-        cache,
+-        terrain,
+-        work,
+-        diagnostics,
+-    );
+-    update(|state| state.witness.work_spent = work.spent() - before);
+-    completed
+-}
+-
+-#[allow(clippy::too_many_arguments)]
+-fn probe_eligible(
+-    observation: &Observation,
+-    scene: &TacticalScene,
+-    execution_tick: Tick,
+-    cache: &mut ScenarioCache,
+-    terrain: &mut TerrainCache,
+-    work: &mut WorkBudget,
+-    diagnostics: &mut Diagnostics,
+-) -> Option<Completed> {
+-    let goal = match StrategicGoal::select(observation, scene, work) {
+-        Ok(goal) => goal,
+-        Err(error) => return fallback(error),
+-    };
+-    if goal.objective != Objective::Frontier
+-        || goal.target.and_then(Position::cell) != Some(MAP_23_CELL)
+-    {
+-        update(|state| {
+-            state.witness.gate = FrontierPlantProbeGate::ObjectiveNotOwnFrontier;
+-            state.witness.result = FrontierPlantProbeResult::Ineligible;
+-        });
+-        return None;
+-    }
+-    diagnostics.objective = goal.objective;
+-    diagnostics.objective_target = Some(MAP_23_CELL);
+-    let empty = match build_owned_scenario(
+-        observation,
+-        &[],
+-        scene.origin_grace,
+-        scene.observed_owned_bomb,
+-        work,
+-    ) {
+-        Ok(empty) => empty,
+-        Err(error) => return fallback(error),
+-    };
+-    let retreat =
+-        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
+-            Ok(direction) => direction,
+-            Err(error) => return fallback(error),
+-        };
+-    let programs = match approach_turn_programs(observation, scene, work) {
+-        Ok(programs) => programs,
+-        Err(error) => return fallback(error),
+-    };
+-    let Ok(program_scans) = u32::try_from(programs.len()) else {
+-        return fallback(NoPlan::WorkExhausted);
+-    };
+-    if work.try_take(program_scans).is_err() {
+-        return fallback(NoPlan::WorkExhausted);
+-    }
+-    let candidates = programs
+-        .into_iter()
+-        .filter(|bend| {
+-            bend.root == Direction::North && bend.turn == Direction::East && bend.switch_offset > 0
+-        })
+-        .take(2);
+-    for (index, bend) in candidates.enumerate() {
+-        begin_attempt(index, bend);
+-        let evaluated = evaluate(
+-            observation,
+-            scene,
+-            &empty,
+-            execution_tick,
+-            OwnProgram::BentPlant(bend),
+-            retreat,
+-            goal,
+-            cache,
+-            terrain,
+-            work,
+-            diagnostics,
+-        );
+-        end_attempt();
+-        match evaluated {
+-            Ok(Some(completed)) => {
+-                finish_attempt(index, FrontierPlantProbeAttemptResult::Selected);
+-                update(|state| state.witness.result = FrontierPlantProbeResult::Selected);
+-                diagnostics.completed_candidates =
+-                    diagnostics.completed_candidates.saturating_add(1);
+-                return Some(completed);
+-            }
+-            Ok(None) => finish_rejected_attempt(index),
+-            Err(NoPlan::WorkExhausted) => {
+-                finish_attempt(index, FrontierPlantProbeAttemptResult::WorkExhausted);
+-                fallback(NoPlan::WorkExhausted);
+-                return None;
+-            }
+-            Err(error) => {
+-                finish_attempt(index, FrontierPlantProbeAttemptResult::Unsupported);
+-                fallback(error);
+-                return None;
+-            }
+-        }
+-    }
+-    update(|state| state.witness.result = FrontierPlantProbeResult::MathematicallyExhausted);
+-    None
+-}
+-
+-fn eligibility(
++pub(super) fn eligibility(
+@@ -338 +202 @@
+-fn enabled(execution_tick: Tick) -> bool {
++pub(super) fn enabled(execution_tick: Tick) -> bool {
+@@ -348 +212,41 @@
+-fn begin_attempt(index: usize, bend: BendProgram) {
++pub(super) fn enter() {
++    update(|state| state.witness.entered = true);
++}
++
++pub(super) fn record_gate(gate: FrontierPlantProbeGate) {
++    update(|state| {
++        state.witness.gate = gate;
++        if gate != FrontierPlantProbeGate::Eligible {
++            state.witness.result = FrontierPlantProbeResult::Ineligible;
++        }
++    });
++}
++
++pub(super) fn goal_allowed(goal: StrategicGoal) -> bool {
++    goal.objective == Objective::Frontier
++        && goal.target.and_then(Position::cell) == Some(MAP_23_CELL)
++}
++
++pub(super) fn record_wrong_goal() {
++    update(|state| {
++        state.witness.gate = FrontierPlantProbeGate::ObjectiveNotOwnFrontier;
++        state.witness.result = FrontierPlantProbeResult::Ineligible;
++    });
++}
++
++pub(super) fn select_candidates(
++    programs: Vec<BendProgram>,
++    work: &mut WorkBudget,
++) -> Result<Vec<BendProgram>, NoPlan> {
++    work.try_take(u32::try_from(programs.len()).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    Ok(programs
++        .into_iter()
++        .filter(|bend| {
++            bend.root == Direction::North && bend.turn == Direction::East && bend.switch_offset > 0
++        })
++        .take(2)
++        .collect())
++}
++
++pub(super) fn begin_attempt(index: usize, bend: BendProgram) {
+@@ -363 +267 @@
+-fn end_attempt() {
++pub(super) fn end_attempt() {
+@@ -367 +271 @@
+-fn finish_rejected_attempt(index: usize) {
++pub(super) fn finish_rejected_attempt(index: usize) {
+@@ -378 +282 @@
+-fn finish_attempt(index: usize, result: FrontierPlantProbeAttemptResult) {
++pub(super) fn finish_attempt(index: usize, result: FrontierPlantProbeAttemptResult) {
+@@ -387 +291 @@
+-fn fallback(error: NoPlan) -> Option<Completed> {
++pub(super) fn fallback(error: NoPlan) {
+@@ -389 +293,12 @@
+-    None
++}
++
++pub(super) fn selected() {
++    update(|state| state.witness.result = FrontierPlantProbeResult::Selected);
++}
++
++pub(super) fn exhausted() {
++    update(|state| state.witness.result = FrontierPlantProbeResult::MathematicallyExhausted);
++}
++
++pub(super) fn finish_work(work_spent: u32) {
++    update(|state| state.witness.work_spent = work_spent);
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_plant_search.rs
+@@ -0,0 +1,287 @@
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::approach_turn::approach_turn_programs;
++use super::evaluation::{Completed, evaluate};
++use super::frontier_plant_probe::FrontierPlantProbeAttemptResult;
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram, retreat_direction};
++use super::rollout::BranchResult;
++use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
++
++#[derive(Clone, Copy)]
++enum Mode {
++    Probe,
++    Development,
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn try_after_renewal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<Completed> {
++    let mode = if super::frontier_plant_probe::enabled(execution_tick) {
++        Mode::Probe
++    } else if super::frontier_plant_development::enabled() {
++        Mode::Development
++    } else {
++        return None;
++    };
++    let before = work.spent();
++    let completed = run(
++        mode,
++        observation,
++        scene,
++        execution_tick,
++        continuation,
++        renewed,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let added = work.spent() - before;
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::finish_work(added),
++        Mode::Development => super::frontier_plant_development::add_extension_work(added),
++    }
++    completed
++}
++
++#[allow(clippy::too_many_arguments)]
++fn run(
++    mode: Mode,
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<Completed> {
++    if !renewal_eligible(mode, observation, scene, continuation, renewed) {
++        return None;
++    }
++    let geometry = if matches!(mode, Mode::Development) {
++        match super::frontier_plant_development::structural_geometry(observation, scene, work) {
++            Ok(Some(geometry)) => Some(geometry),
++            Ok(None) => return None,
++            Err(error) => return fail(mode, error),
++        }
++    } else {
++        None
++    };
++    let goal = match StrategicGoal::select(observation, scene, work) {
++        Ok(goal) => goal,
++        Err(error) => return fail(mode, error),
++    };
++    if !goal_allowed(mode, goal, scene) {
++        if matches!(mode, Mode::Probe) {
++            super::frontier_plant_probe::record_wrong_goal();
++        }
++        return None;
++    }
++    if matches!(mode, Mode::Development) {
++        super::frontier_plant_development::mark_eligible();
++    }
++    diagnostics.objective = goal.objective;
++    diagnostics.objective_target = goal.target.and_then(crate::game::Position::cell);
++    let empty = match build_owned_scenario(
++        observation,
++        &[],
++        scene.origin_grace,
++        scene.observed_owned_bomb,
++        work,
++    ) {
++        Ok(empty) => empty,
++        Err(error) => return fail(mode, error),
++    };
++    let retreat =
++        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
++            Ok(direction) => direction,
++            Err(error) => return fail(mode, error),
++        };
++    let programs = match approach_turn_programs(observation, scene, work) {
++        Ok(programs) => programs,
++        Err(error) => return fail(mode, error),
++    };
++    let candidates = match select_candidates(mode, geometry, programs, work) {
++        Ok(Some(candidates)) => candidates,
++        Ok(None) => return None,
++        Err(error) => return fail(mode, error),
++    };
++    for (index, bend) in candidates.into_iter().enumerate() {
++        begin_candidate(mode, index, bend);
++        let evaluated = evaluate(
++            observation,
++            scene,
++            &empty,
++            execution_tick,
++            OwnProgram::BentPlant(bend),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        end_candidate(mode);
++        match evaluated {
++            Ok(Some(completed)) => {
++                selected(mode, index);
++                diagnostics.completed_candidates =
++                    diagnostics.completed_candidates.saturating_add(1);
++                return Some(completed);
++            }
++            Ok(None) => rejected(mode, index),
++            Err(error) => {
++                candidate_error(mode, index, error);
++                return None;
++            }
++        }
++    }
++    exhausted(mode);
++    None
++}
++
++fn renewal_eligible(
++    mode: Mode,
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++) -> bool {
++    match mode {
++        Mode::Probe => {
++            super::frontier_plant_probe::enter();
++            let gate =
++                super::frontier_plant_probe::eligibility(observation, scene, continuation, renewed);
++            super::frontier_plant_probe::record_gate(gate);
++            gate == super::frontier_plant_probe::FrontierPlantProbeGate::Eligible
++        }
++        Mode::Development => {
++            super::frontier_plant_development::begin_evaluation();
++            super::frontier_plant_development::renewal_eligible(
++                observation,
++                scene,
++                continuation,
++                renewed,
++            )
++        }
++    }
++}
++
++fn goal_allowed(mode: Mode, goal: StrategicGoal, scene: &TacticalScene) -> bool {
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::goal_allowed(goal),
++        Mode::Development => super::frontier_plant_development::goal_allowed(goal, scene),
++    }
++}
++
++fn select_candidates(
++    mode: Mode,
++    geometry: Option<super::frontier_plant_development::DevelopmentGeometry>,
++    programs: Vec<BendProgram>,
++    work: &mut WorkBudget,
++) -> Result<Option<Vec<BendProgram>>, NoPlan> {
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::select_candidates(programs, work).map(Some),
++        Mode::Development => super::frontier_plant_development::select_candidates(
++            geometry.expect("development geometry was gated before search"),
++            programs,
++            work,
++        )
++        .map(Some),
++    }
++}
++
++fn begin_candidate(mode: Mode, index: usize, bend: BendProgram) {
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::begin_attempt(index, bend),
++        Mode::Development => super::frontier_plant_development::begin_candidate(bend),
++    }
++}
++
++fn end_candidate(mode: Mode) {
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::end_attempt(),
++        Mode::Development => super::frontier_plant_development::end_candidate(),
++    }
++}
++
++fn selected(mode: Mode, index: usize) {
++    match mode {
++        Mode::Probe => {
++            super::frontier_plant_probe::finish_attempt(
++                index,
++                FrontierPlantProbeAttemptResult::Selected,
++            );
++            super::frontier_plant_probe::selected();
++        }
++        Mode::Development => super::frontier_plant_development::selected(),
++    }
++}
++
++fn rejected(mode: Mode, index: usize) {
++    if matches!(mode, Mode::Probe) {
++        super::frontier_plant_probe::finish_rejected_attempt(index);
++    }
++}
++
++fn candidate_error(mode: Mode, index: usize, error: NoPlan) {
++    match mode {
++        Mode::Probe => {
++            let result = if error == NoPlan::WorkExhausted {
++                FrontierPlantProbeAttemptResult::WorkExhausted
++            } else {
++                FrontierPlantProbeAttemptResult::Unsupported
++            };
++            super::frontier_plant_probe::finish_attempt(index, result);
++            super::frontier_plant_probe::fallback(error);
++        }
++        Mode::Development if error == NoPlan::WorkExhausted => {
++            super::frontier_plant_development::work_exhausted()
++        }
++        Mode::Development => {}
++    }
++}
++
++fn fail(mode: Mode, error: NoPlan) -> Option<Completed> {
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::fallback(error),
++        Mode::Development if error == NoPlan::WorkExhausted => {
++            super::frontier_plant_development::work_exhausted()
++        }
++        Mode::Development => {}
++    }
++    None
++}
++
++fn exhausted(mode: Mode) {
++    match mode {
++        Mode::Probe => super::frontier_plant_probe::exhausted(),
++        Mode::Development => super::frontier_plant_development::mathematically_exhausted(),
++    }
++}
++
++pub(super) fn rejects_non_productive_branch(
++    program: OwnProgram,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    if super::frontier_plant_probe::rejects_non_productive_branch(program, branches, work)? {
++        return Ok(true);
++    }
++    super::frontier_plant_development::rejects_non_productive_branch(program, branches, work)
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -11,0 +12 @@
++mod frontier_plant_development;
+@@ -12,0 +14 @@
++mod frontier_plant_search;
+@@ -42,0 +45,4 @@
++};
++#[doc(hidden)]
++pub use frontier_plant_development::{
++    FrontierPlantDevelopmentSummary, with_frontier_plant_development,
+@@ -197,0 +204,2 @@
++mod frontier_plant_development_tests;
++#[cfg(test)]
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -61 +61 @@
+-            && let Some(completed) = super::frontier_plant_probe::try_after_renewal(
++            && let Some(completed) = super::frontier_plant_search::try_after_renewal(
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -18,0 +19,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_plant_development_tests.rs"]
++mod frontier_plant_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_plant_development_tests.rs
+@@ -0,0 +1,61 @@
++use grenadiers_core::cpu::experimental::{
++    MoveProgressExperiment, RivalStopPlantExperiment, with_frontier_plant_development,
++    with_move_progress_experiment, with_rival_stop_plant_experiment,
++};
++
++use super::{move_progress_development_tests, run};
++
++macro_rules! map_test {
++    ($name:ident, $arena_seed:literal) => {
++        #[test]
++        #[ignore = "opt-in frontier-plant development league partition"]
++        fn $name() {
++            run_map($arena_seed);
++        }
++    };
++}
++
++map_test!(selected_frontier_plant_development_map_11, 11);
++map_test!(selected_frontier_plant_development_map_17, 17);
++map_test!(selected_frontier_plant_development_map_23, 23);
++map_test!(selected_frontier_plant_development_map_29, 29);
++map_test!(selected_frontier_plant_development_map_31, 31);
++map_test!(selected_frontier_plant_development_map_37, 37);
++map_test!(selected_frontier_plant_development_map_41, 41);
++map_test!(selected_frontier_plant_development_map_43, 43);
++
++fn run_map(arena_seed: u8) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            move_progress_development_tests::run_map(arena_seed, |case| {
++                let (report, summary) = with_frontier_plant_development(|| {
++                    run(case, super::LEAGUE_UPDATE_CAP)
++                        .expect("fixed frontier-plant development case")
++                });
++                move_progress_development_tests::assert_ordinary(&report);
++                assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++                println!(
++                    "GRENADIERS_CPU_FRONTIER_PLANT_DEVELOPMENT={}",
++                    serde_json::to_string(&report).unwrap()
++                );
++                println!(
++                    "GRENADIERS_CPU_FRONTIER_PLANT_DEVELOPMENT_SUMMARY={}",
++                    serde_json::json!({
++                        "arenaSeed": report.arena_seed,
++                        "simulationSeed": report.simulation_seed,
++                        "focalSeat": report.focal_seat,
++                        "referenceIdentity": report.reference_identity,
++                        "renewalEvaluations": summary.renewal_evaluations,
++                        "eligibleDecisions": summary.eligible_decisions,
++                        "examinedCandidates": summary.examined_candidates,
++                        "selectedPlantProposals": summary.selected_plant_proposals,
++                        "workExhaustedDecisions": summary.work_exhausted_decisions,
++                        "mathematicallyExhaustedDecisions": summary.mathematically_exhausted_decisions,
++                        "extensionWork": summary.extension_work,
++                        "guardWork": summary.guard_work,
++                    })
++                );
++            });
++        });
++    });
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
+@@ -49 +49 @@
+-            run_map($arena_seed);
++            run_baseline_map($arena_seed);
+@@ -69 +69 @@
+-                run_map($arena_seed);
++                run_baseline_map($arena_seed);
+@@ -84 +84 @@
+-fn run_map(arena_seed: u8) {
++fn run_baseline_map(arena_seed: u8) {
+@@ -86,10 +86 @@
+-        let cases = development_cases()
+-            .into_iter()
+-            .filter(|case| case.focal == Focal::Search && case.arena_seed == arena_seed)
+-            .collect::<Vec<_>>();
+-        assert_eq!(cases.len(), 12);
+-        assert_eq!(
+-            cases.iter().copied().map(case_key).collect::<BTreeSet<_>>(),
+-            expected_map_keys(arena_seed)
+-        );
+-        for case in cases {
++        run_map(arena_seed, |case| {
+@@ -103 +94 @@
+-        }
++        });
+@@ -104,0 +96,15 @@
++}
++
++pub(super) fn run_map(arena_seed: u8, mut operation: impl FnMut(LeagueCase)) {
++    let cases = development_cases()
++        .into_iter()
++        .filter(|case| case.focal == Focal::Search && case.arena_seed == arena_seed)
++        .collect::<Vec<_>>();
++    assert_eq!(cases.len(), 12);
++    assert_eq!(
++        cases.iter().copied().map(case_key).collect::<BTreeSet<_>>(),
++        expected_map_keys(arena_seed)
++    );
++    for case in cases {
++        operation(case);
++    }
+@@ -156 +162 @@
+-fn assert_ordinary(report: &LeagueReport) {
++pub(super) fn assert_ordinary(report: &LeagueReport) {

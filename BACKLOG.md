@@ -86,8 +86,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     the independently witnessed waits and escape safety.
     The [frontier plant replay](docs/history/cpu-map23-frontier-plant-2026-12-13.md)
     clears both blocks and leaves Search alive in both opponent cases after a
-    single alternative decision. Screen the structurally eligible version
-    across all 96 development cases before selecting a candidate.
+    single alternative decision. The [96-case frontier screen](docs/history/cpu-frontier-plant-development-2026-12-13.md)
+    lowers map-23 stationary time by about 83% in both cases but drops the
+    score from 55 to 53 and introduces a map-17 survival regression. Keep
+    the prior combined candidate. Trace the map-17 divergences before
+    narrowing the trigger for another development screen.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

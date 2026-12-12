@@ -51,8 +51,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     protected win. Retain v1.3.55 and stop this optional-competition family; the switch does not
     establish loss causality. The [exact rejection witness](docs/history/cpu-map29-rejections-2026-12-12.md)
     shows all ten candidates survived their committed prefix and failed at the modeled blast
-    time. Investigate an earlier route to a side exit with the same survival checks,
-    preserving known wins and budget behavior. Other
+    time. The [earlier bomb-escape experiment](docs/history/cpu-map29-side-exit-2026-12-12.md)
+    completed a south alternate at the critical junction, but the selector kept the original
+    north route. It preserved the Reactive win and the Hard70 loss. Map-37 Hard70 stalls
+    increased, so retain v1.3.55. A further variant needs evidence for the replacement decision
+    or a different earlier commitment, preserving known wins and budget behavior. Other
     windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)

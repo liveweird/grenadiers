@@ -1,0 +1,544 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -28,0 +29 @@
++mod side_exit;
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -315,0 +316,3 @@
++        (OwnProgram::BentPlant(bend), RivalProgram::Stationary) => {
++            longer_offset(bend.end_offset as u64, 60)
++        }
+@@ -324,0 +328,6 @@
++        (OwnProgram::BentPlant(bend), RivalProgram::Continue) => {
++            longer_offset(bend.end_offset as u64, 60)
++        }
++        (OwnProgram::BentPlant(bend), RivalProgram::Counter) => {
++            longer_offset(bend.end_offset as u64, 61)
++        }
+@@ -327 +335,0 @@
+-        | (OwnProgram::BentPlant(_), RivalProgram::Continue)
+@@ -329,4 +337,35 @@
+-        (OwnProgram::Move(_), RivalProgram::Counter)
+-        | (OwnProgram::BentPlant(_), RivalProgram::Counter) => 61,
+-    }
+-}
++        (OwnProgram::Move(_), RivalProgram::Counter) => 61,
++    }
++}
++
++const fn longer_offset(left: u64, right: u64) -> u64 {
++    if left > right { left } else { right }
++}
++
++#[cfg(test)]
++mod settle_offset_tests {
++    use super::*;
++    use crate::game::Direction;
++
++    const LONG_BEND: OwnProgram = OwnProgram::BentPlant(super::super::program::BendProgram {
++        root: Direction::East,
++        turn: Direction::South,
++        switch_offset: 30,
++        end_offset: 72,
++    });
++
++    #[test]
++    fn fresh_bent_plant_is_simulated_through_its_extended_movement() {
++        assert_eq!(settle_offset(LONG_BEND, RivalProgram::Stationary), 72);
++        assert_eq!(settle_offset(LONG_BEND, RivalProgram::Continue), 72);
++        assert_eq!(settle_offset(LONG_BEND, RivalProgram::Counter), 72);
++    }
++
++    #[test]
++    fn ordinary_plant_horizons_remain_unchanged() {
++        let plant = OwnProgram::Plant(Direction::East);
++        assert_eq!(settle_offset(plant, RivalProgram::Stationary), 60);
++        assert_eq!(settle_offset(plant, RivalProgram::Continue), 60);
++        assert_eq!(settle_offset(plant, RivalProgram::Counter), 61);
++    }
++}
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -14,0 +15,13 @@
++}
++
++pub(super) fn side_exit_not_worse(candidate: Score, original: Score) -> bool {
++    if candidate.worst_terminal < original.worst_terminal
++        || candidate.winning_hypotheses < original.winning_hypotheses
++    {
++        return false;
++    }
++    let normalized = |mut score: Score| {
++        score.safe_approach = 0;
++        score
++    };
++    normalized(candidate) >= normalized(original)
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -225,0 +226,15 @@
++        Some(completed) if !occupied && allow_approach_turn && !exhausted && !work.exhausted() => {
++            Ok(super::side_exit::replace_if_better(
++                observation,
++                scene,
++                &empty,
++                execution_tick,
++                completed,
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            ))
++        }
+--- /dev/null
++++ b/core/src/cpu/experimental/side_exit.rs
+@@ -0,0 +1,340 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++use crate::game::types::{TICKS_PER_SECOND, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, Terrain, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::side_exit_not_worse;
++use super::{Diagnostics, NoPlan};
++
++const ARM_LOOKAHEAD: u8 = 2;
++const MAX_END_OFFSET: u8 = 120;
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace_if_better(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Completed {
++    let Ok(Some(program)) = alternate_program(observation, scene, execution_tick, original, work)
++    else {
++        return original;
++    };
++    let candidate = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        OwnProgram::BentPlant(program),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let Ok(Some(candidate)) = candidate else {
++        return original;
++    };
++    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++    if same_plant(original, candidate, program)
++        && side_exit_not_worse(candidate.score, original.score)
++    {
++        candidate
++    } else {
++        original
++    }
++}
++
++fn alternate_program(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    original: Completed,
++    work: &mut WorkBudget,
++) -> Result<Option<BendProgram>, NoPlan> {
++    let parts = observation.parts();
++    if original.proposal.intent.manual != Some(ManualIntent::Bomb)
++        || !parts.flames.is_empty()
++        || !matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++    {
++        return Ok(None);
++    }
++    let Some(continuation) = original.continuation else {
++        return Ok(None);
++    };
++    if continuation.owner != scene.own.id
++        || continuation.placed_at != execution_tick
++        || continuation.started_at != execution_tick
++        || continuation.root == continuation.turn
++    {
++        return Ok(None);
++    }
++    let switch_offset = tick_offset(execution_tick, continuation.switch_at)?;
++    let original_end_offset = tick_offset(execution_tick, continuation.end_at)?;
++    let Some(junction) = scene
++        .own
++        .position
++        .cell()
++        .and_then(|origin| adjacent(origin, continuation.root))
++    else {
++        return Ok(None);
++    };
++    let Some(alternate_turn) = perpendicular(continuation.root)
++        .into_iter()
++        .find(|direction| *direction != continuation.turn)
++    else {
++        return Ok(None);
++    };
++
++    charge(work, parts.arena.blocks.len() + parts.oil.len())?;
++    let mut blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    blocked.extend(parts.oil.iter().map(|oil| oil.cell));
++    let mut is_open = |cell| {
++        charge(work, 1)?;
++        Ok(parts
++            .arena
++            .index(cell)
++            .and_then(|index| parts.arena.terrain.get(index))
++            == Some(&Terrain::Floor)
++            && !blocked.contains(&cell))
++    };
++    let original_arm = inspect_arm(junction, continuation.turn, &mut is_open)?;
++    let alternate_arm = inspect_arm(junction, alternate_turn, &mut is_open)?;
++    if !should_mirror(original_arm, alternate_arm) {
++        return Ok(None);
++    }
++    let Some(side_exit_distance) = alternate_arm.lateral_exit else {
++        return Ok(None);
++    };
++    let end_offset = extended_end(
++        switch_offset,
++        original_end_offset,
++        side_exit_distance,
++        scene,
++    )?;
++    Ok(Some(BendProgram {
++        root: continuation.root,
++        turn: alternate_turn,
++        switch_offset,
++        end_offset,
++    }))
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct ArmInspection {
++    lateral_exit: Option<u8>,
++    forward_blocked: bool,
++}
++
++const fn should_mirror(original: ArmInspection, alternate: ArmInspection) -> bool {
++    original.lateral_exit.is_none() && original.forward_blocked && alternate.lateral_exit.is_some()
++}
++
++fn inspect_arm(
++    junction: CellId,
++    direction: Direction,
++    is_open: &mut impl FnMut(CellId) -> Result<bool, NoPlan>,
++) -> Result<ArmInspection, NoPlan> {
++    let mut cell = junction;
++    let mut lateral_exit = None;
++    for distance in 1..=ARM_LOOKAHEAD {
++        let Some(next) = adjacent(cell, direction) else {
++            return Ok(ArmInspection {
++                lateral_exit,
++                forward_blocked: true,
++            });
++        };
++        if !is_open(next)? {
++            return Ok(ArmInspection {
++                lateral_exit,
++                forward_blocked: true,
++            });
++        }
++        cell = next;
++        for lateral in perpendicular(direction) {
++            if let Some(side) = adjacent(cell, lateral)
++                && is_open(side)?
++            {
++                lateral_exit.get_or_insert(distance);
++            }
++        }
++    }
++    let forward_blocked = match adjacent(cell, direction) {
++        Some(next) => !is_open(next)?,
++        None => true,
++    };
++    Ok(ArmInspection {
++        lateral_exit,
++        forward_blocked,
++    })
++}
++
++fn extended_end(
++    switch_offset: u8,
++    original_end_offset: u8,
++    arm_distance: u8,
++    scene: &TacticalScene,
++) -> Result<u8, NoPlan> {
++    let distance = u32::from(arm_distance)
++        .checked_mul(u32::try_from(UNITS_PER_CELL).map_err(|_| NoPlan::UnsupportedScene)?)
++        .ok_or(NoPlan::UnsupportedScene)?;
++    let speed = u32::from(scene.own.speed.units_per_second());
++    let updates = distance
++        .checked_mul(u32::from(TICKS_PER_SECOND))
++        .ok_or(NoPlan::UnsupportedScene)?
++        .div_ceil(speed)
++        .next_multiple_of(3);
++    let end = u32::from(switch_offset)
++        .checked_add(updates)
++        .ok_or(NoPlan::UnsupportedScene)?
++        .max(u32::from(original_end_offset));
++    let end = u8::try_from(end).map_err(|_| NoPlan::UnsupportedScene)?;
++    if end > MAX_END_OFFSET {
++        return Err(NoPlan::UnsupportedScene);
++    }
++    Ok(end)
++}
++
++fn same_plant(original: Completed, candidate: Completed, program: BendProgram) -> bool {
++    let (Some(old), Some(new)) = (original.continuation, candidate.continuation) else {
++        return false;
++    };
++    old.owner == new.owner
++        && old.bomb_cell == new.bomb_cell
++        && old.bomb_range == new.bomb_range
++        && old.placed_at == new.placed_at
++        && old.started_at == new.started_at
++        && old.root == new.root
++        && new.root == program.root
++        && new.turn == program.turn
++        && old.switch_at == new.switch_at
++        && new.started_at.0.checked_add(u64::from(program.end_offset)) == Some(new.end_at.0)
++}
++
++fn tick_offset(start: Tick, end: Tick) -> Result<u8, NoPlan> {
++    end.0
++        .checked_sub(start.0)
++        .and_then(|offset| u8::try_from(offset).ok())
++        .ok_or(NoPlan::UnsupportedScene)
++}
++
++fn charge(work: &mut WorkBudget, units: usize) -> Result<(), NoPlan> {
++    work.try_take(u32::try_from(units).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++const fn perpendicular(direction: Direction) -> [Direction; 2] {
++    match direction {
++        Direction::North | Direction::South => [Direction::West, Direction::East],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn inspect(open: &[CellId], junction: CellId, direction: Direction) -> ArmInspection {
++        inspect_arm(junction, direction, &mut |cell| Ok(open.contains(&cell))).unwrap()
++    }
++
++    #[test]
++    fn sealed_arm_and_side_exit_are_distinguished_within_two_cells() {
++        let junction = CellId::new(4, 4);
++        let open = [
++            CellId::new(4, 3),
++            CellId::new(4, 2),
++            CellId::new(4, 5),
++            CellId::new(4, 6),
++            CellId::new(5, 6),
++        ];
++        assert_eq!(
++            inspect(&open, junction, Direction::North),
++            ArmInspection {
++                lateral_exit: None,
++                forward_blocked: true,
++            }
++        );
++        assert_eq!(
++            inspect(&open, junction, Direction::South),
++            ArmInspection {
++                lateral_exit: Some(2),
++                forward_blocked: true,
++            }
++        );
++    }
++
++    #[test]
++    fn open_forward_corridor_is_not_mistaken_for_a_sealed_arm() {
++        let junction = CellId::new(4, 4);
++        let open = [CellId::new(4, 3), CellId::new(4, 2), CellId::new(4, 1)];
++        assert_eq!(
++            inspect(&open, junction, Direction::North),
++            ArmInspection {
++                lateral_exit: None,
++                forward_blocked: false,
++            }
++        );
++    }
++
++    #[test]
++    fn two_arms_with_side_exits_do_not_trigger_a_mirror() {
++        let open = ArmInspection {
++            lateral_exit: Some(1),
++            forward_blocked: false,
++        };
++        assert!(!should_mirror(open, open));
++    }
++
++    #[test]
++    fn topology_is_mirrored_without_direction_specific_rules() {
++        let junction = CellId::new(4, 4);
++        let open = [
++            CellId::new(3, 4),
++            CellId::new(2, 4),
++            CellId::new(3, 3),
++            CellId::new(5, 4),
++            CellId::new(6, 4),
++        ];
++        assert_eq!(
++            inspect(&open, junction, Direction::West).lateral_exit,
++            Some(1)
++        );
++        assert_eq!(inspect(&open, junction, Direction::East).lateral_exit, None);
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -6,0 +7,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_approach_comparison_tests.rs"]
++mod approach_comparison_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_approach_comparison_tests.rs
+@@ -0,0 +1,76 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::game::SeatId;
++
++use super::{Focal, LeagueCase, ReferenceProfile, cases::development_cases};
++
++const PREFIX: &str = "GRENADIERS_CPU_APPROACH_COMPARISON=";
++
++fn selected_cases() -> Vec<LeagueCase> {
++    development_cases()
++        .into_iter()
++        .filter(|case| {
++            case.focal == Focal::Search
++                && case.simulation_seed == 101
++                && matches!(
++                    (case.arena_seed, case.focal_seat),
++                    (17 | 29, SeatId::One) | (37 | 43, SeatId::Two)
++                )
++                && matches!(
++                    case.reference,
++                    ReferenceProfile::Hard70 | ReferenceProfile::AggressiveReactive
++                )
++        })
++        .collect()
++}
++
++#[test]
++fn approach_comparison_pins_eight_existing_development_cases() {
++    let cases = selected_cases();
++    let actual = cases
++        .iter()
++        .map(|case| {
++            (
++                case.arena_seed,
++                super::seat_name(case.focal_seat),
++                case.reference.identity(),
++            )
++        })
++        .collect::<BTreeSet<_>>();
++    let expected = [(17, "one"), (29, "one"), (37, "two"), (43, "two")]
++        .into_iter()
++        .flat_map(|(arena, seat)| {
++            [
++                ReferenceProfile::Hard70,
++                ReferenceProfile::AggressiveReactive,
++            ]
++            .into_iter()
++            .map(move |reference| (arena, seat, reference.identity()))
++        })
++        .collect::<BTreeSet<_>>();
++    assert_eq!(cases.len(), 8);
++    assert_eq!(actual, expected);
++    assert!(
++        cases
++            .iter()
++            .all(|case| case.focal_seed == 47 && case.reference_seed == 31)
++    );
++}
++
++#[test]
++#[ignore = "opt-in eight-case development comparison; no held-out or promotion claim"]
++fn selected_eight_case_approach_comparison() {
++    let cases = selected_cases();
++    assert_eq!(cases.len(), 8);
++    for case in cases {
++        let report = super::run(case, super::LEAGUE_UPDATE_CAP)
++            .expect("fixed development approach comparison");
++        assert!(report.shadow_exact && report.replay_exact);
++        assert!(!report.censored);
++        assert_eq!(report.cpu_actions, 0);
++        assert!(report.empty_cpu_provenance);
++        assert_eq!(report.pending_queue_after_drain, 0);
++        assert_eq!(report.outstanding_controllers, 0);
++        println!("{PREFIX}{}", serde_json::to_string(&report).unwrap());
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics_tests.rs
+@@ -298,0 +299,20 @@
++#[ignore = "opt-in retained map-29 approach windows"]
++fn selected_map_29_pre_stall_windows() {
++    let case = LeagueCase {
++        arena_seed: 29,
++        ..losing_case()
++    };
++    for cap in [8_340, 8_580] {
++        let report = run_with_diagnostics(case, cap, 80).expect("retained map-29 prefix");
++        assert!(report.shadow_exact && report.replay_exact);
++        assert!(report.censored && !report.terminal && report.round_result.is_none());
++        assert_eq!(report.running_updates, cap);
++        assert_eq!(report.decision_diagnostics.as_ref().map(Vec::len), Some(80));
++        println!(
++            "GRENADIERS_CPU_MAP29_APPROACH={}",
++            serde_json::to_string(&report).expect("serialize retained map-29 prefix")
++        );
++    }
++}
++
++#[test]

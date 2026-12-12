@@ -79,9 +79,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only
-    continuation counters cannot establish Search behavior. Investigate the remaining full-game
-    map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,
-    input/privacy boundaries and honest hypothesis/support coverage.
+    continuation counters cannot establish Search behavior. Use the
+    [retained map-37 corridor replay](docs/history/cpu-map37-retained-2026-12-12.md)
+    as a regression case for the existing escape. Its 12 retained Search cases draw,
+    with stall diagnosis still open. Focus loss diagnosis on the map-29 trajectory.
+    Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.
   - The [bounded one-seed task pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)
     completed. Collection hit its exposure stop after two rollouts. Only the south prelude
     succeeded after training, so the trial closed without a checkpoint. Preserve the objective,

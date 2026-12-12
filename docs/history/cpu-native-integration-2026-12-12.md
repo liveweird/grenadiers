@@ -39,3 +39,19 @@ fixture only. It supplies evidence for the factory/scheduler boundary before a t
 The [experiment guide](../../experiments/cpu-learning/README.md#precheck-native-alternating-tasks)
 describes the freeze and run commands. Work status and training prerequisites remain in the
 [backlog](../../BACKLOG.md#single-player).
+
+## Linux runtime verification
+
+The Linux arm64 production build passed with the pinned Rust builder. The candidate image
+is `sha256:b0ec011a4f82f85ee114aaecbc91a87bdab445d9ddc7d8e5a12b1da68b664e64`.
+The server SHA-256 is `121de6664f5affb5c3e014642bc4755c789782a0b61d4ee38516d7bf034a0175`.
+A hardened Compose preview passed health and readiness. All 11 served assets matched
+v1.3.80 byte for byte. The pinned Trivy scan using the current local advisory database
+found zero fixable HIGH or CRITICAL vulnerabilities.
+
+The Chromium authentication, realtime and room lifecycle tests passed on the first run.
+The rendered duel reached the expected authoritative result, but its DOM assertion missed
+the three-second display window. The unchanged duel test passed in isolation against the
+same image. Build, image scan, preview and browser records are in
+`target/cpu-native-integration81-runtime/`. Source-level game, dependency and
+Kubernetes verification was reused from the prior releases for unchanged inputs.

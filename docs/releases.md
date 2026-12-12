@@ -103,6 +103,12 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.81 — 2026-12-12
+
+Verify the inactive native CPU task scheduler with two scripted completions and the extra
+automatic reset. The [precheck record](history/cpu-native-integration-2026-12-12.md) documents
+the frozen run, primitive accounting, clean replay and Linux runtime verification.
+
 ## v1.3.80 — 2026-12-12
 
 Refresh the Rust 1.100.1 builder image for production and measurement builds. The

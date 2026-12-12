@@ -159,7 +159,7 @@ async function exerciseScreenshotStageBoundsAndUnsupported(): Promise<void> {
   Reflect.deleteProperty(unsupported.screenshotter, '_fullPageSize')
   await expect(async () => installScreenshotStageDiagnostics(
     unsupported.serverPage, [], 1, 1,
-  )).rejects.toThrow('Screenshot stage diagnostics require Playwright 1.63.0 private APIs')
+  )).rejects.toThrow('Screenshot stage diagnostics require Playwright 1.65.2 private APIs')
   expect(unsupported.instrumentation.listeners.size).toBe(0)
   expect(unsupported.screenshotter._originalViewportSize)
     .toBe(Object.getPrototypeOf(unsupported.screenshotter)._originalViewportSize)

@@ -54,7 +54,7 @@ async function exerciseUnsupportedCategories(): Promise<void> {
   const page = {
     context: () => ({
       browser: () => ({
-        version: () => '153.0.8010.12', newBrowserCDPSession: async () => session,
+        version: () => '159.0.8154.6', newBrowserCDPSession: async () => session,
       }),
     }),
   } as unknown as Page
@@ -101,7 +101,7 @@ async function exerciseTraceCleanupAndSanitization(): Promise<void> {
   const page = {
     context: () => ({
       browser: () => ({
-        version: () => '153.0.8010.12', newBrowserCDPSession: async () => session,
+        version: () => '159.0.8154.6', newBrowserCDPSession: async () => session,
       }),
     }),
   } as unknown as Page
@@ -144,7 +144,7 @@ async function exerciseTraceFailureStatuses(): Promise<void> {
   }
   const page = {
     context: () => ({ browser: () => ({
-      version: () => '153.0.8010.12', newBrowserCDPSession: async () => session,
+      version: () => '159.0.8154.6', newBrowserCDPSession: async () => session,
     }) }),
   } as unknown as Page
   const trace = new CaptureBrowserTrace()

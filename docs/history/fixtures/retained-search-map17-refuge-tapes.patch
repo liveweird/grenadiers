@@ -1,0 +1,403 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -39,0 +40,2 @@
++#[path = "cpu_challenger_league_intervention_endpoint.rs"]
++mod intervention_endpoint;
+@@ -54,0 +57,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map17_refuge_tests.rs"]
++mod map17_refuge_tests;
+@@ -83,0 +89,2 @@
++#[path = "cpu_challenger_league_runtime_support.rs"]
++mod runtime_support;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention.rs
+@@ -1,0 +2,2 @@
++
++pub(super) use super::intervention_endpoint::validation_end_tick;
+@@ -248 +250 @@
+-            let mut report = evaluate_fork(*fork, tapes, validation_end_tick);
++            let mut report = evaluate_fork(*fork, tapes, validation_end_tick, true);
+@@ -264 +266,13 @@
+-    let mut report = evaluate_fork(fork, tapes, None);
++    let mut report = evaluate_fork(fork, tapes, None, true);
++    report.replay_time_nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
++    report
++}
++
++#[cfg(test)]
++pub(super) fn evaluate_test_fork_to_all(
++    fork: super::intervention_capture::CapturedFork,
++    tapes: Vec<MovementTape>,
++    validation_end_tick: u64,
++) -> DeathInterventionReport {
++    let started = std::time::Instant::now();
++    let mut report = evaluate_fork(fork, tapes, Some(validation_end_tick), false);
+@@ -272,0 +287 @@
++    stop_after_rescue: bool,
+@@ -354,7 +369,10 @@
+-            report.successful_tape = Some(attempt.tape.clone());
+-            report.successful_endpoint = Some(SuccessfulEndpoint {
+-                tick: attempt.endpoint_tick,
+-                x: attempt.endpoint_x,
+-                y: attempt.endpoint_y,
+-                physical_moved_updates: attempt.physical_moved_updates,
+-            });
++            if report.successful_tape.is_none() {
++                report.successful_tape = Some(attempt.tape.clone());
++                report.successful_endpoint = Some(SuccessfulEndpoint {
++                    tick: attempt.endpoint_tick,
++                    x: attempt.endpoint_x,
++                    y: attempt.endpoint_y,
++                    physical_moved_updates: attempt.physical_moved_updates,
++                });
++            }
++            report.status = InterventionStatus::Rescue;
+@@ -363,2 +381 @@
+-        if rescued {
+-            report.status = InterventionStatus::Rescue;
++        if rescued && stop_after_rescue {
+@@ -368 +385 @@
+-    if report.unsupported_attempts > 0 {
++    if report.unsupported_attempts > 0 && report.status != InterventionStatus::Rescue {
+@@ -375,21 +391,0 @@
+-
+-pub(super) fn validation_end_tick(
+-    fork: &super::intervention_capture::CapturedFork,
+-    explicit: Option<u64>,
+-) -> Result<u64, &'static str> {
+-    let endpoint = explicit.map(Ok).unwrap_or_else(|| {
+-        fork.checkpoint_tick
+-            .checked_add(360)
+-            .ok_or("death intervention validation tick overflow")
+-    })?;
+-    if explicit.is_some() && endpoint < fork.death_tick {
+-        return Err("death intervention validation endpoint precedes control death");
+-    }
+-    let horizon = endpoint
+-        .checked_sub(fork.checkpoint_tick)
+-        .ok_or("death intervention validation endpoint precedes checkpoint")?;
+-    if horizon > 540 {
+-        return Err("death intervention validation endpoint exceeds 540 updates");
+-    }
+-    Ok(endpoint)
+-}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_endpoint.rs
+@@ -0,0 +1,22 @@
++use super::intervention_capture::CapturedFork;
++
++pub(super) fn validation_end_tick(
++    fork: &CapturedFork,
++    explicit: Option<u64>,
++) -> Result<u64, &'static str> {
++    let endpoint = explicit.map(Ok).unwrap_or_else(|| {
++        fork.checkpoint_tick
++            .checked_add(360)
++            .ok_or("death intervention validation tick overflow")
++    })?;
++    if explicit.is_some() && endpoint < fork.death_tick {
++        return Err("death intervention validation endpoint precedes control death");
++    }
++    let horizon = endpoint
++        .checked_sub(fork.checkpoint_tick)
++        .ok_or("death intervention validation endpoint precedes checkpoint")?;
++    if horizon > 540 {
++        return Err("death intervention validation endpoint exceeds 540 updates");
++    }
++    Ok(endpoint)
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_refuge_tests.rs
+@@ -0,0 +1,202 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent,
++        experimental::{
++            MoveProgressExperiment, RivalStopPlantExperiment, with_frontier_plant_development,
++            with_move_progress_experiment, with_rival_stop_plant_experiment,
++        },
++    },
++    game::{Direction, SeatId},
++};
++
++use super::super::super::super::roster_runtime::{EvaluationOperation, RosterAction};
++use super::{
++    Focal, LeagueCase, ReferenceProfile,
++    cases::development_cases,
++    intervention::{AttemptOutcome, MovementSegment, MovementTape, evaluate_test_fork_to_all},
++    intervention_capture::{CaptureOutcome, CapturedOperation},
++};
++
++const CHECKPOINT_TICK: u64 = 7_263;
++const DEATH_TICK: u64 = 7_414;
++const ENDPOINT_TICK: u64 = 7_471;
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_MAP17_REFUGE=";
++
++#[test]
++#[ignore = "opt-in map-17 fixed south-refuge tape comparison"]
++fn selected_map_17_south_refuge_fixed_tapes() {
++    let case = fixed_case();
++    let (((report, capture), summary), _rival_witness) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_plant_development(|| {
++                    super::runtime::run_with_fixed_movement_capture(
++                        case,
++                        super::LEAGUE_UPDATE_CAP,
++                        CHECKPOINT_TICK,
++                    )
++                    .expect("map-17 fixed refuge capture")
++                })
++            })
++        });
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.physical_subset_fingerprint, "a40b9ae8f126f639");
++    assert_eq!(report.round_result.as_deref(), Some("Winner(Two)"));
++    assert_eq!(report.running_updates, 7_234);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++
++    let capture_time_nanos = capture.capture_time_nanos;
++    let CaptureOutcome::Sealed(fork) = capture.outcome else {
++        panic!("map-17 fixed checkpoint must seal at focal death");
++    };
++    assert_eq!(fork.checkpoint_tick, CHECKPOINT_TICK);
++    assert_eq!(fork.death_tick, DEATH_TICK);
++
++    let captured_operations = fork.operations.len();
++    let captured_ordinary_operations = fork
++        .operations
++        .iter()
++        .filter(|operation| matches!(operation, CapturedOperation::Ordinary(_)))
++        .count();
++    let publication_slots = fork
++        .operations
++        .iter()
++        .filter(|operation| matches!(operation, CapturedOperation::PublicationSlot { .. }))
++        .count();
++    let focal_manual_requests = fork
++        .operations
++        .iter()
++        .filter(|operation| {
++            matches!(
++                operation,
++                CapturedOperation::Ordinary(EvaluationOperation::HumanAction {
++                    seat: SeatId::One,
++                    action: RosterAction::Bomb(_) | RosterAction::Equipment(_),
++                    ..
++                })
++            )
++        })
++        .count();
++    assert_eq!(focal_manual_requests, 0);
++    let rival_manual_requests = fork
++        .operations
++        .iter()
++        .filter(|operation| {
++            matches!(
++                operation,
++                CapturedOperation::Ordinary(EvaluationOperation::HumanAction {
++                    seat: SeatId::Two,
++                    action: RosterAction::Bomb(_) | RosterAction::Equipment(_),
++                    ..
++                })
++            )
++        })
++        .count();
++    let rules_version = fork.observation.parts().rules.version;
++    let tapes = fixed_tapes();
++    assert_eq!(tapes.len(), 2);
++    assert!(tapes.iter().all(|tape| tape.validate().is_ok()));
++    let probe = evaluate_test_fork_to_all(*fork, tapes, ENDPOINT_TICK);
++    assert!(probe.control_replay_exact);
++    assert_eq!(probe.checkpoint_tick, Some(CHECKPOINT_TICK));
++    assert_eq!(probe.original_death_tick, Some(DEATH_TICK));
++    assert_eq!(probe.validation_end_tick, Some(ENDPOINT_TICK));
++    assert_eq!(probe.generated_attempts, 2);
++    let [stationary, refuge] = probe.attempts.as_slice() else {
++        panic!("expected both fixed movement tapes");
++    };
++    assert_eq!(probe.completed_attempts, 2);
++    assert_eq!(probe.unsupported_attempts, 0);
++    assert_eq!(stationary.outcome, AttemptOutcome::FocalDied);
++    assert_eq!(
++        (
++            stationary.endpoint_tick,
++            stationary.endpoint_x,
++            stationary.endpoint_y
++        ),
++        (DEATH_TICK, 1536, 9331)
++    );
++    assert_eq!(stationary.physical_moved_updates, 0);
++    assert_eq!(refuge.outcome, AttemptOutcome::Rescue);
++    assert_eq!(
++        (refuge.endpoint_tick, refuge.endpoint_x, refuge.endpoint_y),
++        (ENDPOINT_TICK, 1536, 10867)
++    );
++    assert_eq!(refuge.physical_moved_updates, 30);
++
++    println!(
++        "{REPORT_PREFIX}{}",
++        serde_json::json!({
++            "scope": "map17-seat-one-hard70-south-refuge-v1",
++            "report": report,
++            "checkpointTick": CHECKPOINT_TICK,
++            "endpointTick": ENDPOINT_TICK,
++            "endpointSemantics": "settlement to 7471 removes flames whose expiry equals 7471",
++            "rulesVersion": rules_version,
++            "captureTimeNanos": capture_time_nanos,
++            "capturedOperations": captured_operations,
++            "capturedOrdinaryOperations": captured_ordinary_operations,
++            "publicationSlots": publication_slots,
++            "focalManualRequests": focal_manual_requests,
++            "rivalManualRequests": rival_manual_requests,
++            "frontierSummary": {
++                "renewalEvaluations": summary.renewal_evaluations,
++                "eligibleDecisions": summary.eligible_decisions,
++                "examinedCandidates": summary.examined_candidates,
++                "selectedPlantProposals": summary.selected_plant_proposals,
++                "workExhaustedDecisions": summary.work_exhausted_decisions,
++                "mathematicallyExhaustedDecisions": summary.mathematically_exhausted_decisions,
++                "extensionWork": summary.extension_work,
++                "guardWork": summary.guard_work,
++            },
++            "intervention": probe.artifact(),
++        })
++    );
++}
++
++fn fixed_case() -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 17
++                && case.focal_seat == SeatId::One
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::Hard70
++        })
++        .expect("fixed map-17 Search seat-One Hard70 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn fixed_tapes() -> Vec<MovementTape> {
++    vec![
++        MovementTape {
++            label: "stationary-stop".to_owned(),
++            segments: vec![MovementSegment {
++                switch_offset: 0,
++                movement: MovementIntent::Stop,
++            }],
++        },
++        MovementTape {
++            label: "south-30-then-stop".to_owned(),
++            segments: vec![
++                MovementSegment {
++                    switch_offset: 0,
++                    movement: MovementIntent::Direction(Direction::South),
++                },
++                MovementSegment {
++                    switch_offset: 30,
++                    movement: MovementIntent::Stop,
++                },
++            ],
++        },
++    ]
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
+@@ -56,2 +56,15 @@
+-    let (report, capture) =
+-        run_internal(case, update_cap, Some(80), true, CaptureMode::Fixed(8_760))?;
++    run_with_fixed_movement_capture(case, update_cap, 8_760)
++}
++
++pub(super) fn run_with_fixed_movement_capture(
++    case: LeagueCase,
++    update_cap: u64,
++    checkpoint_tick: u64,
++) -> Result<(LeagueReport, super::intervention_capture::CaptureResult), String> {
++    let (report, capture) = run_internal(
++        case,
++        update_cap,
++        Some(80),
++        true,
++        CaptureMode::Fixed(checkpoint_tick),
++    )?;
+@@ -77 +90 @@
+-    validate_case(case)?;
++    super::runtime_support::validate_case(case)?;
+@@ -348,2 +361,2 @@
+-        controller_cost_attribution: cost_attribution(case),
+-        controller_cost_coverage: cost_coverage(case),
++        controller_cost_attribution: super::runtime_support::cost_attribution(case),
++        controller_cost_coverage: super::runtime_support::cost_coverage(case),
+@@ -376,27 +388,0 @@
+-
+-fn cost_attribution(case: LeagueCase) -> &'static str {
+-    if case.reference.authentic_profile().is_some() {
+-        "search is decision-local; authentic reference planning is per-seat worker execution"
+-    } else if case.focal == Focal::Hard70 {
+-        "reactive ingestion and planning are decision-local; authentic focal planning is per-seat worker execution"
+-    } else {
+-        "search and reactive ingestion and planning are decision-local"
+-    }
+-}
+-
+-fn cost_coverage(case: LeagueCase) -> &'static str {
+-    if case.reference.authentic_profile().is_some() {
+-        "reference excludes queue wait and synchronous renewal work; continuation ticks are first-lifecycle and counters cumulative"
+-    } else if case.focal == Focal::Hard70 {
+-        "reactive work and time include ingestion and planning; focal excludes queue wait and synchronous renewal work"
+-    } else {
+-        "laboratory policy ingestion, planning work and decision time are cumulative"
+-    }
+-}
+-
+-fn validate_case(case: LeagueCase) -> Result<(), String> {
+-    if !matches!(case.focal_seat, SeatId::One | SeatId::Two) {
+-        return Err("league focal seat must be one or two".to_owned());
+-    }
+-    Ok(())
+-}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime_support.rs
+@@ -0,0 +1,30 @@
++use grenadiers_core::game::SeatId;
++
++use super::{Focal, LeagueCase};
++
++pub(super) fn cost_attribution(case: LeagueCase) -> &'static str {
++    if case.reference.authentic_profile().is_some() {
++        "search is decision-local; authentic reference planning is per-seat worker execution"
++    } else if case.focal == Focal::Hard70 {
++        "reactive ingestion and planning are decision-local; authentic focal planning is per-seat worker execution"
++    } else {
++        "search and reactive ingestion and planning are decision-local"
++    }
++}
++
++pub(super) fn cost_coverage(case: LeagueCase) -> &'static str {
++    if case.reference.authentic_profile().is_some() {
++        "reference excludes queue wait and synchronous renewal work; continuation ticks are first-lifecycle and counters cumulative"
++    } else if case.focal == Focal::Hard70 {
++        "reactive work and time include ingestion and planning; focal excludes queue wait and synchronous renewal work"
++    } else {
++        "laboratory policy ingestion, planning work and decision time are cumulative"
++    }
++}
++
++pub(super) fn validate_case(case: LeagueCase) -> Result<(), String> {
++    if !matches!(case.focal_seat, SeatId::One | SeatId::Two) {
++        return Err("league focal seat must be one or two".to_owned());
++    }
++    Ok(())
++}

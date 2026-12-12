@@ -1,11 +1,10 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { latestSnapshot, observeGame } from './support/duel'
-import { withMatchPanel } from './support/match-panel'
 import { selectClassicSettings } from './support/settings'
 import { observeBrowserPolicy } from './support/browser-policy'
 
 declare global {
-  interface Window { roundCameraTestClock: { freeze(): void; advance(ms: number): void } }
+  interface Window { roundCameraTestClock: { freeze(): void; advance(ms: number): void; resume(): void } }
 }
 
 async function courtyardCenter(page: Page, info: TestInfo, name: string): Promise<Buffer> {
@@ -35,6 +34,7 @@ test('real snapshot-free countdowns produce camera intros on the first and subse
       window.roundCameraTestClock = {
         freeze: () => { frozenAt = now() },
         advance: (ms) => { if (frozenAt !== null) frozenAt += ms },
+        resume: () => { frozenAt = null },
       }
     })
     const two = await contexts[1].newPage()
@@ -75,6 +75,7 @@ test('real snapshot-free countdowns produce camera intros on the first and subse
             && frame.room.roundId === currentRound && frame.room.phase.type === 'result')).toBe(true)
         }
       }
+      await one.evaluate(() => window.roundCameraTestClock.resume())
     } catch (error) {
       const lifecycle = [game, peer].map((observed) => observed.frames
         .filter((frame) => 'room' in frame).slice(-30).map((frame) => {
@@ -88,7 +89,11 @@ test('real snapshot-free countdowns produce camera intros on the first and subse
     }
     expect(errors).toEqual([])
     expect(policy.violations).toEqual([])
-    await withMatchPanel(one, () => one.getByRole('button', { name: 'Leave room', exact: true }).click())
-    await withMatchPanel(two, () => two.getByRole('button', { name: 'Leave room', exact: true }).click())
+    await one.getByRole('button', { name: 'Exit match', exact: true }).click()
+    await one.getByRole('dialog', { name: 'Exit match', exact: true })
+      .getByRole('button', { name: 'Exit match', exact: true }).click()
+    await two.getByRole('button', { name: 'Return to main menu', exact: true }).click()
+    await Promise.all([one, two].map((page) =>
+      expect(page.getByRole('button', { name: 'Create room', exact: true })).toBeVisible()))
   } finally { await Promise.all(contexts.map((owned) => owned.close())) }
 })

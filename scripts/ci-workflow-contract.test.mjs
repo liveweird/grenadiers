@@ -139,7 +139,7 @@ export function validatePlatformWorkflow(workflow) {
   assert.match(workflow, /cache-targets: true/);
   assert.match(workflow, /cache-workspace-crates: false/);
   assert.match(workflow, /cache-on-failure: false/);
-  assert.match(workflow, /actions\/setup-node@820762786026740c76f36085b0efc47a31fe5020/);
+  assert.match(workflow, /actions\/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce/);
   assert.match(workflow, /node-version-file: \.nvmrc/);
   assert.doesNotMatch(workflow, /upload-artifact|download-artifact/);
 

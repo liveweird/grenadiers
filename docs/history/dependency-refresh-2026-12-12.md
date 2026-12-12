@@ -12,6 +12,10 @@ require those versions. The existing diagnostic test exercised real screenshot s
 the trace fixtures. A separate Chromium probe confirmed category availability, trace and
 clock marker completion, process samples and session cleanup.
 
+The default browser run passed 26 of 28 scenarios and found stale cleanup steps in the solo
+and round camera tests. Both scenarios passed focused reruns through the current confirmed
+exit flow. The camera test resumes its clock before leaving the match.
+
 - Application and image source `8eb1a31eeffcf844695e3d79f3c2382f8018e3d9`. Later changes affect
   E2E diagnostics and documentation.
 - The repository gate, API and gameplay contracts, lint, unused-code checks and E2E static
@@ -26,5 +30,5 @@ clock marker completion, process samples and session cleanup.
   image. The pinned Trivy gate reported zero fixable HIGH or CRITICAL findings. The full
   HIGH/CRITICAL scan found eight HIGH and one CRITICAL without available fixes, and zero secrets.
 
-The Rust source and external Cargo dependency versions are those verified for v1.3.78.
-This refresh reused the backend test evidence for those inputs.
+The frontend preview reused v1.3.78 backend evidence. The stable release uses a separately
+verified image with the subsequent Serde security fixes.

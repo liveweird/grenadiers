@@ -2,8 +2,8 @@ import { createRequire } from 'node:module'
 import { performance } from 'node:perf_hooks'
 import type { Page } from '@playwright/test'
 
-const PLAYWRIGHT_VERSION = '1.63.0'
-const UNSUPPORTED_MESSAGE = 'Screenshot stage diagnostics require Playwright 1.63.0 private APIs'
+const PLAYWRIGHT_VERSION = '1.65.2'
+const UNSUPPORTED_MESSAGE = 'Screenshot stage diagnostics require Playwright 1.65.2 private APIs'
 
 export const SCREENSHOT_STAGE_LIMIT = 128
 

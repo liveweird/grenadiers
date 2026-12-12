@@ -110,6 +110,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   1.8.0 retains it; npm proposes an unsuitable downgrade. Recheck 2026-12-13 or on an upstream
   dependency fix. HIGH/CRITICAL gates remain clear; retain the current API rules and avoid a
   forced downgrade or unverified major override.
+- [blocked] **DEPENDENCIES — TypeScript 7 compiler migration.** Dependabot #8 proposes
+  TypeScript 7.0.2, which does not provide the compiler API used by validator generation,
+  scenario checks and typed linting. Revisit when the tooling supports the new compiler API
+  or a side-by-side arrangement can preserve those checks.
 - [new] **Capability rotation and production replay export.** Establish recovery/consumer needs
   before changing authentication or adding durable storage. Current limitations are documented
   in [security](docs/security.md) and [architecture](docs/architecture.md).

@@ -1,7 +1,6 @@
-//#region \0rolldown/runtime.js
+// \0rolldown/runtime.js
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
-//#endregion
-//#region \0grenadiers-validator-entry/cpu-debug.cjs
+// \0grenadiers-validator-entry/cpu-debug.cjs
 var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = validate20;
 	module.exports.default = validate20;
@@ -42,7 +41,7 @@ var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			"observedTick": {
 				"type": "integer",
 				"minimum": 0,
-				"maximum": 9007199254740991
+				"maximum": 0x1fffffffffffff
 			},
 			"objective": {
 				"type": "string",
@@ -1031,14 +1030,14 @@ var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data4 == "number" && isFinite(data4)) {
-					if (data4 > 9007199254740991 || isNaN(data4)) {
+					if (data4 > 0x1fffffffffffff || isNaN(data4)) {
 						const err20 = {
 							instancePath: instancePath + "/observedTick",
 							schemaPath: "#/oneOf/1/properties/observedTick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -1586,14 +1585,14 @@ var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data2 == "number" && isFinite(data2)) {
-					if (data2 > 2147483647 || isNaN(data2)) {
+					if (data2 > 0x7fffffff || isNaN(data2)) {
 						const err12 = {
 							instancePath: instancePath + "/roundId",
 							schemaPath: "#/properties/roundId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -1633,14 +1632,14 @@ var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data3 == "number" && isFinite(data3)) {
-					if (data3 > 9007199254740991 || isNaN(data3)) {
+					if (data3 > 0x1fffffffffffff || isNaN(data3)) {
 						const err15 = {
 							instancePath: instancePath + "/tick",
 							schemaPath: "#/properties/tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -1680,14 +1679,14 @@ var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data4 == "number" && isFinite(data4)) {
-					if (data4 > 2147483647 || isNaN(data4)) {
+					if (data4 > 0x7fffffff || isNaN(data4)) {
 						const err18 = {
 							instancePath: instancePath + "/revision",
 							schemaPath: "#/properties/revision/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -1799,5 +1798,4 @@ var require_cpu_debug = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		"dynamicItems": false
 	};
 }));
-//#endregion
 export default require_cpu_debug();

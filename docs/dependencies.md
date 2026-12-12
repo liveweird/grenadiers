@@ -16,6 +16,11 @@ when the upstream peer range supports the pinned compiler, after generation, typ
 checks pass. The E2E workspace does not inherit this web project setting and needs no
 configuration change.
 
+A direct TypeScript 7.0 update cannot replace the TypeScript 6 compiler API used by the
+validator and scenario generators. Microsoft's [TypeScript 7.0 release notes](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/#running-side-by-side-with-typescript-60)
+describe a side-by-side compiler for tools requiring that API. Keep the existing compiler
+until the generation, lint and type-checking tools can run together on a reviewed setup.
+
 The optional `local-server-parallel` prerequisite uses Python's standard library plus
 separately installed `cargo-llvm-cov`/LLVM tools for its regression suite; Python is not an
 application-runtime dependency. The supported local Python versions tested are 3.14 and 3.15.

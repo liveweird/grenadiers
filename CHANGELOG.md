@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.79 — 2026-12-12
+
+- Update the frontend and browser-test dependencies, regenerate the standalone validators, and refresh the Debian runtime image pin.
+
 ## 1.3.78 — 2026-12-06
 
 - Add an inactive native-task factory with deferred process creation, shared primitive accounting, and a clean-finalization gate between owned children.

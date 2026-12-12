@@ -1,0 +1,34 @@
+# Web, browser test and Debian dependency refresh — 2026-12-12
+
+Pull requests [#431](https://github.com/liveweird/grenadiers/pull/431),
+[#430](https://github.com/liveweird/grenadiers/pull/430) and
+[#132](https://github.com/liveweird/grenadiers/pull/132) update the grouped npm dependencies and
+the pinned Debian runtime base. Vite's output changed, so the standalone validators were
+regenerated from the existing schemas. The checkout independence test accepts the updated
+module marker. The StrictMode test checks that only the live mount creates a renderer.
+
+Playwright 1.65.2 ships Chromium 159.0.8154.6. The test-only screenshot and trace hooks now
+require those versions. The existing diagnostic test exercised real screenshot stages and
+the trace fixtures. A separate Chromium probe confirmed category availability, trace and
+clock marker completion, process samples and session cleanup.
+
+The default browser run passed 26 of 28 scenarios and found stale cleanup steps in the solo
+and round camera tests. Both scenarios passed focused reruns through the current confirmed
+exit flow. The camera test resumes its clock before leaving the match.
+
+- Application and image source `8eb1a31eeffcf844695e3d79f3c2382f8018e3d9`. Later changes affect
+  E2E diagnostics and documentation.
+- The repository gate, API and gameplay contracts, lint, unused-code checks and E2E static
+  checks passed. All 7,473 frontend tests passed across 179 files with 95.37% line and 88.92%
+  branch coverage. The production build measured 396,870 gzip bytes of JavaScript and 18,359
+  of CSS, within the existing limits.
+- Both frozen npm installs succeeded with lifecycle scripts disabled. Registry signatures
+  verified for all 518 web and 138 E2E packages. The web audit reports the three known
+  moderate Spectral tooling findings. The E2E audit reports zero findings.
+- The Linux arm64 production image `sha256:0ff2755ee175b44090a03a635111e157c8bf21da12a6d369b653829c36be2932`
+  passed hardened startup, health and readiness. Eleven served assets matched the exported
+  image. The pinned Trivy gate reported zero fixable HIGH or CRITICAL findings. The full
+  HIGH/CRITICAL scan found eight HIGH and one CRITICAL without available fixes, and zero secrets.
+
+The frontend preview reused v1.3.78 backend evidence. The stable release uses a separately
+verified image with the subsequent Serde security fixes.

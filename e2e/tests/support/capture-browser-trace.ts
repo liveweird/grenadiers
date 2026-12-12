@@ -158,12 +158,12 @@ export class CaptureBrowserTrace {
 
   async start(page: Page): Promise<void> {
     const core = require('playwright-core/package.json') as { version?: unknown }
-    if (core.version !== '1.63.0') {
+    if (core.version !== '1.65.2') {
       this.summary.unavailableReason = 'playwright-version'
       return
     }
     const browser = page.context().browser()
-    if (browser?.version() !== '153.0.8010.12') {
+    if (browser?.version() !== '159.0.8154.6') {
       this.summary.unavailableReason = 'browser-version'
       return
     }

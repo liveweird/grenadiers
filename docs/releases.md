@@ -103,6 +103,11 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.79 — 2026-12-12
+
+Refresh the web, browser test and Debian dependencies. The [dated record](history/dependency-refresh-2026-12-12.md)
+documents the generated validators, Playwright diagnostics, security scans and runtime checks.
+
 ## v1.3.78 — 2026-12-06
 
 Add the inactive native-task assembly factory, with deferred process creation, shared budget

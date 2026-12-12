@@ -139,7 +139,7 @@ test('validator artifacts are independent of checkout depth', { timeout: 15_000 
   const first = standaloneCallIn(join(firstCheckout, 'web'), generate, join(firstCheckout, 'web'))
   const second = standaloneCallIn(join(secondCheckout, 'web'), generate, join(secondCheckout, 'web'))
   assert.deepEqual(first, second)
-  assert.match(first.realtime.code, /#region \\0grenadiers-validator-entry\/realtime\.cjs/)
+  assert.match(first.realtime.code, /^\/\/ (?:#region )?\\0grenadiers-validator-entry\/realtime\.cjs$/m)
 })
 
 test('validator output is independent of the invoking working directory', () => {

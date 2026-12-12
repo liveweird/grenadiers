@@ -13,7 +13,8 @@ the surrounding interface, localization, and accessible controls.
 
 Use **PixiJS** for the arena and keep menus, room controls, timer, score, connection state,
 and settings in React/Mantine. Prefer WebGL for the initial tested browser path; WebGPU can
-be evaluated separately. PixiJS 8.22.0 is pinned in the real npm lockfile and included in dependency audits.
+be evaluated separately. The retained artwork diagnostics use the exact PixiJS version in the
+web lockfile, which is covered by dependency audits.
 
 One React-owned arena component will create and destroy the Pixi application, including its
 ticker, listeners, and textures. Update retained scene objects from public server snapshots;

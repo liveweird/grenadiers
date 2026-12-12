@@ -1,7 +1,6 @@
-//#region \0rolldown/runtime.js
+// \0rolldown/runtime.js
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
-//#endregion
-//#region \0grenadiers-validator-helper/fast-deep-equal
+// \0grenadiers-validator-helper/fast-deep-equal
 var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = function equal(a, b) {
 		if (a === b) return true;
@@ -30,16 +29,14 @@ var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) =
 		return a !== a && b !== b;
 	};
 }));
-//#endregion
-//#region \0grenadiers-validator-helper/ajv/dist/runtime/equal
+// \0grenadiers-validator-helper/ajv/dist/runtime/equal
 var require_equal = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	var equal = require_fast_deep_equal();
 	equal.code = "require(\"ajv/dist/runtime/equal\").default";
 	exports.default = equal;
 }));
-//#endregion
-//#region \0grenadiers-validator-helper/ajv/dist/runtime/ucs2length
+// \0grenadiers-validator-helper/ajv/dist/runtime/ucs2length
 var require_ucs2length = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	function ucs2length(str) {
@@ -60,8 +57,7 @@ var require_ucs2length = /* @__PURE__ */ __commonJSMin(((exports) => {
 	exports.default = ucs2length;
 	ucs2length.code = "require(\"ajv/dist/runtime/ucs2length\").default";
 }));
-//#endregion
-//#region \0grenadiers-validator-entry/gameplay-v18.cjs
+// \0grenadiers-validator-entry/gameplay-v18.cjs
 var require_gameplay_v18 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = validate323;
 	module.exports.default = validate323;
@@ -309,14 +305,14 @@ var require_gameplay_v18 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			errors++;
 		}
 		if (typeof data == "number" && isFinite(data)) {
-			if (data > 2147483647 || isNaN(data)) {
+			if (data > 0x7fffffff || isNaN(data)) {
 				const err1 = {
 					instancePath,
 					schemaPath: "#/maximum",
 					keyword: "maximum",
 					params: {
 						comparison: "<=",
-						limit: 2147483647
+						limit: 0x7fffffff
 					},
 					message: "must be <= 2147483647"
 				};
@@ -530,14 +526,14 @@ var require_gameplay_v18 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			errors++;
 		}
 		if (typeof data == "number" && isFinite(data)) {
-			if (data > 9007199254740991 || isNaN(data)) {
+			if (data > 0x1fffffffffffff || isNaN(data)) {
 				const err1 = {
 					instancePath,
 					schemaPath: "#/maximum",
 					keyword: "maximum",
 					params: {
 						comparison: "<=",
-						limit: 9007199254740991
+						limit: 0x1fffffffffffff
 					},
 					message: "must be <= 9007199254740991"
 				};
@@ -621,14 +617,14 @@ var require_gameplay_v18 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			errors++;
 		}
 		if (typeof data == "number" && isFinite(data)) {
-			if (data > 2147483647 || isNaN(data)) {
+			if (data > 0x7fffffff || isNaN(data)) {
 				const err1 = {
 					instancePath,
 					schemaPath: "#/maximum",
 					keyword: "maximum",
 					params: {
 						comparison: "<=",
-						limit: 2147483647
+						limit: 0x7fffffff
 					},
 					message: "must be <= 2147483647"
 				};
@@ -6243,14 +6239,14 @@ var require_gameplay_v18 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			errors++;
 		}
 		if (typeof data == "number" && isFinite(data)) {
-			if (data > 4294967295 || isNaN(data)) {
+			if (data > 0xffffffff || isNaN(data)) {
 				const err1 = {
 					instancePath,
 					schemaPath: "#/maximum",
 					keyword: "maximum",
 					params: {
 						comparison: "<=",
-						limit: 4294967295
+						limit: 0xffffffff
 					},
 					message: "must be <= 4294967295"
 				};
@@ -13519,5 +13515,4 @@ var require_gameplay_v18 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		return errors === 0;
 	}
 }));
-//#endregion
 export default require_gameplay_v18();

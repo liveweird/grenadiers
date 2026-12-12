@@ -108,6 +108,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Strategic/stall diagnosis remains restricted to existing development cases, preserving
     the retained best source/binary and earlier bounded-intervention limits. Resource acceptance
     remains pending; elapsed phases and process RSS alone do not establish resource parity.
+    The [map-23 process sample](docs/history/cpu-rival-stop-resource-sample-2026-12-13.md)
+    compares the incremental rival-stop check in the exact development binary
+    across identical physical trajectories. Wall time varies more between
+    repetitions than between modes. The sample leaves per-seat and live
+    baseline resource parity unresolved.
     Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only

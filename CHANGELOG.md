@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.82 — 2026-12-12
+
+- Add an inactive Program12 pilot runner with bounded deterministic evaluation, rollout and optimizer accounting, an absolute deadline, and checkpoint verification.
+
 ## 1.3.81 — 2026-12-12
 
 - Add a frozen, single-attempt precheck for the native CPU task scheduler, including automatic reset, primitive budget, and replay verification.

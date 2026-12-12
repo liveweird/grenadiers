@@ -65,7 +65,9 @@ game::rooms::roster_owner::cpu_challenger::league::south_stall_tests::selected_m
 ```
 
 The test emits `GRENADIERS_CPU_MAP29_STALL_OBSERVATION` and
-`GRENADIERS_CPU_MAP29_STALL_CANDIDATES` for the samples. All 2,424 captured
+`GRENADIERS_CPU_MAP29_STALL_CANDIDATES` for the samples. The observation
+records total Core work. The candidate trace records search-only work
+after scene construction, 38–59 units lower across the samples. All 2,424 captured
 native steps matched the saved south run exactly. The full report,
 including all 7,200 schedule entries and fingerprint `0f01abee90134c18`,
 matched after excluding only the four elapsed-time fields. Shadow and

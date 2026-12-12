@@ -72,10 +72,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     seed labels. The [native replay](docs/history/cpu-map41-survival-2026-12-12.md)
     found that a straight plant left both actors overlapping the bomb tile.
     Unsupported-scene refusals prevented further movement after the lease expired.
-    Test checking that fresh plants keep the next publication within the
-    forecast's supported footprint cases, including a rival who stops.
-    Preserve intentional waits, known wins and budget behavior. Other
-    windows/action families remain untested; do not infer inherent unavoidability or bomb causality.
+    The [rival-stop plant check](docs/history/cpu-map41-rival-stop-2026-12-12.md)
+    restores the timeout in a one-decision replay and in both development seed labels.
+    The other 94 physical fingerprints and the paired score are unchanged.
+    Keep the combined candidate in the lab. Its gain of 3.125 percentage points remains
+    below the five-point promotion threshold. Continue checking other stall and
+    ineffective-cycle windows while preserving intentional waits and known wins.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

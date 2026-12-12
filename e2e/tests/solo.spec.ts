@@ -129,7 +129,9 @@ test('an Easy solo player completes, rematches, reconnects and leaves a real CPU
     })
     await withMatchPanel(player, () => expect(player.getByText('Private solo match · Easy CPU', { exact: true })).toBeVisible())
 
-    await withMatchPanel(player, () => player.getByRole('button', { name: 'Leave room', exact: true }).click())
+    await player.getByRole('button', { name: 'Exit match', exact: true }).click()
+    await player.getByRole('dialog', { name: 'Exit match', exact: true })
+      .getByRole('button', { name: 'Exit match', exact: true }).click()
     await expect(player.getByRole('button', { name: 'Play solo against CPU', exact: true })).toBeEnabled()
     const staleJoin = await sendGame(authority, { type: 'joinRoom', roomCode: created.roomCode })
     await expect.poll(() => gameFrames(authority)).toContainEqual({

@@ -169,7 +169,7 @@ impl ForecastEvolution {
         let Some(elapsed) = new.tick.0.checked_sub(old.tick.0) else {
             return false;
         };
-        if old.tick != self.basis_tick
+        !(old.tick != self.basis_tick
             || new.tick >= self.horizon_end
             || (MemoryKey {
                 world: old.world,
@@ -189,11 +189,7 @@ impl ForecastEvolution {
             || old.arena.width != new.arena.width
             || old.arena.height != new.arena.height
             || old.arena.terrain != new.arena.terrain
-            || old.pickups != new.pickups
-        {
-            return false;
-        }
-        true
+            || old.pickups != new.pickups)
     }
 
     #[must_use]

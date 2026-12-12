@@ -312,12 +312,13 @@ fn cpu_terminal_room(two_cpus: bool) -> RoomView {
     room.configuration = RoomConfiguration::from_domain(configuration).unwrap();
     room.settings_editor = None;
     room.seats[0].connection = ConnectionStatus::Expired;
-    for index in 1..=(if two_cpus { 2 } else { 1 }) {
-        room.seats[index].controller = Controller::Cpu {
+    let last_cpu = if two_cpus { 2 } else { 1 };
+    for seat in &mut room.seats[1..=last_cpu] {
+        seat.controller = Controller::Cpu {
             difficulty: Difficulty::Standard,
         };
-        room.seats[index].connection = ConnectionStatus::ServerControlled;
-        room.seats[index].rematch_ready = true;
+        seat.connection = ConnectionStatus::ServerControlled;
+        seat.rematch_ready = true;
     }
     if !two_cpus {
         room.seats[2].connection = ConnectionStatus::Expired;

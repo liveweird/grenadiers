@@ -368,6 +368,29 @@ with tempfile.TemporaryDirectory(prefix="grenadiers-llvm-cov-discovery-") as tem
         module.verify_instrumented_binary(coverage_binary, cov_env, worker)
         assert list(worker.glob("*.profraw"))
         target = Path(cov_env["CARGO_LLVM_COV_TARGET_DIR"]).resolve()
+
+        standard_report_target = fixture_root / "standard-report-target"
+        standard_report_target.mkdir()
+        standard_staged = module.stage_report_executables(target, standard_report_target, artifacts)
+        assert {Path(item["path"]).relative_to(standard_report_target.resolve())
+                for item in standard_staged} == {
+                    Path(item["path"]).relative_to(target) for item in artifacts}
+
+        build_layout_artifacts = []
+        for index, artifact in enumerate(artifacts, start=1):
+            source = Path(artifact["path"])
+            destination = target / "debug/build/llvm-cov-discovery-fixture" \
+                / f"{index:016x}" / "out" / source.name
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(source.read_bytes())
+            destination.chmod(artifact["mode"])
+            relocated = dict(artifact)
+            relocated.update(module.file_identity(destination))
+            build_layout_artifacts.append(relocated)
+        artifacts = build_layout_artifacts
+        assert all("/debug/build/llvm-cov-discovery-fixture/" in item["path"]
+                   and "/out/" in item["path"] for item in artifacts)
+
         for incidental_profile in target.glob("*.profraw"):
             incidental_profile.unlink()
         report_path = fixture_root / "coverage.lcov"
@@ -395,6 +418,23 @@ with tempfile.TemporaryDirectory(prefix="grenadiers-llvm-cov-discovery-") as tem
         assert any(Path(source).name == "lib.rs" for source in official_sources)
         assert any(Path(source).name == "main.rs" for source in official_sources)
         assert not any(Path(source).name == "test_support.rs" for source in official_sources)
+
+        collision_source = target / "debug/build/llvm-cov-discovery-fixture" \
+            / f"{99:016x}" / "out" / Path(artifacts[0]["path"]).name
+        collision_source.parent.mkdir(parents=True)
+        collision_source.write_bytes(Path(artifacts[0]["path"]).read_bytes())
+        collision_source.chmod(artifacts[0]["mode"])
+        collision_artifact = dict(artifacts[0])
+        collision_artifact.update(module.file_identity(collision_source))
+        collision_target = fixture_root / "collision-report-target"
+        try:
+            module.report_lcov(cov_env, [baseline, worker], fixture_root / "collision.lcov",
+                               "collision", [artifacts[0], collision_artifact], collision_target)
+        except ValueError as error:
+            assert "duplicate staged report executable" in str(error)
+        else:
+            raise AssertionError("Cargo v2 report basename collision accepted")
+        assert not collision_target.exists()
 
         for path, digest in ordinary_hashes.items():
             assert path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
@@ -498,8 +538,9 @@ with tempfile.TemporaryDirectory(prefix="grenadiers-llvm-cov-discovery-") as tem
                 for key in ("CARGO_TARGET_DIR", "CARGO_LLVM_COV_TARGET_DIR",
                             "CARGO_BUILD_BUILD_DIR", "CARGO_LLVM_COV_BUILD_DIR"):
                     assert Path(kwargs["env"][key]).resolve() == cleanup_target.resolve()
-                relative = Path(artifacts[0]["path"]).relative_to(target)
-                staged_binary = cleanup_target / relative
+                staged_binary = cleanup_target / "debug/deps" / Path(artifacts[0]["path"]).name
+                assert not (cleanup_target
+                            / Path(artifacts[0]["path"]).relative_to(target)).exists()
                 staged_binary.write_bytes(staged_binary.read_bytes() + b"report mutation")
                 return subprocess.CompletedProcess(command, 0)
             return original_run(command, **kwargs)

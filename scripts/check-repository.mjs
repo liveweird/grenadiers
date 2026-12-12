@@ -27,6 +27,8 @@ for (const name of ['grenadiers-core', 'grenadiers-server']) {
   assert.equal(version, productVersion, `${name} lock must match the product version`)
 }
 for (const workspace of ['web', 'e2e']) {
+  assert.equal((await read(`${workspace}/.nvmrc`)).trim(), nodeVersion,
+    `${workspace}/.nvmrc must match mise.toml`)
   const pkg = JSON.parse(await read(`${workspace}/package.json`))
   assert.equal(pkg.engines?.node, nodeVersion, `${workspace} must pin the same Node version`)
   const lock = JSON.parse(await read(`${workspace}/package-lock.json`))

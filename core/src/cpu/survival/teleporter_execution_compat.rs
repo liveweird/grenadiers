@@ -13,16 +13,12 @@ pub(super) fn admission_fits(
     work: &mut WorkBudget,
 ) -> Result<bool, RouteFailure> {
     charge_observations(basis, current, work)?;
-    if basis != step.basis_observation()
+    Ok(!(basis != step.basis_observation()
         || current.parts().tick != admission_tick
         || !scene_fits(step, basis, current, None, roster_v48, work)?
         || !step.admission_contact_fits(current, work)?
         || !step.pit_layout_fits(current, work)?
-        || !crate::cpu::routing::storm::observation_fits(basis, current, None)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+        || !crate::cpu::routing::storm::observation_fits(basis, current, None)))
 }
 
 pub(super) fn stopped_fits(

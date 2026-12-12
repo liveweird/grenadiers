@@ -1,0 +1,415 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -26,0 +27 @@
++mod rival_stop_plant_experiment;
+@@ -50,0 +52,4 @@
++};
++#[doc(hidden)]
++pub use rival_stop_plant_experiment::{
++    RivalStopPlantExperiment, RivalStopPlantWitness, with_rival_stop_plant_experiment,
+--- a/core/src/cpu/experimental/placement.rs
++++ b/core/src/cpu/experimental/placement.rs
+@@ -98,0 +99,18 @@
++    let own_cell = match own_cell {
++        Some(cell)
++            if super::rival_stop_plant_experiment::rejects_fresh_plant(
++                execution_tick,
++                own_program,
++                cell,
++                duel.rival_alive,
++                bombs.is_empty(),
++                observation.parts().flames.is_empty(),
++                scene.rival.position,
++                duel.rival.position,
++                work,
++            )? =>
++        {
++            None
++        }
++        cell => cell,
++    };
+--- /dev/null
++++ b/core/src/cpu/experimental/rival_stop_plant_experiment.rs
+@@ -0,0 +1,268 @@
++use std::cell::{Cell, RefCell};
++
++use crate::cpu::WorkBudget;
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::NoPlan;
++use super::program::OwnProgram;
++
++const MAP_41_PLANT_TICK: Tick = Tick(9_820);
++const FOOTPRINT_CHECKS: u32 = 2;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RivalStopPlantExperiment {
++    AtMap41Plant,
++    AllFreshPlants,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalStopPlantWitness {
++    pub execution_tick: Tick,
++    pub own_cell: CellId,
++    pub root: Direction,
++    pub turn: Option<Direction>,
++    pub rival_observation_position: Position,
++    pub rival_first_modeled_position: Position,
++    pub overlaps_observation: bool,
++    pub overlaps_first_modeled: bool,
++}
++
++thread_local! {
++    static MODE: Cell<Option<RivalStopPlantExperiment>> = const { Cell::new(None) };
++    static WITNESS: RefCell<Option<RivalStopPlantWitness>> = const { RefCell::new(None) };
++}
++
++struct ExperimentGuard;
++
++impl Drop for ExperimentGuard {
++    fn drop(&mut self) {
++        MODE.with(|mode| mode.set(None));
++        WITNESS.with(|witness| witness.replace(None));
++    }
++}
++
++#[doc(hidden)]
++pub fn with_rival_stop_plant_experiment<T>(
++    mode: RivalStopPlantExperiment,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<RivalStopPlantWitness>) {
++    MODE.with(|active| {
++        assert!(
++            active.get().is_none(),
++            "rival-stop plant experiment cannot be nested"
++        );
++        active.set(Some(mode));
++    });
++    WITNESS.with(|witness| {
++        assert!(witness.borrow().is_none());
++    });
++    let guard = ExperimentGuard;
++    let result = operation();
++    let witness = WITNESS.with(|witness| witness.borrow_mut().take());
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn rejects_fresh_plant(
++    execution_tick: Tick,
++    program: OwnProgram,
++    own_cell: CellId,
++    rival_alive: bool,
++    visible_bombs_empty: bool,
++    flames_empty: bool,
++    rival_observation_position: Position,
++    rival_first_modeled_position: Position,
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let Some((root, turn)) = enabled_plant(execution_tick, program) else {
++        return Ok(false);
++    };
++    if !rival_alive || !visible_bombs_empty || !flames_empty {
++        return Ok(false);
++    }
++    work.try_take(FOOTPRINT_CHECKS)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    let overlaps_observation =
++        crate::game::geometry::position_overlaps_cell(rival_observation_position, own_cell);
++    let overlaps_first_modeled =
++        crate::game::geometry::position_overlaps_cell(rival_first_modeled_position, own_cell);
++    let rejected = overlaps_observation || overlaps_first_modeled;
++    if rejected {
++        WITNESS.with(|slot| {
++            let mut slot = slot.borrow_mut();
++            if slot.is_none() {
++                *slot = Some(RivalStopPlantWitness {
++                    execution_tick,
++                    own_cell,
++                    root,
++                    turn,
++                    rival_observation_position,
++                    rival_first_modeled_position,
++                    overlaps_observation,
++                    overlaps_first_modeled,
++                });
++            }
++        });
++    }
++    Ok(rejected)
++}
++
++fn enabled_plant(
++    execution_tick: Tick,
++    program: OwnProgram,
++) -> Option<(Direction, Option<Direction>)> {
++    let enabled = MODE.with(|mode| match mode.get() {
++        Some(RivalStopPlantExperiment::AtMap41Plant) => execution_tick == MAP_41_PLANT_TICK,
++        Some(RivalStopPlantExperiment::AllFreshPlants) => true,
++        None => false,
++    });
++    if !enabled {
++        return None;
++    }
++    match program {
++        OwnProgram::Plant(root) => Some((root, None)),
++        OwnProgram::BentPlant(bend) => Some((bend.root, Some(bend.turn))),
++        OwnProgram::Move(_) | OwnProgram::BentMove(_) => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++
++    fn check(
++        tick: Tick,
++        program: OwnProgram,
++        cell: CellId,
++        observed: Position,
++        modeled: Position,
++        fresh: bool,
++        work: &mut WorkBudget,
++    ) -> Result<bool, NoPlan> {
++        rejects_fresh_plant(
++            tick, program, cell, true, fresh, fresh, observed, modeled, work,
++        )
++    }
++
++    #[test]
++    fn map_41_mode_rejects_the_exact_rival_stop_footprint_and_captures_it() {
++        let cell = CellId::new(13, 10);
++        let observed = Position {
++            x: 13_824,
++            y: 11_486,
++        };
++        let modeled = Position {
++            x: 13_824,
++            y: 11_537,
++        };
++        let mut work = WorkBudget::new(2);
++
++        let (rejected, witness) =
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AtMap41Plant, || {
++                check(
++                    MAP_41_PLANT_TICK,
++                    OwnProgram::Plant(Direction::South),
++                    cell,
++                    observed,
++                    modeled,
++                    true,
++                    &mut work,
++                )
++                .unwrap()
++            });
++
++        assert!(rejected);
++        assert_eq!(work.spent(), 2);
++        assert_eq!(
++            witness,
++            Some(RivalStopPlantWitness {
++                execution_tick: MAP_41_PLANT_TICK,
++                own_cell: cell,
++                root: Direction::South,
++                turn: None,
++                rival_observation_position: observed,
++                rival_first_modeled_position: modeled,
++                overlaps_observation: true,
++                overlaps_first_modeled: true,
++            })
++        );
++    }
++
++    #[test]
++    fn separate_rival_footprints_keep_the_fresh_plant() {
++        let mut work = WorkBudget::new(2);
++        let (rejected, witness) =
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                check(
++                    Tick(7),
++                    OwnProgram::Plant(Direction::East),
++                    CellId::new(7, 7),
++                    Position::center(CellId::new(1, 1)),
++                    Position::center(CellId::new(2, 1)),
++                    true,
++                    &mut work,
++                )
++                .unwrap()
++            });
++
++        assert!(!rejected);
++        assert_eq!(witness, None);
++        assert_eq!(work.spent(), 2);
++    }
++
++    #[test]
++    fn disabled_and_non_fresh_branches_do_not_change_work() {
++        let cell = CellId::new(13, 10);
++        let rival = Position::center(cell);
++        let mut disabled_work = WorkBudget::new(0);
++        assert!(
++            !check(
++                MAP_41_PLANT_TICK,
++                OwnProgram::Plant(Direction::North),
++                cell,
++                rival,
++                rival,
++                true,
++                &mut disabled_work,
++            )
++            .unwrap()
++        );
++        let mut hazard_work = WorkBudget::new(0);
++        let (rejected, witness) =
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                check(
++                    Tick(8),
++                    OwnProgram::Plant(Direction::North),
++                    cell,
++                    rival,
++                    rival,
++                    false,
++                    &mut hazard_work,
++                )
++                .unwrap()
++            });
++        assert!(!rejected);
++        assert_eq!(witness, None);
++        assert_eq!(disabled_work.spent(), 0);
++        assert_eq!(hazard_work.spent(), 0);
++    }
++
++    #[test]
++    fn mode_and_witness_reset_after_panic() {
++        let interrupted = catch_unwind(AssertUnwindSafe(|| {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                panic!("expected")
++            });
++        }));
++        assert!(interrupted.is_err());
++
++        let (_, witness) =
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AtMap41Plant, || ());
++        assert_eq!(witness, None);
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_tests.rs
+@@ -6 +6,4 @@
+-        experimental::{Diagnostics, MoveProgressExperiment, with_move_progress_experiment},
++        experimental::{
++            Diagnostics, MoveProgressExperiment, RivalStopPlantExperiment,
++            with_move_progress_experiment, with_rival_stop_plant_experiment,
++        },
+@@ -134,3 +137 @@
+-#[test]
+-#[ignore = "opt-in selected map-41 Standard62 survival replay"]
+-fn selected_map_41_displacement_survival_replay() {
++fn map41_case() -> LeagueCase {
+@@ -147,0 +149,7 @@
++    case
++}
++
++#[test]
++#[ignore = "opt-in selected map-41 Standard62 survival replay"]
++fn selected_map_41_displacement_survival_replay() {
++    let case = map41_case();
+@@ -173,0 +182,39 @@
++    let report = capture_replay(case, mode, label);
++    assert_result(&report, outcome, running_updates, fingerprint);
++}
++
++#[test]
++#[ignore = "opt-in selected map-41 rival-stop placement replay"]
++fn selected_map_41_rival_stop_plant_replay() {
++    let (report, witness) =
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AtMap41Plant, || {
++            capture_replay(
++                map41_case(),
++                MoveProgressExperiment::RetainedCandidate,
++                "RIVAL_STOP",
++            )
++        });
++    let witness = witness.expect("fresh-plant rival footprint rejection");
++    assert_eq!(witness.execution_tick, Tick(9820));
++    assert!(witness.overlaps_observation && witness.overlaps_first_modeled);
++    println!(
++        "GRENADIERS_CPU_MAP41_SURVIVAL_RIVAL_STOP_WITNESS={}",
++        serde_json::json!({
++            "executionTick": witness.execution_tick.0,
++            "ownCell": [witness.own_cell.column, witness.own_cell.row],
++            "root": format!("{:?}", witness.root),
++            "turn": witness.turn.map(|turn| format!("{turn:?}")),
++            "rivalObservationPosition": [
++                witness.rival_observation_position.x, witness.rival_observation_position.y
++            ],
++            "rivalFirstModeledPosition": [
++                witness.rival_first_modeled_position.x, witness.rival_first_modeled_position.y
++            ],
++            "overlapsObservation": witness.overlaps_observation,
++            "overlapsFirstModeled": witness.overlaps_first_modeled,
++        })
++    );
++    assert_native(&report);
++}
++
++fn capture_replay(case: LeagueCase, mode: MoveProgressExperiment, label: &str) -> LeagueReport {
+@@ -182 +228,0 @@
+-    assert_result(&report, outcome, running_updates, fingerprint);
+@@ -186 +232,4 @@
+-    assert_eq!(native.steps.last().unwrap().tick, 180 + running_updates);
++    assert_eq!(
++        native.steps.last().unwrap().tick,
++        180 + report.running_updates
++    );
+@@ -228,0 +278 @@
++    report
+@@ -231,0 +282,7 @@
++    assert_native(report);
++    assert_eq!(report.round_result.as_deref(), Some(outcome));
++    assert_eq!(report.running_updates, running_updates);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++}
++
++fn assert_native(report: &LeagueReport) {
+@@ -241,3 +298 @@
+-    assert_eq!(report.round_result.as_deref(), Some(outcome));
+-    assert_eq!(report.running_updates, running_updates);
+-    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert!(report.round_result.is_some());
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
+@@ -4 +4,4 @@
+-    cpu::experimental::{MoveProgressExperiment, with_move_progress_experiment},
++    cpu::experimental::{
++        MoveProgressExperiment, RivalStopPlantExperiment, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
++    },
+@@ -58,0 +62,21 @@
++
++macro_rules! rival_stop_map_test {
++    ($name:ident, $arena_seed:literal) => {
++        #[test]
++        #[ignore = "opt-in fresh-plant rival-stop development league partition"]
++        fn $name() {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                run_map($arena_seed);
++            });
++        }
++    };
++}
++
++rival_stop_map_test!(selected_rival_stop_development_map_11, 11);
++rival_stop_map_test!(selected_rival_stop_development_map_17, 17);
++rival_stop_map_test!(selected_rival_stop_development_map_23, 23);
++rival_stop_map_test!(selected_rival_stop_development_map_29, 29);
++rival_stop_map_test!(selected_rival_stop_development_map_31, 31);
++rival_stop_map_test!(selected_rival_stop_development_map_37, 37);
++rival_stop_map_test!(selected_rival_stop_development_map_41, 41);
++rival_stop_map_test!(selected_rival_stop_development_map_43, 43);

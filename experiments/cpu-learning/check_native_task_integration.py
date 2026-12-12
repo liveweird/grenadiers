@@ -45,7 +45,10 @@ def runtime_versions(lock: Path) -> dict:
         if installed != version:
             raise ValueError(f"install the pinned {package}=={version} before the precheck")
         dependencies[package] = installed
-    return {"python": sys.version, "executable": sys.executable, "platform": platform.platform(),
+    executable = Path(sys.executable)
+    # Keep the virtual environment path when its Python is a symlink.
+    canonical_executable = executable.parent.resolve() / executable.name
+    return {"python": sys.version, "executable": str(canonical_executable), "platform": platform.platform(),
             "dependencies": dependencies}
 
 

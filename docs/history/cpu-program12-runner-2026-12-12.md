@@ -39,3 +39,22 @@ current local advisory database found zero fixable HIGH or CRITICAL vulnerabilit
 The product-side diff changes local Cargo package versions. The previous Linux unit and
 doctest results and game, dependency and Kubernetes verification cover the unchanged inputs.
 Build, preview, scan and check logs are in `target/cpu-program12-pilot82-runtime/`.
+
+## First launch and interpreter path correction
+
+The approved launch stopped during worker identity verification after 2.522 seconds.
+The freeze recorded the virtual environment path with `..` segments. The spawned Python
+reported the same interpreter with those segments removed. Verification rejected the
+different path spelling before creating an engine or starting baseline evaluation.
+The launch consumed zero primitive reservations and zero optimizer steps.
+
+The spent attempt remains in `target/cpu-program12-pilot82/`. Its result SHA-256 is
+`080ee2330ceea733cf4786f439cb57ee0b977fe465269079c2de0ec3fdc7e610`.
+The original manifest and worker log are retained with it.
+
+The shared runtime identity now canonicalizes the interpreter's parent directory while
+retaining its virtual environment executable. The regression reproduces the mismatch and
+verifies that both path spellings produce the same identity. All 199 Python tests and the
+repository gate passed. A supervised read-only child independently verified the corrected
+manifest. Its fresh output directory `target/cpu-program12-pilot82-pathfix/` contains only
+the manifest with SHA-256 `8186f3139c0506ebbe605bc3195e8b7316a8bbe7c893ab3beb6abf9d96eefe8b`.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -26,6 +27,24 @@ class NativeIntegrationCliTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(integration, "capture_manifest", return_value=self.identity).start()
         self.sha256 = integration.freeze(self.output, self.binary, self.provenance)
+
+    def test_runtime_identity_accepts_path_spelling_and_keeps_virtual_environment(self):
+        root = self.output.parent.resolve()
+        launcher = root / "launcher"
+        launcher.mkdir()
+        python = root / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        lock = root / "requirements.lock"
+        lock.touch()
+
+        with patch.object(sys, "executable", str(launcher / ".." / python.relative_to(root))):
+            frozen = integration.runtime_versions(lock)
+        with patch.object(sys, "executable", str(python)):
+            worker = integration.runtime_versions(lock)
+
+        self.assertEqual(frozen, worker)
+        self.assertEqual(worker["executable"], str(python))
 
     def test_manifest_digest_source_and_new_directory_are_required(self):
         with patch.object(integration, "supervise") as supervise:

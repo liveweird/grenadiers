@@ -82,18 +82,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     continuation counters cannot establish Search behavior. Investigate the remaining full-game
     map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,
     input/privacy boundaries and honest hypothesis/support coverage.
-  - Prepare the next task-learning increment from the [proposed bounded pilot design](docs/game/cpu-program12-pilot.md).
-    The [frozen native integration precheck](docs/history/cpu-native-integration-2026-12-12.md)
-    verified both scripted tasks, the extra automatic reset and finalization of all three
-    engines. The [inactive pilot runner](docs/history/cpu-program12-runner-2026-12-12.md)
-    has fixture coverage for direct evaluation, collection, optimizer accounting, deadline
-    and checkpoint verification. The first launch stopped before baseline evaluation at an
-    interpreter path mismatch. The path fix passed a supervised identity check. The next step
-    is separate approval for the corrected frozen one-seed attempt.
-    Preserve the objective, reward, action/history ABI, canonical cohort separation and primitive
-    budget accounting. Keep the stopped raw-PPO tranche and
-    [failed two-move control](docs/history/cpu-owned-bomb-skill-2026-12-06.md) retired;
-    their technical successors do not retrospectively validate those experiments.
+  - The [bounded one-seed task pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)
+    completed. Collection hit its exposure stop after two rollouts. Only the south prelude
+    succeeded after training, so the trial closed without a checkpoint. Preserve the objective,
+    reward, action/history ABI, cohort boundaries and primitive accounting for any separately
+    reviewed training design. Keep the stopped raw-PPO tranche and
+    [failed two-move control](docs/history/cpu-owned-bomb-skill-2026-12-06.md) retired.
     [Historical budget evidence](docs/history/cpu-learning-budget-2026-12-06.md) does not establish
     remaining allowance. A concrete reviewed trial needs acknowledgment of that uncertainty;
     no fresh two-hour allowance, reward change, held-out use or live activation is assumed.

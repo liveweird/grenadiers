@@ -33,7 +33,6 @@ exit flow. The camera test resumes its clock before leaving the match.
 The frontend preview reused v1.3.78 backend evidence. The stable release uses a separately
 verified image with the subsequent Serde security fixes.
 
-
 ## Final runtime candidate
 
 The release combines Node 26.14.0, Rust 1.100.1, the five reviewed Rust library updates
@@ -50,4 +49,15 @@ Its eleven web assets match the frontend preview byte for byte. The hardened Com
 passed health and readiness with PostgreSQL. Readiness returned 503 when PostgreSQL stopped
 and returned to 200 after PostgreSQL recovered. Trivy found zero fixable HIGH or CRITICAL
 findings. The full HIGH/CRITICAL scan found eight HIGH and one CRITICAL without available fixes,
-and zero secrets. The published release notes record the final Rust and browser checks.
+and zero secrets.
+
+The Rust debug, release and instrumented coverage profiles completed all 32 replay partitions,
+covering 4,194,304 masks in each profile. GitHub's Linux debug and release checks passed on
+`95ef456e19249453b0b45967355f316e95217bce`. The initial coverage report could not find the
+new Cargo executable layout. The report recovered from the same three hashed binaries and
+40 hashed raw profiles with the unchanged 90% line floor. It measured 93.02% line coverage.
+The report staging compatibility fix preserves this layout translation for subsequent runs.
+
+Eight focused browser scenarios passed on the final image, including a duel, WebSocket
+roundtrips, match exit and solo reconnect. A smaller WebSocket smoke also passed with the
+pinned Node 26 Playwright runner. The Kubernetes manifest and pinned tooling gates passed.

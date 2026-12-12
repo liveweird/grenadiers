@@ -398,7 +398,12 @@ def stage_report_executables(source_target: Path, report_target: Path,
             relative = source.relative_to(source_target)
         except ValueError as error:
             raise ValueError("workspace test executable outside coverage target") from error
-        destination = report_target / relative
+        parts = relative.parts
+        cargo_v2_layout = len(parts) == 6 and parts[:2] == ("debug", "build") \
+            and re.fullmatch(r"[A-Za-z0-9_-]+", parts[2]) is not None \
+            and re.fullmatch(r"[0-9a-f]{16}", parts[3]) is not None and parts[4] == "out"
+        report_relative = Path("debug", "deps", parts[5]) if cargo_v2_layout else relative
+        destination = report_target / report_relative
         if destination.exists() or destination.is_symlink():
             raise ValueError("duplicate staged report executable")
         destination.parent.mkdir(parents=True, exist_ok=True)

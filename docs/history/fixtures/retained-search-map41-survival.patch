@@ -1,0 +1,565 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -48,0 +49,6 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map41_survival_capture.rs"]
++pub(super) mod map41_survival_capture;
++#[cfg(test)]
++#[path = "cpu_challenger_league_map41_survival_tests.rs"]
++mod map41_survival_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -0,0 +1,278 @@
++use std::{cell::RefCell, collections::VecDeque};
++
++use grenadiers_core::game::{BombView, SeatId, State, StepEvent, StepEventKind};
++use serde::Serialize;
++
++use super::super::super::super::roster_runtime::RosterAction;
++
++const MAX_STEPS: usize = 10_800;
++const HAZARD_TAIL_STEPS: usize = 241;
++const FIRST_STEP: u64 = 181;
++
++pub(super) struct Map41SurvivalCapture {
++    pub(super) steps: Vec<Map41SurvivalStep>,
++    pub(super) hazard_tail: Vec<Map41HazardStep>,
++    pub(super) inputs: Vec<Map41Input>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41Input {
++    pub(super) drained_at_tick: u64,
++    pub(super) kind: &'static str,
++    pub(super) movement: Option<String>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41SurvivalStep {
++    pub(super) tick: u64,
++    pub(super) actors: [Map41Actor; 2],
++    pub(super) events: Vec<Map41Event>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41Actor {
++    pub(super) seat: &'static str,
++    pub(super) id: u32,
++    pub(super) x: i32,
++    pub(super) y: i32,
++    pub(super) cell: Option<[u16; 2]>,
++    pub(super) alive: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41HazardStep {
++    pub(super) tick: u64,
++    pub(super) bombs: Vec<Map41Bomb>,
++    pub(super) flames: Vec<Map41Flame>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41Bomb {
++    pub(super) id: u32,
++    pub(super) owner: u32,
++    pub(super) cell: [u16; 2],
++    pub(super) range: u16,
++    pub(super) placed_at: u64,
++    pub(super) trigger: String,
++    pub(super) blast: String,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41Flame {
++    pub(super) cell: [u16; 2],
++    pub(super) expires_at: u64,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Map41Event {
++    pub(super) tick: u64,
++    pub(super) kind: &'static str,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) actor_id: Option<u32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) seat: Option<&'static str>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) cell: Option<[u16; 2]>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) pickup: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) bomb: Option<Map41Bomb>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) result: Option<String>,
++}
++
++#[derive(Default)]
++struct Capture {
++    steps: Vec<Map41SurvivalStep>,
++    hazard_tail: VecDeque<Map41HazardStep>,
++    inputs: Vec<Map41Input>,
++    overflowed: bool,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub(super) fn capture<T>(operation: impl FnOnce() -> T) -> (T, Map41SurvivalCapture) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(
++            capture.is_none(),
++            "map-41 survival capture cannot be nested"
++        );
++        *capture = Some(Capture::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let capture = CAPTURE.with(|capture| capture.borrow_mut().take().expect("active capture"));
++    drop(guard);
++    assert!(!capture.overflowed, "map-41 survival capture overflowed");
++    (
++        result,
++        Map41SurvivalCapture {
++            steps: capture.steps,
++            hazard_tail: capture.hazard_tail.into_iter().collect(),
++            inputs: capture.inputs,
++        },
++    )
++}
++
++pub(super) fn observe_input(tick: u64, seat: SeatId, action: RosterAction) {
++    if seat != SeatId::Two {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        let (kind, movement) = match action {
++            RosterAction::Movement(Some(direction)) => ("movement", Some(format!("{direction:?}"))),
++            RosterAction::Movement(None) => ("movement", Some("Stop".to_owned())),
++            RosterAction::Bomb(_) => ("bomb", None),
++            _ => return,
++        };
++        if capture.inputs.len() == MAX_STEPS {
++            capture.overflowed = true;
++            return;
++        }
++        capture.inputs.push(Map41Input {
++            drained_at_tick: tick,
++            kind,
++            movement,
++        });
++    });
++}
++
++pub(super) fn observe(state: &State, events: &[StepEvent]) {
++    let tick = state.tick().0;
++    if tick < FIRST_STEP {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        if capture.steps.len() == MAX_STEPS {
++            capture.overflowed = true;
++            return;
++        }
++        if let Some(previous) = capture.steps.last() {
++            assert_eq!(tick, previous.tick + 1, "map-41 capture skipped a step");
++        } else {
++            assert_eq!(tick, FIRST_STEP, "map-41 capture missed its first step");
++        }
++        capture.steps.push(Map41SurvivalStep {
++            tick,
++            actors: [SeatId::One, SeatId::Two].map(|seat| actor(state, seat)),
++            events: events.iter().map(event).collect(),
++        });
++        let public = state.public_view();
++        if capture.hazard_tail.len() == HAZARD_TAIL_STEPS {
++            capture.hazard_tail.pop_front();
++        }
++        capture.hazard_tail.push_back(Map41HazardStep {
++            tick,
++            bombs: public.bombs.into_iter().map(bomb).collect(),
++            flames: public
++                .flames
++                .into_iter()
++                .map(|flame| Map41Flame {
++                    cell: [flame.cell.column, flame.cell.row],
++                    expires_at: flame.expires_at.0,
++                })
++                .collect(),
++        });
++    });
++}
++
++fn actor(state: &State, seat: SeatId) -> Map41Actor {
++    let actor = state.actor(seat).expect("fixed league seat");
++    let position = actor.position();
++    Map41Actor {
++        seat: super::seat_name(seat),
++        id: actor.id().0,
++        x: position.x,
++        y: position.y,
++        cell: position.cell().map(|cell| [cell.column, cell.row]),
++        alive: actor.alive(),
++    }
++}
++
++fn bomb(bomb: BombView) -> Map41Bomb {
++    Map41Bomb {
++        id: bomb.id.0,
++        owner: bomb.owner.0,
++        cell: [bomb.cell.column, bomb.cell.row],
++        range: bomb.range,
++        placed_at: bomb.placed_at.0,
++        trigger: format!("{:?}", bomb.trigger),
++        blast: format!("{:?}", bomb.blast),
++    }
++}
++
++fn event(event: &StepEvent) -> Map41Event {
++    let mut row = Map41Event {
++        tick: event.tick.0,
++        kind: "other",
++        actor_id: None,
++        seat: None,
++        cell: None,
++        pickup: None,
++        bomb: None,
++        result: None,
++    };
++    match event.kind {
++        StepEventKind::BombPlaced(value) => {
++            row.kind = "bombPlaced";
++            row.bomb = Some(bomb(value));
++        }
++        StepEventKind::BombDetonated(value) => {
++            row.kind = "bombDetonated";
++            row.bomb = Some(bomb(value));
++        }
++        StepEventKind::ActorEliminated { id, seat } => {
++            row.kind = "actorEliminated";
++            row.actor_id = Some(id.0);
++            row.seat = Some(super::seat_name(seat));
++        }
++        StepEventKind::DamagePrevented { id, seat, .. } => {
++            row.kind = "damagePrevented";
++            row.actor_id = Some(id.0);
++            row.seat = Some(super::seat_name(seat));
++        }
++        StepEventKind::PickupCollected {
++            id,
++            seat,
++            cell,
++            kind,
++        } => {
++            row.kind = "pickupCollected";
++            row.actor_id = Some(id.0);
++            row.seat = Some(super::seat_name(seat));
++            row.cell = Some([cell.column, cell.row]);
++            row.pickup = Some(format!("{kind:?}"));
++        }
++        StepEventKind::RoundEnded(result) => {
++            row.kind = "roundEnded";
++            row.result = Some(format!("{result:?}"));
++        }
++    }
++    row
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_tests.rs
+@@ -0,0 +1,248 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, Observation, ObservedActor,
++        experimental::{Diagnostics, MoveProgressExperiment, with_move_progress_experiment},
++    },
++    game::{SeatId, Tick},
++};
++use serde::Serialize;
++
++use super::super::ControllerDecision;
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
++    diagnostics_format::ProgramDiagnostic, map41_survival_capture, run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++const MAX_COMMANDS: usize = 3_600;
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct CommandWitness {
++    observed_tick: u64,
++    movement: Option<String>,
++    manual: Option<String>,
++    refusal: Option<String>,
++    hold_updates: Option<u8>,
++    movement_accepted: Option<bool>,
++    bomb_accepted: Option<bool>,
++    position: [i32; 2],
++    heading: String,
++    visible_bombs: Option<usize>,
++    visible_flames: usize,
++    selected: Option<ProgramDiagnostic>,
++}
++
++thread_local! {
++    static COMMANDS: RefCell<Option<Vec<CommandWitness>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        COMMANDS.with(|commands| *commands.borrow_mut() = None);
++    }
++}
++
++fn capture_commands<T>(operation: impl FnOnce() -> T) -> (T, Vec<CommandWitness>) {
++    COMMANDS.with(|commands| {
++        let mut commands = commands.borrow_mut();
++        assert!(
++            commands.is_none(),
++            "map-41 command capture cannot be nested"
++        );
++        *commands = Some(Vec::new());
++    });
++    let guard = Guard;
++    let result = operation();
++    let commands = COMMANDS.with(|commands| commands.borrow_mut().take().expect("active capture"));
++    drop(guard);
++    (result, commands)
++}
++
++pub(super) fn observe_command(
++    observation: &Observation,
++    decision: ControllerDecision,
++    core: Option<Diagnostics>,
++) {
++    COMMANDS.with(|commands| {
++        let mut commands = commands.borrow_mut();
++        let Some(commands) = commands.as_mut() else {
++            return;
++        };
++        assert!(commands.len() < MAX_COMMANDS);
++        let parts = observation.parts();
++        assert_eq!(parts.recipient, SeatId::Two);
++        let own = parts
++            .actors
++            .iter()
++            .find_map(|actor| match actor {
++                ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++                _ => None,
++            })
++            .expect("visible focal Search actor");
++        let (movement, manual, refusal, hold_updates) = match decision {
++            ControllerDecision::Proposal(proposal) => (
++                Some(format!("{:?}", proposal.intent.movement)),
++                proposal.intent.manual.map(|manual| format!("{manual:?}")),
++                None,
++                Some(proposal.hold_updates),
++            ),
++            ControllerDecision::Refusal(refusal) => {
++                (None, None, Some(format!("{refusal:?}")), None)
++            }
++        };
++        commands.push(CommandWitness {
++            observed_tick: parts.tick.0,
++            movement,
++            manual,
++            refusal,
++            hold_updates,
++            movement_accepted: None,
++            bomb_accepted: None,
++            position: [own.position.x, own.position.y],
++            heading: format!("{:?}", own.heading),
++            visible_bombs: match &parts.bombs {
++                BombKnowledge::Visible(bombs) => Some(bombs.len()),
++                BombKnowledge::Unavailable => None,
++            },
++            visible_flames: parts.flames.len(),
++            selected: core
++                .and_then(|core| core.selected)
++                .map(ProgramDiagnostic::from),
++        });
++    });
++}
++
++pub(super) fn observe_acceptance(tick: Tick, movement: bool, bomb: bool) {
++    COMMANDS.with(|commands| {
++        if let Some(commands) = commands.borrow_mut().as_mut() {
++            let last = commands
++                .last_mut()
++                .expect("map-41 command before admission");
++            assert_eq!(last.observed_tick, tick.0);
++            assert!(last.movement_accepted.is_none() && last.bomb_accepted.is_none());
++            last.movement_accepted = Some(movement);
++            last.bomb_accepted = Some(bomb);
++        }
++    });
++}
++
++#[test]
++#[ignore = "opt-in selected map-41 Standard62 survival replay"]
++fn selected_map_41_displacement_survival_replay() {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 41
++                && case.focal_seat == SeatId::Two
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::Standard62
++        })
++        .expect("fixed map-41 Standard62 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    replay(
++        case,
++        MoveProgressExperiment::RetainedControl,
++        "CONTROL",
++        "Draw(Timeout)",
++        10_800,
++        "9ee14ce0c29f4cd8",
++    );
++    replay(
++        case,
++        MoveProgressExperiment::RetainedCandidate,
++        "CANDIDATE",
++        "Draw(MutualElimination)",
++        9_820,
++        "a2bb14dd530fdd28",
++    );
++}
++
++fn replay(
++    case: LeagueCase,
++    mode: MoveProgressExperiment,
++    label: &str,
++    outcome: &str,
++    running_updates: u64,
++    fingerprint: &str,
++) {
++    let ((report, native), commands) = capture_commands(|| {
++        map41_survival_capture::capture(|| {
++            with_move_progress_experiment(mode, || {
++                run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++            })
++        })
++    });
++    let report = report.expect("map-41 full native replay");
++    assert_result(&report, outcome, running_updates, fingerprint);
++    assert_eq!(commands.len() as u64, report.sides[1].decisions);
++    assert_eq!(native.steps.len() as u64, report.running_updates);
++    assert_eq!(native.steps[0].tick, 181);
++    assert_eq!(native.steps.last().unwrap().tick, 180 + running_updates);
++    assert_eq!(native.hazard_tail.len(), 241);
++    assert_eq!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "movement")
++            .count() as u64,
++        report.sides[1].movement_admitted
++    );
++    assert_eq!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "bomb")
++            .count() as u64,
++        report.sides[1].bombs_admitted
++    );
++    assert!(
++        commands
++            .iter()
++            .all(|row| row.movement_accepted.is_some() && row.bomb_accepted.is_some())
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_SURVIVAL_{label}_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_SURVIVAL_{label}_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_SURVIVAL_{label}_HAZARDS={}",
++        serde_json::to_string(&native.hazard_tail).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_SURVIVAL_{label}_COMMANDS={}",
++        serde_json::to_string(&commands).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_SURVIVAL_{label}_INPUTS={}",
++        serde_json::to_string(&native.inputs).unwrap()
++    );
++}
++
++fn assert_result(report: &LeagueReport, outcome: &str, running_updates: u64, fingerprint: &str) {
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_eq!(report.round_result.as_deref(), Some(outcome));
++    assert_eq!(report.running_updates, running_updates);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(
++        report.decision_diagnostics.as_ref().map(Vec::len),
++        Some(DECISION_LIMIT)
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -52,0 +53,2 @@
++        #[cfg(test)]
++        super::map41_survival_tests::observe_command(observation, decision, core);
+@@ -121,0 +124,6 @@
++        super::map41_survival_tests::observe_acceptance(
++            observed_tick,
++            acceptance.movement_accepted,
++            acceptance.bomb_accepted,
++        );
++        #[cfg(test)]
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -35,0 +36,6 @@
++                #[cfg(test)]
++                super::map41_survival_capture::observe_input(
++                    shadow.runtime().lifecycle().tick().0,
++                    seat,
++                    action,
++                );
+@@ -78,0 +85,2 @@
++    super::map41_survival_capture::observe(state, &report.events);
++    #[cfg(test)]

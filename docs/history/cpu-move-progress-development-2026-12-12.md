@@ -29,6 +29,9 @@ Two against Standard62 changed from a timeout to mutual elimination at
 running update 9,820. Both seed labels reproduced that trajectory. The
 score remained a draw, while the focal actor died. The terminal result
 alone leaves the cause and avoidability unresolved.
+The [native replay](cpu-map41-survival-2026-12-12.md) traces the elimination
+to a fresh Search bomb whose tile still overlapped both actors when Search
+needed its next escape decision.
 
 ## Movement and work
 

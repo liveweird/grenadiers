@@ -22,6 +22,8 @@ throughout ticks 8779–9429, then moved north and left column 7 at row 3
 at tick 9551. At north's death tick, south was still alive at the junction.
 The one choice improved the outcome against responsive Hard70 in this case
 while substantially increasing stationary play.
+The [stall observer](cpu-map29-south-stall-2026-12-12.md) traces the long hold
+to a blocked east move that repeatedly outranked feasible north and south moves.
 
 ## Intervention
 

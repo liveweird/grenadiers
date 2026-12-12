@@ -1,0 +1,887 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -118,0 +119,32 @@
++    super::stall_candidates::begin_program(program);
++    let result = evaluate_inner(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    super::stall_candidates::finish_program(&result);
++    result
++}
++
++#[allow(clippy::too_many_arguments)]
++fn evaluate_inner(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    program: OwnProgram,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<Option<Completed>, NoPlan> {
+@@ -129,0 +162 @@
++        super::stall_candidates::reject_program("stationary_prefix_check_failed");
+@@ -136,24 +169,26 @@
+-            let Some(result) = super::pickup_provenance::observe_branch(
+-                execution_tick,
+-                program,
+-                rival,
+-                order,
+-                observation,
+-                || {
+-                    rollout_branch(
+-                        observation,
+-                        scene,
+-                        empty,
+-                        execution_tick,
+-                        program,
+-                        rival,
+-                        retreat,
+-                        order,
+-                        true,
+-                        goal.target,
+-                        cache,
+-                        work,
+-                        diagnostics,
+-                    )
+-                },
+-            )?
++            let Some(result) = super::stall_candidates::observe_branch(rival, order, || {
++                super::pickup_provenance::observe_branch(
++                    execution_tick,
++                    program,
++                    rival,
++                    order,
++                    observation,
++                    || {
++                        rollout_branch(
++                            observation,
++                            scene,
++                            empty,
++                            execution_tick,
++                            program,
++                            rival,
++                            retreat,
++                            order,
++                            true,
++                            goal.target,
++                            cache,
++                            work,
++                            diagnostics,
++                        )
++                    },
++                )
++            })?
+@@ -160,0 +196 @@
++                super::stall_candidates::reject_program("branch_rejected");
+@@ -168,0 +205 @@
++        super::stall_candidates::reject_program("bent_move_branch_prefix_did_not_progress");
+@@ -193 +230,4 @@
+-            None => return Ok(None),
++            None => {
++                super::stall_candidates::reject_program("plant_continuation_not_bindable");
++                return Ok(None);
++            }
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -32,0 +33,2 @@
++mod stall_candidate_types;
++mod stall_candidates;
+@@ -49,0 +52,6 @@
++#[doc(hidden)]
++pub use stall_candidate_types::{
++    StallBombWitness, StallBranchWitness, StallCandidateCapture, StallDecisionWitness,
++    StallProgram, StallProgramOutcome, StallProgramWitness,
++};
++pub use stall_candidates::capture_map29_stall_candidates;
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -67,0 +68 @@
++        super::stall_candidates::reject_branch("existing_damage", 0, &duel);
+@@ -84,0 +86 @@
++        super::stall_candidates::reject_branch("own_placement_not_realized", 0, &duel);
+@@ -87,0 +90 @@
++    super::stall_candidates::branch_placements(&placements);
+@@ -143,0 +147 @@
++        super::stall_candidates::reject_branch("safety_horizon_too_short", 0, &duel);
+@@ -147,0 +152 @@
++            super::stall_candidates::reject_branch("bent_plant_missing_bomb", 0, &duel);
+@@ -164,0 +170 @@
++            super::stall_candidates::reject_branch("bent_plant_timing_invalid", 0, &duel);
+@@ -169,0 +176 @@
++            super::stall_candidates::reject_branch("bomb_grace_not_granted", 0, &duel);
+@@ -181,0 +189 @@
++        super::stall_candidates::reject_branch("newborn_damage", 0, &duel);
+@@ -232,0 +241 @@
++            super::stall_candidates::reject_branch("modeled_damage", offset, &duel);
+@@ -235,0 +245 @@
++            super::stall_candidates::reject_branch("cross_owner_overlap", offset, &duel);
+@@ -269,0 +280 @@
++                super::stall_candidates::reject_branch("safety_not_finished", offset, &duel);
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -15,0 +16,18 @@
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: Option<EscapeContinuation>,
++    work: &mut WorkBudget,
++) -> (
++    Result<Proposal, NoPlan>,
++    Option<EscapeContinuation>,
++    Diagnostics,
++) {
++    let before = work.spent();
++    super::stall_candidates::begin_decision(execution_tick, continuation, before);
++    let result = search_impl(observation, scene, execution_tick, continuation, work);
++    super::stall_candidates::finish_decision(result.0, result.2, work.spent());
++    result
++}
++
++fn search_impl(
+@@ -107,0 +126 @@
++    super::stall_candidates::planning_entered(occupied);
+@@ -208,0 +228 @@
++            super::stall_candidates::approach_fallback_entered();
+@@ -243,12 +263,15 @@
+-        None if allow_approach_turn => super::approach_turn::search_programs(
+-            observation,
+-            scene,
+-            &empty,
+-            execution_tick,
+-            retreat,
+-            goal,
+-            cache,
+-            terrain,
+-            work,
+-            diagnostics,
+-        ),
++        None if allow_approach_turn => {
++            super::stall_candidates::approach_fallback_entered();
++            super::approach_turn::search_programs(
++                observation,
++                scene,
++                &empty,
++                execution_tick,
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            )
++        }
+--- /dev/null
++++ b/core/src/cpu/experimental/stall_candidate_types.rs
+@@ -0,0 +1,71 @@
++use crate::game::{CellId, Direction, EntityId, Position, Tick};
++
++use super::{NoPlan, Proposal};
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct StallCandidateCapture {
++    pub decisions: Vec<StallDecisionWitness>,
++    pub overflowed: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct StallDecisionWitness {
++    pub execution_tick: Tick,
++    pub continuation_present: bool,
++    pub planning_entered: bool,
++    pub approach_fallback_entered: bool,
++    pub occupied: Option<bool>,
++    pub proposal: Result<Proposal, NoPlan>,
++    pub selected: Option<super::SelectedProgramDiagnostic>,
++    pub renewal: super::RenewalDiagnostic,
++    pub work_spent: u32,
++    pub programs: Vec<StallProgramWitness>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct StallProgramWitness {
++    pub program: StallProgram,
++    pub outcome: StallProgramOutcome,
++    pub branches: Vec<StallBranchWitness>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct StallProgram {
++    pub kind: &'static str,
++    pub root: Direction,
++    pub turn: Option<Direction>,
++    pub switch_offset: Option<u8>,
++    pub end_offset: Option<u8>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum StallProgramOutcome {
++    Completed { score: [i64; 6] },
++    Rejected { stage: &'static str },
++    Error(NoPlan),
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct StallBranchWitness {
++    pub rival: &'static str,
++    pub movement_order: &'static str,
++    pub outcome: &'static str,
++    pub stage: Option<&'static str>,
++    pub offset: Option<u64>,
++    pub own_position: Option<Position>,
++    pub own_alive: Option<bool>,
++    pub win: Option<bool>,
++    pub own_upgrade: Option<u16>,
++    pub own_committed_endpoint: Option<Position>,
++    pub own_endpoint: Option<Position>,
++    pub placements: Vec<StallBombWitness>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct StallBombWitness {
++    pub owner: EntityId,
++    pub cell: CellId,
++    pub range: u16,
++    pub placed_at: Tick,
++    pub detonates_at: Tick,
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -0,0 +1,377 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::HypotheticalPlacement;
++use crate::game::{Direction, Position, Tick};
++
++use super::duel::DuelMotion;
++use super::pair::MovementOrder;
++use super::program::{OwnProgram, RivalProgram};
++use super::rollout::BranchResult;
++use super::scoring::score_diagnostic;
++use super::stall_candidate_types::*;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
++
++const TICKS: [u64; 13] = [
++    8_770, 8_773, 8_776, 8_779, 8_782, 8_785, 9_007, 9_418, 9_421, 9_424, 9_427, 9_430, 9_433,
++];
++
++#[derive(Default)]
++struct Capture {
++    output: StallCandidateCapture,
++    decision: Option<DecisionDraft>,
++    program: Option<ProgramDraft>,
++    branch: Option<BranchDraft>,
++}
++
++struct DecisionDraft {
++    execution_tick: Tick,
++    continuation_present: bool,
++    planning_entered: bool,
++    approach_fallback_entered: bool,
++    occupied: Option<bool>,
++    work_before: u32,
++    programs: Vec<StallProgramWitness>,
++}
++
++struct ProgramDraft {
++    program: StallProgram,
++    rejection: Option<&'static str>,
++    branches: Vec<StallBranchWitness>,
++}
++
++struct BranchDraft {
++    rival: &'static str,
++    movement_order: &'static str,
++    stage: Option<&'static str>,
++    offset: Option<u64>,
++    own_position: Option<Position>,
++    own_alive: Option<bool>,
++    placements: Vec<StallBombWitness>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub fn capture_map29_stall_candidates<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, StallCandidateCapture) {
++    CAPTURE.with(|capture| {
++        assert!(capture.borrow().is_none(), "stall capture cannot be nested");
++        *capture.borrow_mut() = Some(Capture::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let output =
++        CAPTURE.with(|capture| capture.borrow_mut().take().expect("active capture").output);
++    drop(guard);
++    (result, output)
++}
++
++pub(super) fn begin_decision(
++    execution_tick: Tick,
++    continuation: Option<EscapeContinuation>,
++    work_before: u32,
++) {
++    if !TICKS.contains(&execution_tick.0) {
++        return;
++    }
++    with_capture(|capture| {
++        assert!(capture.decision.is_none());
++        capture.decision = Some(DecisionDraft {
++            execution_tick,
++            continuation_present: continuation.is_some(),
++            planning_entered: false,
++            approach_fallback_entered: false,
++            occupied: None,
++            work_before,
++            programs: Vec::new(),
++        });
++    });
++}
++
++pub(super) fn planning_entered(occupied: bool) {
++    with_capture(|capture| {
++        if let Some(decision) = &mut capture.decision {
++            decision.planning_entered = true;
++            decision.occupied = Some(occupied);
++        }
++    });
++}
++
++pub(super) fn approach_fallback_entered() {
++    with_capture(|capture| {
++        if let Some(decision) = &mut capture.decision {
++            decision.approach_fallback_entered = true;
++        }
++    });
++}
++
++pub(super) fn finish_decision(
++    proposal: Result<Proposal, NoPlan>,
++    diagnostics: Diagnostics,
++    work_after: u32,
++) {
++    with_capture(|capture| {
++        let Some(decision) = capture.decision.take() else {
++            return;
++        };
++        assert!(capture.program.is_none() && capture.branch.is_none());
++        if capture.output.decisions.len() == TICKS.len() {
++            capture.output.overflowed = true;
++            return;
++        }
++        capture.output.decisions.push(StallDecisionWitness {
++            execution_tick: decision.execution_tick,
++            continuation_present: decision.continuation_present,
++            planning_entered: decision.planning_entered,
++            approach_fallback_entered: decision.approach_fallback_entered,
++            occupied: decision.occupied,
++            proposal,
++            selected: diagnostics.selected,
++            renewal: diagnostics.renewal,
++            work_spent: work_after.saturating_sub(decision.work_before),
++            programs: decision.programs,
++        });
++    });
++}
++
++pub(super) fn begin_program(program: OwnProgram) {
++    with_capture(|capture| {
++        if capture.decision.is_none() {
++            return;
++        }
++        assert!(capture.program.is_none());
++        capture.program = Some(ProgramDraft {
++            program: program.into(),
++            rejection: None,
++            branches: Vec::new(),
++        });
++    });
++}
++
++pub(super) fn reject_program(stage: &'static str) {
++    with_capture(|capture| {
++        if let Some(program) = &mut capture.program
++            && program.rejection.is_none()
++        {
++            program.rejection = Some(stage);
++        }
++    });
++}
++
++pub(super) fn finish_program(result: &Result<Option<super::evaluation::Completed>, NoPlan>) {
++    with_capture(|capture| {
++        let Some(program) = capture.program.take() else {
++            return;
++        };
++        let outcome = match result {
++            Ok(Some(completed)) => StallProgramOutcome::Completed {
++                score: score_diagnostic(completed.score),
++            },
++            Ok(None) => StallProgramOutcome::Rejected {
++                stage: program.rejection.unwrap_or("branch_rejected"),
++            },
++            Err(error) => StallProgramOutcome::Error(*error),
++        };
++        capture
++            .decision
++            .as_mut()
++            .expect("active decision")
++            .programs
++            .push(StallProgramWitness {
++                program: program.program,
++                outcome,
++                branches: program.branches,
++            });
++    });
++}
++
++pub(super) fn begin_branch(rival: RivalProgram, order: MovementOrder) {
++    with_capture(|capture| {
++        if capture.program.is_none() {
++            return;
++        }
++        assert!(capture.branch.is_none());
++        capture.branch = Some(BranchDraft {
++            rival: rival_name(rival),
++            movement_order: order_name(order),
++            stage: None,
++            offset: None,
++            own_position: None,
++            own_alive: None,
++            placements: Vec::new(),
++        });
++    });
++}
++
++pub(super) fn observe_branch(
++    rival: RivalProgram,
++    order: MovementOrder,
++    operation: impl FnOnce() -> Result<Option<BranchResult>, NoPlan>,
++) -> Result<Option<BranchResult>, NoPlan> {
++    begin_branch(rival, order);
++    let result = operation();
++    finish_branch(&result);
++    result
++}
++
++pub(super) fn branch_placements(placements: &[HypotheticalPlacement]) {
++    with_capture(|capture| {
++        if let Some(branch) = &mut capture.branch {
++            branch.placements = placements.iter().copied().map(Into::into).collect();
++        }
++    });
++}
++
++pub(super) fn reject_branch(stage: &'static str, offset: u64, duel: &DuelMotion) {
++    with_capture(|capture| {
++        if let Some(branch) = &mut capture.branch
++            && branch.stage.is_none()
++        {
++            branch.stage = Some(stage);
++            branch.offset = Some(offset);
++            branch.own_position = Some(duel.own.position);
++            branch.own_alive = Some(duel.own_alive);
++        }
++    });
++}
++
++pub(super) fn finish_branch(result: &Result<Option<BranchResult>, NoPlan>) {
++    with_capture(|capture| {
++        let Some(branch) = capture.branch.take() else {
++            return;
++        };
++        let (outcome, win, own_upgrade, committed, endpoint) = match result {
++            Ok(Some(result)) => (
++                "completed",
++                Some(result.win),
++                Some(result.own_upgrade),
++                Some(result.own_committed_endpoint),
++                Some(result.own_endpoint),
++            ),
++            Ok(None) => ("rejected", None, None, None, None),
++            Err(_) => ("error", None, None, None, None),
++        };
++        capture
++            .program
++            .as_mut()
++            .expect("active program")
++            .branches
++            .push(StallBranchWitness {
++                rival: branch.rival,
++                movement_order: branch.movement_order,
++                outcome,
++                stage: branch.stage,
++                offset: branch.offset,
++                own_position: branch.own_position,
++                own_alive: branch.own_alive,
++                win,
++                own_upgrade,
++                own_committed_endpoint: committed,
++                own_endpoint: endpoint,
++                placements: branch.placements,
++            });
++    });
++}
++
++fn with_capture(operation: impl FnOnce(&mut Capture)) {
++    CAPTURE.with(|capture| {
++        if let Some(capture) = capture.borrow_mut().as_mut() {
++            operation(capture);
++        }
++    });
++}
++
++impl From<OwnProgram> for StallProgram {
++    fn from(program: OwnProgram) -> Self {
++        match program {
++            OwnProgram::Move(root) => Self::straight("move", root),
++            OwnProgram::Plant(root) => Self::straight("plant", root),
++            OwnProgram::BentMove(bend) => Self::bent("bentMove", bend),
++            OwnProgram::BentPlant(bend) => Self::bent("bentPlant", bend),
++        }
++    }
++}
++
++impl StallProgram {
++    const fn straight(kind: &'static str, root: Direction) -> Self {
++        Self {
++            kind,
++            root,
++            turn: None,
++            switch_offset: None,
++            end_offset: None,
++        }
++    }
++
++    const fn bent(kind: &'static str, bend: super::program::BendProgram) -> Self {
++        Self {
++            kind,
++            root: bend.root,
++            turn: Some(bend.turn),
++            switch_offset: Some(bend.switch_offset),
++            end_offset: Some(bend.end_offset),
++        }
++    }
++}
++
++impl From<HypotheticalPlacement> for StallBombWitness {
++    fn from(value: HypotheticalPlacement) -> Self {
++        Self {
++            owner: value.owner,
++            cell: value.cell,
++            range: value.range,
++            placed_at: value.placed_at,
++            detonates_at: value.detonates_at,
++        }
++    }
++}
++
++const fn rival_name(value: RivalProgram) -> &'static str {
++    match value {
++        RivalProgram::Continue => "continue",
++        RivalProgram::Counter => "counter",
++        RivalProgram::Stationary => "stationary",
++    }
++}
++
++const fn order_name(value: MovementOrder) -> &'static str {
++    match value {
++        MovementOrder::OwnFirst => "ownFirst",
++        MovementOrder::RivalFirst => "rivalFirst",
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++
++    #[test]
++    fn capture_is_opt_in_and_resets() {
++        let (_, first) = capture_map29_stall_candidates(|| ());
++        assert_eq!(first, StallCandidateCapture::default());
++        begin_decision(Tick(8_770), None, 0);
++        let (_, second) = capture_map29_stall_candidates(|| ());
++        assert_eq!(second, StallCandidateCapture::default());
++    }
++
++    #[test]
++    fn capture_resets_after_panic() {
++        let _ = catch_unwind(AssertUnwindSafe(|| {
++            capture_map29_stall_candidates(|| panic!("expected"));
++        }));
++        let (_, captured) = capture_map29_stall_candidates(|| ());
++        assert_eq!(captured, StallCandidateCapture::default());
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -70,0 +71,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_south_stall_tests.rs"]
++mod south_stall_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -52,0 +53,7 @@
++        #[cfg(test)]
++        super::south_stall_tests::observe_decision(
++            observation,
++            decision,
++            core,
++            self.controller.last_continuation_for_test(),
++        );
+@@ -113,0 +121,6 @@
++        #[cfg(test)]
++        super::south_stall_tests::observe_acceptance(
++            observed_tick,
++            acceptance.movement_accepted,
++            acceptance.bomb_accepted,
++        );
+@@ -124,0 +138,2 @@
++        #[cfg(test)]
++        super::south_stall_tests::observe_step(state, events);
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_south_stall_tests.rs
+@@ -0,0 +1,217 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        Observation,
++        experimental::{
++            Diagnostics, StallCandidateCapture, StallProgramOutcome,
++            capture_map29_stall_candidates, with_map_29_south_choice,
++        },
++    },
++    game::{SeatId, State, StepEvent, Tick},
++};
++use serde_json::json;
++
++use super::super::ControllerDecision;
++use super::{
++    Focal, ReferenceProfile, cases::development_cases, diagnostics::Collector,
++    diagnostics_format::ProgramDiagnostic, run, south_replay_capture,
++};
++
++const OBSERVED_TICKS: [u64; 13] = [
++    8769, 8772, 8775, 8778, 8781, 8784, 9006, 9417, 9420, 9423, 9426, 9429, 9432,
++];
++
++struct Capture {
++    collector: Collector,
++    turn_assist: Option<i32>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++fn capture_observations<T>(operation: impl FnOnce() -> T) -> (T, Capture) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(
++            capture.is_none(),
++            "stall observation capture cannot be nested"
++        );
++        *capture = Some(Capture {
++            collector: Collector::new(OBSERVED_TICKS.len(), SeatId::One),
++            turn_assist: None,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let capture = CAPTURE.with(|capture| capture.borrow_mut().take().expect("active capture"));
++    drop(guard);
++    (result, capture)
++}
++
++pub(super) fn observe_decision(
++    observation: &Observation,
++    decision: ControllerDecision,
++    core: Option<Diagnostics>,
++    continuation: Option<bool>,
++) {
++    if !OBSERVED_TICKS.contains(&observation.parts().tick.0) {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        if let Some(capture) = capture.borrow_mut().as_mut() {
++            assert_eq!(observation.parts().recipient, SeatId::One);
++            let assist = observation.parts().rules.settings.turn_assist_units();
++            assert_eq!(*capture.turn_assist.get_or_insert(assist), assist);
++            capture
++                .collector
++                .decision(observation, decision, core, continuation);
++        }
++    });
++}
++
++pub(super) fn observe_acceptance(tick: Tick, movement: bool, bomb: bool) {
++    if !OBSERVED_TICKS.contains(&tick.0) {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        if let Some(capture) = capture.borrow_mut().as_mut() {
++            capture.collector.acceptance(movement, bomb);
++        }
++    });
++}
++
++pub(super) fn observe_step(state: &State, events: &[StepEvent]) {
++    let tick = state.tick().0;
++    if !OBSERVED_TICKS
++        .iter()
++        .any(|observed| (observed + 1..=observed + 3).contains(&tick))
++    {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        if let Some(capture) = capture.borrow_mut().as_mut() {
++            capture.collector.evaluator_step(state, events);
++        }
++    });
++}
++
++#[test]
++#[ignore = "opt-in single map-29 south stall observation"]
++fn selected_map_29_south_stall_observer() {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 29
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::Hard70
++        })
++        .expect("fixed map-29 Hard70 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    let ((((report, applied), native), observed), candidates) =
++        capture_map29_stall_candidates(|| {
++            capture_observations(|| {
++                south_replay_capture::capture(|| {
++                    with_map_29_south_choice(|| run(case, super::LEAGUE_UPDATE_CAP))
++                })
++            })
++        });
++    let report = report.expect("native south stall replay");
++    assert!(applied);
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.physical_subset_fingerprint, "0f01abee90134c18");
++    assert_eq!(native.checkpoint_physical_hash, 0x9789_6404_a32c_0fc6);
++    assert_eq!(native.schedule_prefix.len(), 5_584);
++
++    let records = observed.collector.finish();
++    assert_eq!(records.len(), OBSERVED_TICKS.len());
++    let observations = json!({
++        "turnAssistUnits": observed.turn_assist.unwrap(),
++        "decisions": records,
++    });
++    println!("GRENADIERS_CPU_MAP29_STALL_OBSERVATION={observations}");
++    println!(
++        "GRENADIERS_CPU_MAP29_STALL_CANDIDATES={}",
++        candidate_evidence(candidates)
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_STALL_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_STALL_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++}
++
++fn candidate_evidence(capture: StallCandidateCapture) -> serde_json::Value {
++    assert!(!capture.overflowed);
++    assert_eq!(
++        capture
++            .decisions
++            .iter()
++            .map(|d| d.execution_tick.0)
++            .collect::<Vec<_>>(),
++        OBSERVED_TICKS.map(|tick| tick + 1)
++    );
++    let rows = capture.decisions.into_iter().map(|decision| {
++        let programs = decision.programs.into_iter().map(|witness| {
++            let outcome = match witness.outcome {
++                StallProgramOutcome::Completed { score } => json!({"status": "completed", "score": score}),
++                StallProgramOutcome::Rejected { stage } => json!({"status": "rejected", "stage": stage}),
++                StallProgramOutcome::Error(error) => json!({"status": "error", "reason": format!("{error:?}")}),
++            };
++            let branches = witness.branches.into_iter().map(|branch| json!({
++                "rival": branch.rival, "movementOrder": branch.movement_order,
++                "outcome": branch.outcome, "stage": branch.stage, "offset": branch.offset,
++                "ownPosition": branch.own_position.map(|pos| [pos.x, pos.y]),
++                "ownCommittedEndpoint": branch.own_committed_endpoint.map(|pos| [pos.x, pos.y]),
++                "ownEndpoint": branch.own_endpoint.map(|pos| [pos.x, pos.y]),
++                "ownAlive": branch.own_alive, "win": branch.win, "ownUpgrade": branch.own_upgrade,
++                "placements": branch.placements.into_iter().map(|bomb| json!({
++                    "owner": bomb.owner.0, "cell": [bomb.cell.column, bomb.cell.row], "range": bomb.range,
++                    "placedAt": bomb.placed_at.0, "detonatesAt": bomb.detonates_at.0,
++                })).collect::<Vec<_>>(),
++            })).collect::<Vec<_>>();
++            json!({
++                "kind": witness.program.kind, "root": format!("{:?}", witness.program.root),
++                "turn": witness.program.turn.map(|turn| format!("{turn:?}")),
++                "switchOffset": witness.program.switch_offset, "endOffset": witness.program.end_offset,
++                "outcome": outcome, "branches": branches,
++            })
++        }).collect::<Vec<_>>();
++        json!({
++            "executionTick": decision.execution_tick.0,
++            "continuationPresent": decision.continuation_present,
++            "planningEntered": decision.planning_entered, "occupied": decision.occupied,
++            "approachFallbackEntered": decision.approach_fallback_entered,
++            "proposal": decision.proposal.ok().map(|proposal| format!("{proposal:?}")),
++            "refusal": decision.proposal.err().map(|refusal| format!("{refusal:?}")),
++            "selected": decision.selected.map(ProgramDiagnostic::from),
++            "renewal": format!("{:?}", decision.renewal),
++            "workSpent": decision.work_spent, "programs": programs,
++        })
++    }).collect::<Vec<_>>();
++    json!(rows)
++}

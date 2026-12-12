@@ -15,8 +15,9 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.81](releases.md#v1381--2026-12-12). The
-[native integration record](history/cpu-native-integration-2026-12-12.md) retains the frozen
+The canonical release record is [v1.3.82](releases.md#v1382--2026-12-12). The
+[pilot runner record](history/cpu-program12-runner-2026-12-12.md) contains fixture and preview
+evidence. The [v1.3.81 native integration record](history/cpu-native-integration-2026-12-12.md) retains the frozen
 scripted run and Linux preview acceptance. The [v1.3.80 builder refresh](history/rust-builder-refresh-2026-12-12.md)
 contains the builder and linkage evidence. The [v1.3.79 dependency refresh](history/dependency-refresh-2026-12-12.md)
 retains the full frontend and Rust checks. The earlier

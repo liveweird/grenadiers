@@ -85,10 +85,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Prepare the next task-learning increment from the [proposed bounded pilot design](docs/game/cpu-program12-pilot.md).
     The [frozen native integration precheck](docs/history/cpu-native-integration-2026-12-12.md)
     verified both scripted tasks, the extra automatic reset and finalization of all three
-    engines. Next prepare the inactive runner with direct evaluation, callback/optimizer phase accounting,
-    deadline/cleanup reserve and checkpoint provenance. Validate without policy optimization
-    before requesting execution. Existing component evidence is linked from the
-    [latest scheduler record](docs/history/cpu-alternating-task-2026-12-06.md).
+    engines. The [inactive pilot runner](docs/history/cpu-program12-runner-2026-12-12.md)
+    has fixture coverage for direct evaluation, collection, optimizer accounting, deadline
+    and checkpoint verification. The next step is a separate decision on executing the
+    frozen one-seed trial within those limits.
     Preserve the objective, reward, action/history ABI, canonical cohort separation and primitive
     budget accounting. Keep the stopped raw-PPO tranche and
     [failed two-move control](docs/history/cpu-owned-bomb-skill-2026-12-06.md) retired;

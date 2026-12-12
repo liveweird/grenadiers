@@ -30,7 +30,8 @@ final approach, where south scored higher.
 
 The [pickup provenance replay](cpu-map29-pickup-provenance-2026-12-12.md)
 identifies an extra bomb that every north rollout credited and verifies its
-collection in the native match. The effect of taking south remains unmeasured.
+collection in the native match. The [paired replay](cpu-map29-south-replay-2026-12-12.md)
+measures the effect of taking south.
 
 ## Verification
 

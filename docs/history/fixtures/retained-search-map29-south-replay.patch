@@ -1,0 +1,612 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/map29_south_choice.rs
+@@ -0,0 +1,179 @@
++use std::cell::RefCell;
++
++use crate::cpu::{ManualIntent, MovementIntent};
++use crate::game::{Direction, Tick};
++
++use super::{SelectedProgramDiagnostic, SelectionKind};
++
++const EXECUTION_TICK: Tick = Tick(8_557);
++const SWITCH_TICK: Tick = Tick(8_587);
++const NORTH_END_TICK: Tick = Tick(8_617);
++const SOUTH_END_TICK: Tick = Tick(8_629);
++
++#[derive(Default)]
++struct Choice {
++    active: bool,
++    applied: bool,
++}
++
++thread_local! {
++    static CHOICE: RefCell<Choice> = RefCell::new(Choice::default());
++}
++
++struct ChoiceGuard;
++
++impl Drop for ChoiceGuard {
++    fn drop(&mut self) {
++        CHOICE.with(|choice| *choice.borrow_mut() = Choice::default());
++    }
++}
++
++pub fn with_map_29_south_choice<T>(operation: impl FnOnce() -> T) -> (T, bool) {
++    CHOICE.with(|choice| {
++        let mut choice = choice.borrow_mut();
++        assert!(!choice.active, "map-29 south choice cannot be nested");
++        choice.active = true;
++    });
++    let guard = ChoiceGuard;
++    let result = operation();
++    let applied = CHOICE.with(|choice| choice.borrow().applied);
++    drop(guard);
++    (result, applied)
++}
++
++pub(super) fn apply(
++    execution_tick: Tick,
++    original: SelectedProgramDiagnostic,
++    alternate: SelectedProgramDiagnostic,
++    same_plant: bool,
++    terminal_preserved: bool,
++    wins_preserved: bool,
++    early_score_not_worse: bool,
++) -> bool {
++    CHOICE.with(|choice| {
++        let mut choice = choice.borrow_mut();
++        let eligible = choice.active
++            && !choice.applied
++            && !early_score_not_worse
++            && same_plant
++            && terminal_preserved
++            && wins_preserved
++            && execution_tick == EXECUTION_TICK
++            && route_is(original, Direction::North, SWITCH_TICK, NORTH_END_TICK)
++            && route_is(alternate, Direction::South, SWITCH_TICK, SOUTH_END_TICK);
++        if eligible {
++            choice.applied = true;
++        }
++        eligible
++    })
++}
++
++fn route_is(
++    selected: SelectedProgramDiagnostic,
++    turn: Direction,
++    switch_at: Tick,
++    end_at: Tick,
++) -> bool {
++    selected.kind == SelectionKind::FreshTimedPlant
++        && selected.execution_tick == EXECUTION_TICK
++        && selected.movement == MovementIntent::Direction(Direction::East)
++        && selected.manual == Some(ManualIntent::Bomb)
++        && selected.root == Some(Direction::East)
++        && selected.turn == Some(turn)
++        && selected.switch_at == Some(switch_at)
++        && selected.end_at == Some(end_at)
++        && selected
++            .bomb
++            .is_some_and(|bomb| bomb.placed_at == EXECUTION_TICK)
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use crate::cpu::experimental::{CommandPhase, SelectedBombDiagnostic};
++    use crate::game::EntityId;
++
++    use super::*;
++
++    fn selected(turn: Direction, end_at: Tick) -> SelectedProgramDiagnostic {
++        SelectedProgramDiagnostic {
++            kind: SelectionKind::FreshTimedPlant,
++            execution_tick: EXECUTION_TICK,
++            movement: MovementIntent::Direction(Direction::East),
++            manual: Some(ManualIntent::Bomb),
++            root: Some(Direction::East),
++            turn: Some(turn),
++            switch_at: Some(SWITCH_TICK),
++            end_at: Some(end_at),
++            retire_at: Some(Tick(8_779)),
++            bomb: Some(SelectedBombDiagnostic {
++                owner: EntityId(1),
++                cell: None,
++                range: None,
++                placed_at: EXECUTION_TICK,
++                confirmed_id: None,
++                requested_detonation: Some(Tick(8_737)),
++                expected_detonation: Some(Tick(8_737)),
++            }),
++            command_phase: Some(CommandPhase::Root),
++        }
++    }
++
++    fn apply_matching() -> bool {
++        apply(
++            EXECUTION_TICK,
++            selected(Direction::North, NORTH_END_TICK),
++            selected(Direction::South, SOUTH_END_TICK),
++            true,
++            true,
++            true,
++            false,
++        )
++    }
++
++    #[test]
++    fn choice_is_opt_in_and_applies_once() {
++        assert!(!apply_matching());
++        let (_, applied) = with_map_29_south_choice(|| {
++            assert!(apply_matching());
++            assert!(!apply_matching());
++        });
++        assert!(applied);
++        assert!(!apply_matching());
++    }
++
++    #[test]
++    fn choice_requires_the_exact_rejected_comparison() {
++        let (_, applied) = with_map_29_south_choice(|| {
++            assert!(!apply(
++                Tick(EXECUTION_TICK.0 + 1),
++                selected(Direction::North, NORTH_END_TICK),
++                selected(Direction::South, SOUTH_END_TICK),
++                true,
++                true,
++                true,
++                false,
++            ));
++            assert!(!apply(
++                EXECUTION_TICK,
++                selected(Direction::North, NORTH_END_TICK),
++                selected(Direction::South, SOUTH_END_TICK),
++                true,
++                true,
++                true,
++                true,
++            ));
++        });
++        assert!(!applied);
++    }
++
++    #[test]
++    fn choice_resets_after_panic() {
++        let _ = catch_unwind(AssertUnwindSafe(|| {
++            with_map_29_south_choice(|| panic!("expected"));
++        }));
++        let (_, applied) = with_map_29_south_choice(|| assert!(apply_matching()));
++        assert!(applied);
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -15,0 +16 @@
++mod map29_south_choice;
+@@ -38,0 +40,2 @@
++#[doc(hidden)]
++pub use map29_south_choice::with_map_29_south_choice;
+--- a/core/src/cpu/experimental/side_exit.rs
++++ b/core/src/cpu/experimental/side_exit.rs
+@@ -71 +71,10 @@
+-    if selected_alternate {
++    let forced_south = super::map29_south_choice::apply(
++        execution_tick,
++        original.selected,
++        candidate.selected,
++        same_plant,
++        terminal_preserved,
++        wins_preserved,
++        early_score_not_worse,
++    );
++    if selected_alternate || forced_south {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -64,0 +65,6 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_south_replay_capture.rs"]
++pub(super) mod south_replay_capture;
++#[cfg(test)]
++#[path = "cpu_challenger_league_south_replay_tests.rs"]
++mod south_replay_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
+@@ -168,0 +169,7 @@
++        #[cfg(test)]
++        super::south_replay_capture::checkpoint(
++            &driver.runtime,
++            physical_tick,
++            trajectory_hash,
++            &schedule,
++        );
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_south_replay_capture.rs
+@@ -0,0 +1,275 @@
++use std::cell::RefCell;
++
++use grenadiers_core::game::{BombView, PickupView, SeatId, State, StepEvent, StepEventKind, Tick};
++use serde::Serialize;
++
++use super::super::super::super::roster_runtime::{RosterRuntime, RosterRuntimeInspection};
++use super::ScheduleRecord;
++
++const CHECKPOINT_TICK: Tick = Tick(8556);
++const FIRST_STEP: u64 = 8557;
++const MAX_STEPS: usize = 2_500;
++
++pub(super) struct SouthReplayCapture {
++    pub(super) checkpoint: RosterRuntimeInspection,
++    pub(super) checkpoint_physical_hash: u64,
++    pub(super) schedule_prefix: Vec<ScheduleRecord>,
++    pub(super) steps: Vec<SouthReplayStep>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SouthReplayStep {
++    pub(super) tick: u64,
++    pub(super) actors: [SouthReplayActor; 2],
++    pub(super) bombs: Vec<SouthReplayBomb>,
++    pub(super) pickups: Vec<SouthReplayPickup>,
++    pub(super) events: Vec<SouthReplayEvent>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SouthReplayActor {
++    pub(super) seat: &'static str,
++    pub(super) id: u32,
++    pub(super) x: i32,
++    pub(super) y: i32,
++    pub(super) cell: Option<[u16; 2]>,
++    pub(super) alive: bool,
++    pub(super) speed: &'static str,
++    pub(super) bomb_capacity: u16,
++    pub(super) bomb_range: u16,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SouthReplayBomb {
++    pub(super) id: u32,
++    pub(super) owner: u32,
++    pub(super) cell: [u16; 2],
++    pub(super) range: u16,
++    pub(super) placed_at: u64,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SouthReplayPickup {
++    pub(super) cell: [u16; 2],
++    pub(super) kind: &'static str,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SouthReplayEvent {
++    pub(super) tick: u64,
++    pub(super) kind: &'static str,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) actor_id: Option<u32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) seat: Option<&'static str>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) cell: Option<[u16; 2]>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) pickup: Option<&'static str>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) bomb: Option<SouthReplayBomb>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) result: Option<String>,
++}
++
++#[derive(Default)]
++struct Capture {
++    checkpoint: Option<RosterRuntimeInspection>,
++    checkpoint_physical_hash: Option<u64>,
++    schedule_prefix: Option<Vec<ScheduleRecord>>,
++    steps: Vec<SouthReplayStep>,
++    overflowed: bool,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub(super) fn capture<T>(operation: impl FnOnce() -> T) -> (T, SouthReplayCapture) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(capture.is_none(), "south replay capture cannot be nested");
++        *capture = Some(Capture::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let capture = CAPTURE.with(|capture| capture.borrow_mut().take().expect("active capture"));
++    drop(guard);
++    assert!(!capture.overflowed, "south replay capture overflowed");
++    (
++        result,
++        SouthReplayCapture {
++            checkpoint: capture.checkpoint.expect("tick-8556 checkpoint"),
++            checkpoint_physical_hash: capture
++                .checkpoint_physical_hash
++                .expect("tick-8556 physical hash"),
++            schedule_prefix: capture.schedule_prefix.expect("tick-8556 schedule prefix"),
++            steps: capture.steps,
++        },
++    )
++}
++
++pub(super) fn checkpoint(
++    runtime: &RosterRuntime,
++    tick: Tick,
++    physical_hash: u64,
++    schedule: &[ScheduleRecord],
++) {
++    if tick != CHECKPOINT_TICK {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        assert!(
++            capture.checkpoint.is_none(),
++            "duplicate south replay checkpoint"
++        );
++        capture.checkpoint = Some(runtime.replay_inspection());
++        capture.checkpoint_physical_hash = Some(physical_hash);
++        capture.schedule_prefix = Some(schedule.to_vec());
++    });
++}
++
++pub(super) fn observe(state: &State, events: &[StepEvent]) {
++    let tick = state.tick().0;
++    if tick < FIRST_STEP {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        if capture.checkpoint.is_none() {
++            return;
++        }
++        if capture.steps.len() == MAX_STEPS {
++            capture.overflowed = true;
++            return;
++        }
++        assert_eq!(tick, FIRST_STEP + capture.steps.len() as u64);
++        let public = state.public_view();
++        capture.steps.push(SouthReplayStep {
++            tick,
++            actors: [SeatId::One, SeatId::Two].map(|seat| actor(state, seat)),
++            bombs: public.bombs.into_iter().map(bomb).collect(),
++            pickups: public.pickups.into_iter().map(pickup).collect(),
++            events: events.iter().map(event).collect(),
++        });
++    });
++}
++
++fn actor(state: &State, seat: SeatId) -> SouthReplayActor {
++    let actor = state.actor(seat).expect("fixed league seat");
++    let position = actor.position();
++    SouthReplayActor {
++        seat: super::seat_name(seat),
++        id: actor.id().0,
++        x: position.x,
++        y: position.y,
++        cell: position.cell().map(|cell| [cell.column, cell.row]),
++        alive: actor.alive(),
++        speed: match actor.speed() {
++            grenadiers_core::game::SpeedLevel::Base => "base",
++            grenadiers_core::game::SpeedLevel::One => "one",
++            grenadiers_core::game::SpeedLevel::Two => "two",
++            grenadiers_core::game::SpeedLevel::Three => "three",
++            grenadiers_core::game::SpeedLevel::Four => "four",
++        },
++        bomb_capacity: actor.bomb_capacity(),
++        bomb_range: actor.bomb_range(),
++    }
++}
++
++fn bomb(bomb: BombView) -> SouthReplayBomb {
++    SouthReplayBomb {
++        id: bomb.id.0,
++        owner: bomb.owner.0,
++        cell: [bomb.cell.column, bomb.cell.row],
++        range: bomb.range,
++        placed_at: bomb.placed_at.0,
++    }
++}
++
++fn pickup(pickup: PickupView) -> SouthReplayPickup {
++    SouthReplayPickup {
++        cell: [pickup.cell.column, pickup.cell.row],
++        kind: pickup_name(pickup.kind),
++    }
++}
++
++fn event(event: &StepEvent) -> SouthReplayEvent {
++    let mut row = SouthReplayEvent {
++        tick: event.tick.0,
++        kind: "other",
++        actor_id: None,
++        seat: None,
++        cell: None,
++        pickup: None,
++        bomb: None,
++        result: None,
++    };
++    match event.kind {
++        StepEventKind::BombPlaced(value) => {
++            row.kind = "bombPlaced";
++            row.bomb = Some(bomb(value));
++        }
++        StepEventKind::BombDetonated(value) => {
++            row.kind = "bombDetonated";
++            row.bomb = Some(bomb(value));
++        }
++        StepEventKind::ActorEliminated { id, seat } => {
++            row.kind = "actorEliminated";
++            row.actor_id = Some(id.0);
++            row.seat = Some(super::seat_name(seat));
++        }
++        StepEventKind::DamagePrevented { id, seat, .. } => {
++            row.kind = "damagePrevented";
++            row.actor_id = Some(id.0);
++            row.seat = Some(super::seat_name(seat));
++        }
++        StepEventKind::PickupCollected {
++            id,
++            seat,
++            cell,
++            kind,
++        } => {
++            row.kind = "pickupCollected";
++            row.actor_id = Some(id.0);
++            row.seat = Some(super::seat_name(seat));
++            row.cell = Some([cell.column, cell.row]);
++            row.pickup = Some(pickup_name(kind));
++        }
++        StepEventKind::RoundEnded(result) => {
++            row.kind = "roundEnded";
++            row.result = Some(format!("{result:?}"));
++        }
++    }
++    row
++}
++
++const fn pickup_name(kind: grenadiers_core::game::PickupKind) -> &'static str {
++    use grenadiers_core::game::PickupKind;
++    match kind {
++        PickupKind::MovementSpeed => "movementSpeed",
++        PickupKind::BombCapacity => "bombCapacity",
++        PickupKind::BlastRange => "blastRange",
++        _ => "other",
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_south_replay_tests.rs
+@@ -0,0 +1,104 @@
++use grenadiers_core::{
++    cpu::experimental::{capture_side_exit_at, with_map_29_south_choice},
++    game::{Direction, SeatId, Tick},
++};
++use serde_json::json;
++
++use super::{
++    Focal, LeagueReport, ReferenceProfile, cases::development_cases, run, south_replay_capture,
++};
++
++#[test]
++#[ignore = "opt-in single paired map-29 native counterfactual"]
++fn selected_map_29_north_south_replay() {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 29
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::Hard70
++        })
++        .expect("fixed map-29 Hard70 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    let execution_tick = Tick(8557);
++
++    let ((north, north_decision), north_capture) = south_replay_capture::capture(|| {
++        capture_side_exit_at(execution_tick, || run(case, super::LEAGUE_UPDATE_CAP))
++    });
++    let north = north.expect("unmodified native north control");
++    assert_ordinary_replay(&north);
++    assert!(north.terminal && !north.censored);
++    assert_eq!(north.round_result.as_deref(), Some("Winner(Two)"));
++    assert_eq!(north.running_updates, 8_827);
++    assert_eq!(north.physical_subset_fingerprint, "15be4c82bdf5436c");
++    let north_decision = north_decision.expect("original replacement comparison");
++    assert_eq!(north_decision.original.turn, Some(Direction::North));
++    assert_eq!(north_decision.alternate.turn, Some(Direction::South));
++    assert!(north_decision.same_plant && north_decision.terminal_preserved);
++    assert!(north_decision.wins_preserved && !north_decision.selected_alternate);
++
++    let (((south, south_decision), applied), south_capture) = south_replay_capture::capture(|| {
++        with_map_29_south_choice(|| {
++            capture_side_exit_at(execution_tick, || run(case, super::LEAGUE_UPDATE_CAP))
++        })
++    });
++    let south = south.expect("native run with one south choice");
++    assert!(applied);
++    assert_eq!(south_decision, Some(north_decision));
++    assert_ordinary_replay(&south);
++    assert!(north_capture.checkpoint == south_capture.checkpoint);
++    assert_eq!(
++        north_capture.checkpoint_physical_hash,
++        south_capture.checkpoint_physical_hash
++    );
++    assert_eq!(north_capture.schedule_prefix, south_capture.schedule_prefix);
++    assert_eq!(north_capture.steps.first().unwrap().tick, 8557);
++    assert_eq!(south_capture.steps.first().unwrap().tick, 8557);
++    assert_eq!(north_capture.steps.last().unwrap().tick, 9007);
++    assert_eq!(
++        south_capture.steps.last().unwrap().tick,
++        180 + south.running_updates
++    );
++
++    let fork = json!({
++        "observedTick": 8556,
++        "executionTick": execution_tick.0,
++        "northTurn": "north",
++        "southTurn": "south",
++        "switchAt": north_decision.alternate.switch_at.unwrap().0,
++        "northEndAt": north_decision.original.end_at.unwrap().0,
++        "southEndAt": north_decision.alternate.end_at.unwrap().0,
++        "retireAt": north_decision.alternate.retire_at.unwrap().0,
++        "sameNativeCheckpoint": true,
++        "prefixPhysicalFingerprint": format!("{:016x}", north_capture.checkpoint_physical_hash),
++        "prefixScheduleRecords": north_capture.schedule_prefix.len(),
++        "overrideApplied": applied,
++    });
++    println!("GRENADIERS_CPU_MAP29_FORK={fork}");
++    println!(
++        "GRENADIERS_CPU_MAP29_NORTH_CONTROL_STEPS={}",
++        serde_json::to_string(&north_capture.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_SOUTH_REPLAY_STEPS={}",
++        serde_json::to_string(&south_capture.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_NORTH_CONTROL_REPORT={}",
++        serde_json::to_string(&north).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_SOUTH_REPLAY_REPORT={}",
++        serde_json::to_string(&south).unwrap()
++    );
++}
++
++fn assert_ordinary_replay(report: &LeagueReport) {
++    assert!(report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_ne!(report.terminal, report.censored);
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -77,0 +78,2 @@
++    #[cfg(test)]
++    super::south_replay_capture::observe(state, &report.events);

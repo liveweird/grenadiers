@@ -17,9 +17,9 @@ the same cell at the same tick and position. Its bomb capacity rose from
 one to two, with blast range and movement speed holding steady.
 
 The score difference came from a real, visible upgrade that the selected
-route collected as forecast. This evidence covers the north route's pickup.
-The eventual effect of taking the south route in the live match remains
-unmeasured.
+route collected as forecast. The [paired native replay](cpu-map29-south-replay-2026-12-12.md)
+measured the trade-off. Taking south deferred the extra bomb, turned the
+loss into a timeout draw and increased stationary play.
 
 ## Verification and reproduction
 

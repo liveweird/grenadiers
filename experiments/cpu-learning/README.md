@@ -208,3 +208,17 @@ Set `PRECHECK_MANIFEST_SHA256` to the digest from the freeze command. Keep `mani
 `worker.json`, `result.json` and `worker.log` together for review. A failed or interrupted run
 consumes the attempt and retains the available evidence. The script runs fixed reference
 actions on map 80.
+
+## Inactive Program12 pilot runner
+
+The [pilot design](../../docs/game/cpu-program12-pilot.md) specifies one fresh CPU policy seed,
+two direct development evaluations, one alternating training environment, and shared native
+accounting. The internal runner validates earlier prechecks and the bridge before creating
+an engine. It stages a potential checkpoint only after clean finalization and a positive
+post-evaluation. The parent records acceptance in `pilot-result.json` after verifying the
+frozen inputs, outcomes, counters, deadline and staged bytes. Partial worker and optimizer
+progress have their own records.
+
+Run the optional unit suite to verify the inactive runner. These checks use scripted Gym
+environments and a fake optimizer, including with the pinned SB3 collector. Executing the
+actual pilot requires separate approval under the [historical budget record](../../docs/history/cpu-learning-budget-2026-12-06.md).

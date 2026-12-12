@@ -65,7 +65,7 @@ class FactoryTests(unittest.TestCase):
         )
         self.cohorts = patch(
             "cpu_learning.native_task_factory.load_cohorts",
-            return_value={"trainingMaps": [80, 83, 89]},
+            return_value={"trainingMaps": [80, 83, 89], "developmentMaps": [11, 17, 23]},
         )
         self.engine = patch("cpu_learning.native_task_factory.RustEngine", FakeEngine)
         self.validate.start()
@@ -103,6 +103,59 @@ class FactoryTests(unittest.TestCase):
         })
         child.close()
         self.assertEqual(FakeEngine.created[0].close_calls, 1)
+
+    def test_explicit_development_factory_uses_only_canonical_first_map(self):
+        factory = NativeOwnedBombTaskFactory.for_development(
+            Path("engine"), Path("provenance.json"), budget(),
+        )
+        child = factory("south-bomb")
+        base = child.env.program_env.inner_env.env.env
+        self.assertEqual(base.arena_seeds, (11,))
+        self.assertEqual(base.engine.case, {
+            "arenaSeed": 11, "simulationSeed": 101, "opponentSeed": 31,
+        })
+        child.close()
+
+        with patch(
+            "cpu_learning.native_task_factory.load_cohorts",
+            return_value={"trainingMaps": [80], "developmentMaps": [17, 11]},
+        ), self.assertRaisesRegex(ValueError, "developmentMaps"):
+            NativeOwnedBombTaskFactory.for_development(
+                Path("engine"), Path("provenance.json"), budget(),
+            )
+
+    def test_cumulative_accounting_includes_active_and_failed_children(self):
+        factory = self.make_factory()
+        self.assertEqual(factory.accounting(), {
+            "reservations": 0, "primitiveExchanges": 0, "nativeRunningUpdates": 0,
+            "childrenStarted": 0, "childrenFinalized": 0,
+            "allChildrenFinalized": True,
+        })
+        child = factory("east-bomb")
+        budgeted = child.env.program_env.inner_env
+        evidence = budgeted.env
+        budgeted.reserved = 2
+        evidence.decisions = 1
+        evidence.physics_updates = 3
+        self.assertEqual(factory.accounting()["childrenStarted"], 1)
+        self.assertEqual(factory.accounting()["reservations"], 2)
+        self.assertFalse(factory.accounting()["allChildrenFinalized"])
+        child.close()
+        self.assertEqual(factory.accounting(), {
+            "reservations": 2, "primitiveExchanges": 1, "nativeRunningUpdates": 3,
+            "childrenStarted": 1, "childrenFinalized": 1,
+            "allChildrenFinalized": True,
+        })
+
+        FakeEngine.broken_on_close = True
+        failed = factory("south-bomb")
+        failed.env.program_env.inner_env.reserved = 1
+        with self.assertRaises(ProtocolError):
+            failed.close()
+        self.assertEqual(factory.accounting()["reservations"], 3)
+        self.assertEqual(factory.accounting()["childrenStarted"], 2)
+        self.assertEqual(factory.accounting()["childrenFinalized"], 1)
+        self.assertFalse(factory.accounting()["allChildrenFinalized"])
 
     def test_invalid_cohort_or_native_identity_fails_before_launch(self):
         with patch("cpu_learning.native_task_factory.load_cohorts",
@@ -176,6 +229,9 @@ class FactoryTests(unittest.TestCase):
         ), self.assertRaises(RuntimeError):
             factory("east-bomb")
         self.assertTrue(FakeEngine.created[0].closed)
+        self.assertEqual(factory.accounting()["childrenStarted"], 1)
+        self.assertEqual(factory.accounting()["childrenFinalized"], 1)
+        self.assertTrue(factory.accounting()["allChildrenFinalized"])
 
         FakeEngine.created = []
         factory = self.make_factory()

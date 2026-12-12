@@ -103,6 +103,12 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.82 — 2026-12-12
+
+Add the inactive bounded Program12 pilot runner with direct evaluation, verified rollout and
+optimizer accounting, an absolute deadline and hash-bound checkpoint verification. The
+[runner record](history/cpu-program12-runner-2026-12-12.md) documents fixture and runtime checks.
+
 ## v1.3.81 — 2026-12-12
 
 Verify the inactive native CPU task scheduler with two scripted completions and the extra

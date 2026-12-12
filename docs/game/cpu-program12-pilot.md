@@ -41,7 +41,9 @@ Stop on the first failure without another case, substitution or automatic retry.
 
 1. Evaluate the fresh policy deterministically on the two development-map-11 preludes, directly
    through Gym, with at most 360 running updates each. If both succeed, stop before optimization:
-   the baseline is saturated for this question. Direct evaluation avoids vector autoresets.
+   the baseline is saturated for this question. An externally censored baseline also stops
+   before optimization because improvement would be unresolved. Direct evaluation avoids
+   vector autoresets.
 2. Collect stochastic training rollouts on map 80. Count exposure only from matching objective/
    prelude metadata with `taskSucceeded` and raw task reward 1. After rollout two, stop orderly
    if either mirror has supplied no positive exposure. The stop occurs after all 128 transitions

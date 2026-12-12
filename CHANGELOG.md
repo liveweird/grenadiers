@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.81 — 2026-12-12
+
+- Add a frozen, single-attempt precheck for the native CPU task scheduler, including automatic reset, primitive budget, and replay verification.
+
 ## 1.3.80 — 2026-12-12
 
 - Refresh the pinned Rust 1.100.1 builder image for production and measurement builds.

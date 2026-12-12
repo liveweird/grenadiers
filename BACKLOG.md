@@ -83,9 +83,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     map-29/map-37 losses without inferring success from the authored oracle. Preserve exact replay,
     input/privacy boundaries and honest hypothesis/support coverage.
   - Prepare the next task-learning increment from the [proposed bounded pilot design](docs/game/cpu-program12-pilot.md).
-    First implement the separately frozen two-task/autoreset native integration precheck;
-    the [native assembly factory](docs/history/cpu-native-task-factory-2026-12-06.md) is verified
-    with fake engines. Then prepare direct evaluation, callback/optimizer phase accounting,
+    The [frozen native integration precheck](docs/history/cpu-native-integration-2026-12-12.md)
+    verified both scripted tasks, the extra automatic reset and finalization of all three
+    engines. Next prepare the inactive runner with direct evaluation, callback/optimizer phase accounting,
     deadline/cleanup reserve and checkpoint provenance. Validate without policy optimization
     before requesting execution. Existing component evidence is linked from the
     [latest scheduler record](docs/history/cpu-alternating-task-2026-12-06.md).

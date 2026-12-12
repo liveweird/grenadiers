@@ -180,13 +180,31 @@ before creating another, preserves its local generation and clocks, and adds a r
 ID. Factory failures must clean their construction resources before returning control.
 
 See the [scheduler contract](../../docs/game/cpu-learning-bridge.md#inactive-alternating-task-scheduler)
-for failure ownership and maintained vector-autoreset behavior. No factory, trainer, optimizer,
-evaluation or checkpoint runner is wired here. Tests use fake children; an extra automatic reset
-still incurs the next child's prelude and must be charged by any future collector.
+for failure ownership and maintained vector-autoreset behavior. An automatic reset incurs the
+next child's prelude and must be charged by any future collector.
 
 `NativeOwnedBombTaskFactory(binary, provenance, budget)` in `cpu_learning.native_task_factory`
 provides the inactive native assembly layer. Initialization validates the fixed bridge/cohort;
 calling it creates one managed child for the requested prelude. Pass the same external primitive
 budget across children. The factory refuses another child until clean native finalization,
-and construction/cleanup failures cannot silently release a dirty engine slot. This does not
-wire a trainer or replace the required real factory/scheduler integration precheck.
+and construction or cleanup failures block reuse of a dirty engine slot.
+
+## Precheck native alternating tasks
+
+The [integration precheck](../../docs/game/cpu-program12-pilot.md#required-native-factory-integration)
+uses the preserved bridge to verify two scripted task completions plus the second completion's
+automatic reset. Freeze the exact inputs into an unused directory, record the printed SHA-256,
+then run the frozen check once with that digest.
+
+```sh
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/check_native_task_integration.py \
+  freeze target/cpu-native-integration target/cpu-action-program71/bridge-server-tests \
+  target/cpu-action-program71/bridge-provenance.json
+.local-checkpoints/cpu-learning-venv/bin/python -B experiments/cpu-learning/check_native_task_integration.py \
+  run target/cpu-native-integration "$PRECHECK_MANIFEST_SHA256"
+```
+
+Set `PRECHECK_MANIFEST_SHA256` to the digest from the freeze command. Keep `manifest.json`,
+`worker.json`, `result.json` and `worker.log` together for review. A failed or interrupted run
+consumes the attempt and retains the available evidence. The script runs fixed reference
+actions on map 80.

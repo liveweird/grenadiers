@@ -254,10 +254,10 @@ test("workflow aggregate fails closed before pinned runtime and artifact validat
   assert.ok(outcome > 0 && outcome < checkout);
   assert.match(aggregate, /needs\.server-mask-plan\.result \}\}' = 'success'/);
   assert.match(aggregate, /needs\.server-mask-partition\.result \}\}' = 'success'/);
-  assert.match(aggregate, /actions\/setup-node@820762786026740c76f36085b0efc47a31fe5020/);
+  assert.match(aggregate, /actions\/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce/);
   assert.match(aggregate, /node-version-file: \.nvmrc/);
   assert.match(aggregate, /Verify aggregate source/);
-  const pinnedDownload = /actions\/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c/g;
+  const pinnedDownload = /actions\/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333/g;
   assert.equal((partition.match(pinnedDownload) ?? []).length, 1);
   assert.equal((aggregate.match(pinnedDownload) ?? []).length, 2);
   assert.doesNotMatch(aggregate, /continue-on-error/);

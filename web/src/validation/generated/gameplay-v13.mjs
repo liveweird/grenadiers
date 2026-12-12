@@ -1,7 +1,6 @@
-//#region \0rolldown/runtime.js
+// \0rolldown/runtime.js
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
-//#endregion
-//#region \0grenadiers-validator-helper/ajv/dist/runtime/ucs2length
+// \0grenadiers-validator-helper/ajv/dist/runtime/ucs2length
 var require_ucs2length = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	function ucs2length(str) {
@@ -22,8 +21,7 @@ var require_ucs2length = /* @__PURE__ */ __commonJSMin(((exports) => {
 	exports.default = ucs2length;
 	ucs2length.code = "require(\"ajv/dist/runtime/ucs2length\").default";
 }));
-//#endregion
-//#region \0grenadiers-validator-helper/fast-deep-equal
+// \0grenadiers-validator-helper/fast-deep-equal
 var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = function equal(a, b) {
 		if (a === b) return true;
@@ -52,16 +50,14 @@ var require_fast_deep_equal = /* @__PURE__ */ __commonJSMin(((exports, module) =
 		return a !== a && b !== b;
 	};
 }));
-//#endregion
-//#region \0grenadiers-validator-helper/ajv/dist/runtime/equal
+// \0grenadiers-validator-helper/ajv/dist/runtime/equal
 var require_equal = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
 	var equal = require_fast_deep_equal();
 	equal.code = "require(\"ajv/dist/runtime/equal\").default";
 	exports.default = equal;
 }));
-//#endregion
-//#region \0grenadiers-validator-entry/gameplay-v13.cjs
+// \0grenadiers-validator-entry/gameplay-v13.cjs
 var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = validate117;
 	module.exports.default = validate117;
@@ -994,14 +990,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data0 == "number" && isFinite(data0)) {
-					if (data0 > 2147483647 || isNaN(data0)) {
+					if (data0 > 0x7fffffff || isNaN(data0)) {
 						const err6 = {
 							instancePath: instancePath + "/roundId",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -1041,14 +1037,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 2147483647 || isNaN(data1)) {
+					if (data1 > 0x7fffffff || isNaN(data1)) {
 						const err9 = {
 							instancePath: instancePath + "/roundNumber",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -1088,14 +1084,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data2 == "number" && isFinite(data2)) {
-					if (data2 > 9007199254740991 || isNaN(data2)) {
+					if (data2 > 0x1fffffffffffff || isNaN(data2)) {
 						const err12 = {
 							instancePath: instancePath + "/endedAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -1401,14 +1397,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 9007199254740991 || isNaN(data1)) {
+					if (data1 > 0x1fffffffffffff || isNaN(data1)) {
 						const err5 = {
 							instancePath: instancePath + "/expiresAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -2028,14 +2024,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data2 == "number" && isFinite(data2)) {
-					if (data2 > 9007199254740991 || isNaN(data2)) {
+					if (data2 > 0x1fffffffffffff || isNaN(data2)) {
 						const err7 = {
 							instancePath: instancePath + "/endsAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -2144,14 +2140,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 9007199254740991 || isNaN(data1)) {
+					if (data1 > 0x1fffffffffffff || isNaN(data1)) {
 						const err5 = {
 							instancePath: instancePath + "/holdUntil",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -2621,14 +2617,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 9007199254740991 || isNaN(data1)) {
+					if (data1 > 0x1fffffffffffff || isNaN(data1)) {
 						const err7 = {
 							instancePath: instancePath + "/endedAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -2679,14 +2675,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data3 == "number" && isFinite(data3)) {
-					if (data3 > 9007199254740991 || isNaN(data3)) {
+					if (data3 > 0x1fffffffffffff || isNaN(data3)) {
 						const err10 = {
 							instancePath: instancePath + "/rematchAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -2807,14 +2803,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 9007199254740991 || isNaN(data1)) {
+					if (data1 > 0x1fffffffffffff || isNaN(data1)) {
 						const err6 = {
 							instancePath: instancePath + "/endedAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -3784,14 +3780,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data3 == "number" && isFinite(data3)) {
-					if (data3 > 2147483647 || isNaN(data3)) {
+					if (data3 > 0x7fffffff || isNaN(data3)) {
 						const err27 = {
 							instancePath: instancePath + "/roundId",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -3831,14 +3827,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data4 == "number" && isFinite(data4)) {
-					if (data4 > 2147483647 || isNaN(data4)) {
+					if (data4 > 0x7fffffff || isNaN(data4)) {
 						const err30 = {
 							instancePath: instancePath + "/revision",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -3878,14 +3874,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data5 == "number" && isFinite(data5)) {
-					if (data5 > 9007199254740991 || isNaN(data5)) {
+					if (data5 > 0x1fffffffffffff || isNaN(data5)) {
 						const err33 = {
 							instancePath: instancePath + "/tick",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -3955,14 +3951,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data8 == "number" && isFinite(data8)) {
-					if (data8 > 2147483647 || isNaN(data8)) {
+					if (data8 > 0x7fffffff || isNaN(data8)) {
 						const err38 = {
 							instancePath: instancePath + "/roundNumber",
 							schemaPath: "#/$defs/RoundCount/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -4145,14 +4141,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data15 == "number" && isFinite(data15)) {
-					if (data15 > 2147483647 || isNaN(data15)) {
+					if (data15 > 0x7fffffff || isNaN(data15)) {
 						const err46 = {
 							instancePath: instancePath + "/settingsRevision",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -6602,14 +6598,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 4294967295 || isNaN(data1)) {
+					if (data1 > 0xffffffff || isNaN(data1)) {
 						const err18 = {
 							instancePath: instancePath + "/id",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -7153,14 +7149,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data17 == "number" && isFinite(data17)) {
-					if (data17 > 9007199254740991 || isNaN(data17)) {
+					if (data17 > 0x1fffffffffffff || isNaN(data17)) {
 						const err53 = {
 							instancePath: instancePath + "/lastTeleportTick",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -7337,14 +7333,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 4294967295 || isNaN(data1)) {
+					if (data1 > 0xffffffff || isNaN(data1)) {
 						const err7 = {
 							instancePath: instancePath + "/id",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -7909,14 +7905,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data0 == "number" && isFinite(data0)) {
-					if (data0 > 4294967295 || isNaN(data0)) {
+					if (data0 > 0xffffffff || isNaN(data0)) {
 						const err9 = {
 							instancePath: instancePath + "/id",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -8102,14 +8098,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data4 == "number" && isFinite(data4)) {
-					if (data4 > 4294967295 || isNaN(data4)) {
+					if (data4 > 0xffffffff || isNaN(data4)) {
 						const err22 = {
 							instancePath: instancePath + "/owner",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -8196,14 +8192,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data6 == "number" && isFinite(data6)) {
-					if (data6 > 9007199254740991 || isNaN(data6)) {
+					if (data6 > 0x1fffffffffffff || isNaN(data6)) {
 						const err28 = {
 							instancePath: instancePath + "/placedAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -8470,14 +8466,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data3 == "number" && isFinite(data3)) {
-					if (data3 > 9007199254740991 || isNaN(data3)) {
+					if (data3 > 0x1fffffffffffff || isNaN(data3)) {
 						const err14 = {
 							instancePath: instancePath + "/expiresAt",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -9210,14 +9206,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data2 == "number" && isFinite(data2)) {
-					if (data2 > 9007199254740991 || isNaN(data2)) {
+					if (data2 > 0x1fffffffffffff || isNaN(data2)) {
 						const err17 = {
 							instancePath: instancePath + "/physicalTick",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -9688,14 +9684,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 2147483647 || isNaN(data1)) {
+					if (data1 > 0x7fffffff || isNaN(data1)) {
 						const err10 = {
 							instancePath: instancePath + "/sequence",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -9877,14 +9873,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data6 == "number" && isFinite(data6)) {
-					if (data6 > 2147483647 || isNaN(data6)) {
+					if (data6 > 0x7fffffff || isNaN(data6)) {
 						const err20 = {
 							instancePath: instancePath + "/lastActionId",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -10289,14 +10285,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 4294967295 || isNaN(data1)) {
+					if (data1 > 0xffffffff || isNaN(data1)) {
 						const err6 = {
 							instancePath: instancePath + "/id",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -10536,14 +10532,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 4294967295 || isNaN(data1)) {
+					if (data1 > 0xffffffff || isNaN(data1)) {
 						const err8 = {
 							instancePath: instancePath + "/id",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -10868,14 +10864,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data1 == "number" && isFinite(data1)) {
-					if (data1 > 4294967295 || isNaN(data1)) {
+					if (data1 > 0xffffffff || isNaN(data1)) {
 						const err7 = {
 							instancePath: instancePath + "/id",
 							schemaPath: "#/$defs/EntityId/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 4294967295
+								limit: 0xffffffff
 							},
 							message: "must be <= 4294967295"
 						};
@@ -11152,14 +11148,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data0 == "number" && isFinite(data0)) {
-					if (data0 > 9007199254740991 || isNaN(data0)) {
+					if (data0 > 0x1fffffffffffff || isNaN(data0)) {
 						const err5 = {
 							instancePath: instancePath + "/tick",
 							schemaPath: "#/$defs/Tick/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 9007199254740991
+								limit: 0x1fffffffffffff
 							},
 							message: "must be <= 9007199254740991"
 						};
@@ -11555,14 +11551,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data2 == "number" && isFinite(data2)) {
-					if (data2 > 2147483647 || isNaN(data2)) {
+					if (data2 > 0x7fffffff || isNaN(data2)) {
 						const err10 = {
 							instancePath: instancePath + "/sequence",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -11843,14 +11839,14 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data2 == "number" && isFinite(data2)) {
-					if (data2 > 2147483647 || isNaN(data2)) {
+					if (data2 > 0x7fffffff || isNaN(data2)) {
 						const err7 = {
 							instancePath: instancePath + "/sequence",
 							schemaPath: "#/$defs/Counter/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -12115,5 +12111,4 @@ var require_gameplay_v13 = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		return errors === 0;
 	}
 }));
-//#endregion
 export default require_gameplay_v13();

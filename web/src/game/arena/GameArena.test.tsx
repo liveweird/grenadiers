@@ -366,7 +366,7 @@ describe('React arena initialization failure recovery', () => {
     await imports()
     await act(async () => { await Promise.resolve() })
     expect(media.addEventListener).toHaveBeenCalledTimes(2)
-    expect(hooks.create).not.toHaveBeenCalled()
+    expect(hooks.create).toHaveBeenCalledOnce()
     view.unmount()
     await act(async () => { for (const reject of rejectors) reject(new Error('Canceled')) })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()

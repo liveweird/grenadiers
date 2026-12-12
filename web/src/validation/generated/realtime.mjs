@@ -1,7 +1,6 @@
-//#region \0rolldown/runtime.js
+// \0rolldown/runtime.js
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
-//#endregion
-//#region \0grenadiers-validator-entry/realtime.cjs
+// \0grenadiers-validator-entry/realtime.cjs
 var require_realtime = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = validate10;
 	module.exports.default = validate10;
@@ -187,14 +186,14 @@ var require_realtime = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 					errors++;
 				}
 				if (typeof data4 == "number" && isFinite(data4)) {
-					if (data4 > 2147483647 || isNaN(data4)) {
+					if (data4 > 0x7fffffff || isNaN(data4)) {
 						const err13 = {
 							instancePath: instancePath + "/sequence",
 							schemaPath: "#/$defs/Pong/properties/sequence/maximum",
 							keyword: "maximum",
 							params: {
 								comparison: "<=",
-								limit: 2147483647
+								limit: 0x7fffffff
 							},
 							message: "must be <= 2147483647"
 						};
@@ -390,5 +389,4 @@ var require_realtime = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		return errors === 0;
 	}
 }));
-//#endregion
 export default require_realtime();

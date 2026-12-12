@@ -1,0 +1,672 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -39,0 +40 @@
++mod straight_refuge_probe;
+@@ -77,0 +79,5 @@
++#[doc(hidden)]
++pub use straight_refuge_probe::{
++    StraightRefugeProbeReason, StraightRefugeProbeResult, StraightRefugeProbeWitness,
++    with_straight_refuge_probe,
++};
+@@ -249,0 +256,2 @@
++mod straight_refuge_probe_tests;
++#[cfg(test)]
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -266 +266 @@
+-    match best {
++    let legacy = match best {
+@@ -306 +306,16 @@
+-    }
++    };
++    legacy.map(|completed| {
++        super::straight_refuge_probe::replace_if_bound(
++            observation,
++            scene,
++            &empty,
++            execution_tick,
++            completed,
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        )
++    })
+--- /dev/null
++++ b/core/src/cpu/experimental/straight_refuge_probe.rs
+@@ -0,0 +1,210 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Tick};
++
++use super::diagnostics::SelectionKind;
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan};
++
++const MAP_17_PLANT_TICK: Tick = Tick(7_234);
++const FINITE_SOUTH: BendProgram = BendProgram {
++    root: Direction::South,
++    turn: Direction::South,
++    switch_offset: 60,
++    end_offset: 60,
++};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum StraightRefugeProbeReason {
++    LegacyNotStraightSouthPlant,
++    ExistingContinuation,
++    ObservedHazard,
++    ProposalChanged,
++    ContinuationNotBound,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum StraightRefugeProbeResult {
++    NotReached,
++    Ineligible(StraightRefugeProbeReason),
++    Selected,
++    Rejected,
++    WorkExhausted,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct StraightRefugeProbeWitness {
++    pub execution_tick: Option<Tick>,
++    pub prior_root: Option<Direction>,
++    pub bound_root: Option<Direction>,
++    pub start_at: Option<Tick>,
++    pub end_at: Option<Tick>,
++    pub retire_at: Option<Tick>,
++    pub work_spent: u32,
++    pub result: StraightRefugeProbeResult,
++}
++
++impl Default for StraightRefugeProbeWitness {
++    fn default() -> Self {
++        Self {
++            execution_tick: None,
++            prior_root: None,
++            bound_root: None,
++            start_at: None,
++            end_at: None,
++            retire_at: None,
++            work_spent: 0,
++            result: StraightRefugeProbeResult::NotReached,
++        }
++    }
++}
++
++thread_local! {
++    static STATE: RefCell<Option<StraightRefugeProbeWitness>> = const { RefCell::new(None) };
++}
++
++struct ProbeGuard;
++
++impl Drop for ProbeGuard {
++    fn drop(&mut self) {
++        STATE.with(|state| state.borrow_mut().take());
++    }
++}
++
++pub fn with_straight_refuge_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, StraightRefugeProbeWitness) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(state.is_none(), "straight refuge probe cannot be nested");
++        *state = Some(StraightRefugeProbeWitness::default());
++    });
++    let guard = ProbeGuard;
++    let result = operation();
++    let witness = STATE.with(|state| {
++        state
++            .borrow_mut()
++            .take()
++            .expect("straight refuge probe state remains installed")
++    });
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace_if_bound(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Completed {
++    if !begin_execution(execution_tick, original.selected.root) {
++        return original;
++    }
++    if original.continuation.is_some() {
++        ineligible(StraightRefugeProbeReason::ExistingContinuation);
++        return original;
++    }
++    if original.selected.kind != SelectionKind::FreshTimedPlant
++        || original.selected.root != Some(Direction::South)
++        || original.selected.turn.is_some()
++        || original.proposal.intent.movement != MovementIntent::Direction(Direction::South)
++        || original.proposal.intent.manual != Some(ManualIntent::Bomb)
++    {
++        ineligible(StraightRefugeProbeReason::LegacyNotStraightSouthPlant);
++        return original;
++    }
++    if !matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        || !observation.parts().flames.is_empty()
++    {
++        ineligible(StraightRefugeProbeReason::ObservedHazard);
++        return original;
++    }
++    let before = work.spent();
++    let evaluated = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        OwnProgram::BentPlant(FINITE_SOUTH),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    update(|witness| witness.work_spent = work.spent() - before);
++    let candidate = match evaluated {
++        Ok(Some(candidate)) => candidate,
++        Ok(None)
++        | Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop | NoPlan::NoCompletedCandidate) => {
++            update(|witness| witness.result = StraightRefugeProbeResult::Rejected);
++            return original;
++        }
++        Err(NoPlan::WorkExhausted) => {
++            update(|witness| witness.result = StraightRefugeProbeResult::WorkExhausted);
++            return original;
++        }
++    };
++    if candidate.selected.root != original.selected.root || candidate.proposal != original.proposal
++    {
++        ineligible(StraightRefugeProbeReason::ProposalChanged);
++        return original;
++    }
++    let Some(bound) = candidate.continuation else {
++        ineligible(StraightRefugeProbeReason::ContinuationNotBound);
++        return original;
++    };
++    update(|witness| {
++        witness.bound_root = Some(bound.root);
++        witness.start_at = Some(bound.started_at);
++        witness.end_at = Some(bound.end_at);
++        witness.retire_at = Some(bound.retire_at);
++        witness.result = StraightRefugeProbeResult::Selected;
++    });
++    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++    candidate
++}
++
++pub(super) fn begin_execution(execution_tick: Tick, prior_root: Option<Direction>) -> bool {
++    if execution_tick != MAP_17_PLANT_TICK {
++        return false;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(witness) = state
++            .as_mut()
++            .filter(|witness| witness.execution_tick.is_none())
++        else {
++            return false;
++        };
++        witness.execution_tick = Some(execution_tick);
++        witness.prior_root = prior_root;
++        true
++    })
++}
++
++fn ineligible(reason: StraightRefugeProbeReason) {
++    update(|witness| witness.result = StraightRefugeProbeResult::Ineligible(reason));
++}
++
++fn update(operation: impl FnOnce(&mut StraightRefugeProbeWitness)) {
++    STATE.with(|state| {
++        if let Some(witness) = state.borrow_mut().as_mut() {
++            operation(witness);
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/straight_refuge_probe_tests.rs
+@@ -0,0 +1,46 @@
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use super::{StraightRefugeProbeResult, with_straight_refuge_probe};
++
++#[test]
++fn unused_scope_is_inert() {
++    let (value, witness) = with_straight_refuge_probe(|| 17);
++    assert_eq!(value, 17);
++    assert_eq!(witness.result, StraightRefugeProbeResult::NotReached);
++}
++
++#[test]
++fn scope_resets_after_panic() {
++    let interrupted = catch_unwind(AssertUnwindSafe(|| {
++        with_straight_refuge_probe(|| panic!("expected"));
++    }));
++    assert!(interrupted.is_err());
++    let (_, witness) = with_straight_refuge_probe(|| ());
++    assert_eq!(witness.result, StraightRefugeProbeResult::NotReached);
++}
++
++#[test]
++fn nesting_does_not_replace_outer_witness() {
++    let (_, witness) = with_straight_refuge_probe(|| {
++        let nested = catch_unwind(AssertUnwindSafe(|| {
++            with_straight_refuge_probe(|| ());
++        }));
++        assert!(nested.is_err());
++    });
++    assert_eq!(witness.result, StraightRefugeProbeResult::NotReached);
++}
++
++#[test]
++fn only_the_frozen_tick_can_claim_the_witness_once() {
++    use super::straight_refuge_probe::begin_execution;
++    use crate::game::{Direction, Tick};
++
++    let (_, witness) = with_straight_refuge_probe(|| {
++        assert!(!begin_execution(Tick(7231), Some(Direction::East)));
++        assert!(begin_execution(Tick(7234), Some(Direction::South)));
++        assert!(!begin_execution(Tick(7234), Some(Direction::East)));
++        assert!(!begin_execution(Tick(10978), Some(Direction::North)));
++    });
++    assert_eq!(witness.execution_tick, Some(Tick(7234)));
++    assert_eq!(witness.prior_root, Some(Direction::South));
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -56,0 +57,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map17_bound_refuge_tests.rs"]
++mod map17_bound_refuge_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_bound_refuge_tests.rs
+@@ -0,0 +1,360 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierPlantDevelopmentSummary, MoveProgressExperiment, RivalStopPlantExperiment,
++        StraightRefugeProbeResult, StraightRefugeProbeWitness, with_frontier_plant_development,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++        with_straight_refuge_probe,
++    },
++    game::{Direction, SeatId, State, StepEvent, Tick},
++};
++use serde::Serialize;
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map23_stall_tests::{WaitWitnessRow, capture_waits},
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++const SAMPLE_TICKS: [u64; 4] = [7_263, 7_294, 7_414, 7_471];
++const PREFIX: &str = "GRENADIERS_CPU_MAP17_BOUND_REFUGE";
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct HazardSample {
++    tick: u64,
++    actors: Vec<SampleActor>,
++    bombs: Vec<SampleBomb>,
++    flames: Vec<SampleFlame>,
++    events: Vec<String>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SampleActor {
++    seat: &'static str,
++    position: [i32; 2],
++    alive: bool,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SampleBomb {
++    id: u32,
++    owner: u32,
++    cell: [u16; 2],
++    range: u16,
++    placed_at: u64,
++    trigger: String,
++    blast: String,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SampleFlame {
++    cell: [u16; 2],
++    expires_at: u64,
++}
++
++thread_local! {
++    static SAMPLES: RefCell<Option<Vec<HazardSample>>> = const { RefCell::new(None) };
++}
++
++struct SampleGuard;
++
++impl Drop for SampleGuard {
++    fn drop(&mut self) {
++        SAMPLES.with(|samples| *samples.borrow_mut() = None);
++    }
++}
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<CommandWitness>,
++    waits: Vec<WaitWitnessRow>,
++    samples: Vec<HazardSample>,
++}
++
++#[test]
++#[ignore = "opt-in map-17 straight-refuge full native replay"]
++fn selected_map_17_straight_refuge_probe_native_replay() {
++    let case = fixed_case();
++    let (((captured, witness), summary), _rival_witness) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_plant_development(|| with_straight_refuge_probe(|| capture(case)))
++            })
++        });
++    assert_capture(&captured, case);
++    assert_eq!(witness.execution_tick, Some(Tick(7_234)));
++    assert_eq!(witness.result, StraightRefugeProbeResult::Selected);
++    assert_eq!(
++        (witness.prior_root, witness.bound_root),
++        (Some(Direction::South), Some(Direction::South))
++    );
++    assert_eq!(witness.start_at, Some(Tick(7_234)));
++    assert_eq!(witness.end_at, Some(Tick(7_294)));
++    assert_eq!(witness.retire_at, Some(Tick(7_456)));
++    assert_eq!(witness.work_spent, 7_121);
++    assert_refuge_outcome(&captured);
++    print_capture(&captured, witness, summary);
++}
++
++fn assert_refuge_outcome(captured: &Captured) {
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(captured.report.running_updates, 10_800);
++    assert_eq!(
++        captured.report.physical_subset_fingerprint,
++        "5e0da800f60c8aa8"
++    );
++    let inputs = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| [7_233, 7_263, 7_293].contains(&input.drained_at_tick))
++        .map(|input| (input.drained_at_tick, input.kind, input.movement.as_deref()))
++        .collect::<Vec<_>>();
++    assert_eq!(
++        inputs,
++        [
++            (7_233, "movement", Some("South")),
++            (7_233, "bomb", None),
++            (7_263, "movement", Some("South")),
++            (7_293, "movement", Some("Stop")),
++        ]
++    );
++    assert!(
++        captured
++            .samples
++            .iter()
++            .map(|sample| sample.tick)
++            .eq(SAMPLE_TICKS)
++    );
++    for (sample, y) in captured.samples.iter().zip([9_331, 10_867, 10_867, 10_842]) {
++        let focal = sample
++            .actors
++            .iter()
++            .find(|actor| actor.seat == "one")
++            .unwrap();
++        assert_eq!(focal.position, [1_536, y]);
++        assert!(focal.alive);
++    }
++    let endpoint = captured.samples.last().unwrap();
++    assert!(endpoint.bombs.is_empty() && endpoint.flames.is_empty());
++}
++
++fn capture(case: LeagueCase) -> Captured {
++    let ((((report, native), commands), waits), samples) = capture_samples(|| {
++        capture_waits(case.focal_seat, || {
++            capture_commands(case.focal_seat, true, || {
++                map41_survival_capture::capture(case.focal_seat, || {
++                    run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++                })
++            })
++        })
++    });
++    Captured {
++        report: report.expect("map-17 straight-refuge native replay"),
++        native,
++        commands,
++        waits,
++        samples,
++    }
++}
++
++fn capture_samples<T>(operation: impl FnOnce() -> T) -> (T, Vec<HazardSample>) {
++    SAMPLES.with(|samples| {
++        let mut samples = samples.borrow_mut();
++        assert!(samples.is_none(), "map-17 hazard samples cannot be nested");
++        *samples = Some(Vec::with_capacity(SAMPLE_TICKS.len()));
++    });
++    let guard = SampleGuard;
++    let result = operation();
++    let samples = SAMPLES.with(|samples| samples.borrow_mut().take().expect("active samples"));
++    drop(guard);
++    (result, samples)
++}
++
++pub(super) fn observe_step(state: &State, events: &[StepEvent]) {
++    let tick = state.tick().0;
++    if !SAMPLE_TICKS.contains(&tick) {
++        return;
++    }
++    SAMPLES.with(|samples| {
++        let mut samples = samples.borrow_mut();
++        let Some(samples) = samples.as_mut() else {
++            return;
++        };
++        assert!(samples.len() < SAMPLE_TICKS.len());
++        let public = state.public_view();
++        samples.push(HazardSample {
++            tick,
++            actors: public
++                .actors
++                .into_iter()
++                .map(|actor| SampleActor {
++                    seat: super::seat_name(actor.seat),
++                    position: [actor.position.x, actor.position.y],
++                    alive: actor.alive,
++                })
++                .collect(),
++            bombs: public
++                .bombs
++                .into_iter()
++                .map(|bomb| SampleBomb {
++                    id: bomb.id.0,
++                    owner: bomb.owner.0,
++                    cell: [bomb.cell.column, bomb.cell.row],
++                    range: bomb.range,
++                    placed_at: bomb.placed_at.0,
++                    trigger: format!("{:?}", bomb.trigger),
++                    blast: format!("{:?}", bomb.blast),
++                })
++                .collect(),
++            flames: public
++                .flames
++                .into_iter()
++                .map(|flame| SampleFlame {
++                    cell: [flame.cell.column, flame.cell.row],
++                    expires_at: flame.expires_at.0,
++                })
++                .collect(),
++            events: events
++                .iter()
++                .map(|event| format!("{:?}", event.kind))
++                .collect(),
++        });
++    });
++}
++
++fn fixed_case() -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 17
++                && case.focal_seat == SeatId::One
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::Hard70
++        })
++        .expect("fixed map-17 seat-One Hard70 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_capture(captured: &Captured, case: LeagueCase) {
++    let report = &captured.report;
++    let focal = &report.sides[case.focal_seat.index()];
++    assert_eq!((report.arena_seed, report.simulation_seed), (17, 101));
++    assert_eq!((report.focal_seed, report.reference_seed), (47, 31));
++    assert_eq!(
++        (report.focal_seat, report.reference_identity),
++        ("one", "hard-v70-authentic-driver")
++    );
++    assert!(report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_ne!(report.terminal, report.censored);
++    assert_eq!(report.round_result.is_some(), report.terminal);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(captured.native.steps.len() as u64, report.running_updates);
++    assert_eq!(captured.waits.len() as u64, report.running_updates);
++    assert_eq!(captured.commands.len() as u64, focal.decisions);
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "movement")
++            .count() as u64,
++        focal.movement_admitted
++    );
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "bomb")
++            .count() as u64,
++        focal.bombs_admitted
++    );
++}
++
++fn print_capture(
++    captured: &Captured,
++    witness: StraightRefugeProbeWitness,
++    summary: FrontierPlantDevelopmentSummary,
++) {
++    println!(
++        "{PREFIX}_REPORT={}",
++        serde_json::to_string(&captured.report).unwrap()
++    );
++    println!(
++        "{PREFIX}_COMMANDS={}",
++        serde_json::to_string(&captured.commands).unwrap()
++    );
++    println!(
++        "{PREFIX}_STEPS={}",
++        serde_json::to_string(&captured.native.steps).unwrap()
++    );
++    println!(
++        "{PREFIX}_WAITS={}",
++        serde_json::to_string(&captured.waits).unwrap()
++    );
++    println!(
++        "{PREFIX}_INPUTS={}",
++        serde_json::to_string(&captured.native.inputs).unwrap()
++    );
++    println!(
++        "{PREFIX}_HAZARDS={}",
++        serde_json::to_string(&captured.native.hazard_tail).unwrap()
++    );
++    println!(
++        "{PREFIX}_HAZARD_SAMPLES={}",
++        serde_json::to_string(&captured.samples).unwrap()
++    );
++    println!(
++        "{PREFIX}_WITNESS={}",
++        serde_json::json!({
++            "executionTick": witness.execution_tick.map(|tick| tick.0),
++            "priorRoot": witness.prior_root.map(|root| format!("{root:?}")),
++            "boundRoot": witness.bound_root.map(|root| format!("{root:?}")),
++            "startAt": witness.start_at.map(|tick| tick.0),
++            "endAt": witness.end_at.map(|tick| tick.0),
++            "retireAt": witness.retire_at.map(|tick| tick.0),
++            "workSpent": witness.work_spent,
++            "result": format!("{:?}", witness.result),
++            "frontierSummary": {
++                "renewalEvaluations": summary.renewal_evaluations,
++                "eligibleDecisions": summary.eligible_decisions,
++                "examinedCandidates": summary.examined_candidates,
++                "selectedPlantProposals": summary.selected_plant_proposals,
++                "workExhaustedDecisions": summary.work_exhausted_decisions,
++                "mathematicallyExhaustedDecisions": summary.mathematically_exhausted_decisions,
++                "extensionWork": summary.extension_work,
++                "guardWork": summary.guard_work,
++            },
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -89,0 +90,2 @@
++    #[cfg(test)]
++    super::map17_bound_refuge_tests::observe_step(state, &report.events);

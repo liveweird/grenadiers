@@ -106,3 +106,43 @@ intervention regression tests pass. Local evidence is in `target/cpu-map17-refug
 | Source proof | `afdad5c4fc83b7cad921006dd17b93549d76c10ba8b233fa8753b11a38c17679` |
 | Fixed movement replay | `51bd98768fb6b57862d13e8d9ed15b2fc9b74aa3a7a706100d77088f87f6304b` |
 | Fixed movement assessment | `947f7bfeaed651b304cd3dc9009a14c986431f7e15994f409c93418dc4f73ac1` |
+
+## Closed-loop replay with a bound refuge
+
+One experiment re-evaluates the already selected straight plant as a
+60-update southward move followed by a Stop at execution tick 7234. The
+full model binds the continuation under the original 65,536-unit
+allowance. This uses 7,121 extra units, bringing the decision to 49,197.
+The accepted South and Bomb inputs, physical plant and countdown are
+identical. The two replays match through tick 7233 and first differ
+physically at tick 7264.
+
+When Hard70's second bomb appears, Search renews the committed South
+route at observation 7263. At observation 7293 it admits the Stop that
+starts at tick 7294. Search reaches `(1536, 10867)` and is alive there
+at its own detonation on tick 7414. At tick 7471 both blasts have cleared
+and Search is alive in row 10. Normal play continues against Hard70 to
+a timeout at tick 10980. The treatment changes the physical fingerprint
+from `a40b9ae8f126f639` to `5e0da800f60c8aa8`.
+
+Apply the [bound continuation delta](fixtures/retained-search-map17-straight-refuge-probe.patch)
+after the fixed movement replay source. It reproduces seven changed or
+added files and leaves 2,821 unchanged. Build the release Core and
+server test libraries with the same offline toolchain. Run the test
+below with `--exact --ignored --nocapture --test-threads=1`.
+
+```text
+game::rooms::roster_owner::cpu_challenger::league::map17_bound_refuge_tests::selected_map_17_straight_refuge_probe_native_replay
+```
+
+The native test pins the selected continuation, admitted inputs, survival
+through both blasts and the timeout result. Exact shadow and Replay43,
+184 experimental Core tests and the prior fixed movement replay pass.
+Local evidence is in `target/cpu-map17-bound-refuge/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `70b2770f0e449d55e258ab88eed17f512dc5ee4041375c0b0407b10a1717786b` |
+| Source proof | `13e3702d844a118099293f3a202f97690ac4822358da996a04c35ea1ced84c0e` |
+| Closed-loop native replay | `62958c39f456255d35b446b1336701268922d7088beef55177c027cfc149847a` |
+| Closed-loop assessment | `5cf93d5c3ae98fa2201f46874bfd88cc2ff0c9b2297347cf2635b680136a1188` |

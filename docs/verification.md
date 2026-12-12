@@ -15,14 +15,11 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.78 release](releases.md#v1378--2026-12-06).
-The [factory record](history/cpu-native-task-factory-2026-12-06.md) documents deferred native
-assembly, shared budgeting, one-child ownership and cancellation-safe cleanup. All 152 optional
-Python tests, repository gates and independent source review pass. New tests assemble the real
-wrapper chain around fake engines without reset/step or model work. Real factory/scheduler
-integration remains a separate precheck; prior native results retain their accepted identities.
-Fresh image/Compose/security checks pass with eleven unchanged assets; unchanged Rust/Linux,
-dependency, frontend/browser and Kubernetes evidence is explicitly reused. Live Hard70 is unchanged.
+The canonical release record is [v1.3.79](releases.md#v1379--2026-12-12). The
+[dependency refresh record](history/dependency-refresh-2026-12-12.md) contains the frontend,
+Chromium, build and security evidence. The earlier
+[native task factory record](history/cpu-native-task-factory-2026-12-06.md) retains the v1.3.78
+Python verification and limits.
 
 ## Historical fragment compatibility
 

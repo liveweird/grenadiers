@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.80 — 2026-12-12
+
+- Refresh the pinned Rust 1.100.1 builder image for production and measurement builds.
+
 ## 1.3.79 — 2026-12-12
 
 - Update the frontend and browser-test dependencies, regenerate the standalone validators, and refresh the Debian runtime image pin.

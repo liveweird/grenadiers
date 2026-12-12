@@ -103,6 +103,12 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.80 — 2026-12-12
+
+Refresh the Rust 1.100.1 builder image for production and measurement builds. The
+[builder refresh record](history/rust-builder-refresh-2026-12-12.md) documents the new image,
+focused verification, and checks reused from v1.3.79.
+
 ## v1.3.79 — 2026-12-12
 
 Refresh web, browser test, backend and Debian dependencies, including the patched Serde packages.

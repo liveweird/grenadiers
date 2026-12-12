@@ -15,9 +15,10 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.79](releases.md#v1379--2026-12-12). The
-[dependency refresh record](history/dependency-refresh-2026-12-12.md) contains the frontend,
-Chromium, build and security evidence. The earlier
+The canonical release record is [v1.3.80](releases.md#v1380--2026-12-12). The
+[builder refresh record](history/rust-builder-refresh-2026-12-12.md) contains the new Linux
+image, browser and scan evidence. The [v1.3.79 dependency refresh](history/dependency-refresh-2026-12-12.md)
+retains the full frontend and Rust checks. The earlier
 [native task factory record](history/cpu-native-task-factory-2026-12-06.md) retains the v1.3.78
 Python verification and limits.
 

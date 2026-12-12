@@ -5,6 +5,7 @@
 ## 1.3.79 — 2026-12-12
 
 - Update the frontend and browser-test dependencies, regenerate the standalone validators, and refresh the Debian runtime image pin.
+- Refresh the Node and Rust toolchains and backend libraries, including patched Serde releases for the latest RustSec advisories.
 
 ## 1.3.78 — 2026-12-06
 

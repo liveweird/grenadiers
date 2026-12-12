@@ -48,7 +48,7 @@ updates and anything outside a group remain individual proposals for explicit re
 apply only to version updates, so security updates remain separate, visible pull requests. There
 are no ignored dependency versions and no automatic merge policy.
 
-`getrandom = "=0.3.4"` stays outside the Cargo group because it is the server's OS-entropy
+`getrandom = "=0.4.3"` stays outside the Cargo group because it is the server's OS-entropy
 boundary for ordinary session tokens, room identifiers and codes, resume capabilities, and
 private round seeds. Its output is not itself a replay algorithm: journals capture the actual
 round seed. An upgrade still needs individual review of supported targets, the fill API, and

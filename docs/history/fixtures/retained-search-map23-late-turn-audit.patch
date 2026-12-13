@@ -1,0 +1,610 @@
+--- a/core/src/cpu/experimental/frontier_late_turn.rs
++++ b/core/src/cpu/experimental/frontier_late_turn.rs
+@@ -68,0 +69 @@
++    pub first_selected: Option<FrontierLateTurnWitness>,
+@@ -310,0 +312,7 @@
++        STATE.with(|state| {
++            let mut state = state.borrow_mut();
++            let state = state.as_mut().unwrap();
++            if state.development && state.summary.first_selected.is_none() {
++                state.summary.first_selected = Some(state.witness);
++            }
++        });
+--- a/core/src/cpu/experimental/stall_candidate_types.rs
++++ b/core/src/cpu/experimental/stall_candidate_types.rs
+@@ -57,0 +58 @@
++    pub own_demolition: Option<u16>,
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -14,2 +14,3 @@
+-const TICKS: [u64; 13] = [
+-    8_770, 8_773, 8_776, 8_779, 8_782, 8_785, 9_007, 9_418, 9_421, 9_424, 9_427, 9_430, 9_433,
++const TICKS: [u64; 16] = [
++    418, 868, 1_000, 8_770, 8_773, 8_776, 8_779, 8_782, 8_785, 9_007, 9_418, 9_421, 9_424, 9_427,
++    9_430, 9_433,
+@@ -253 +254 @@
+-        let (outcome, win, own_upgrade, committed, endpoint) = match result {
++        let (outcome, win, demolition, own_upgrade, committed, endpoint) = match result {
+@@ -256,0 +258 @@
++                Some(result.own_demolition),
+@@ -261,2 +263,2 @@
+-            Ok(None) => ("rejected", None, None, None, None),
+-            Err(_) => ("error", None, None, None, None),
++            Ok(None) => ("rejected", None, None, None, None, None),
++            Err(_) => ("error", None, None, None, None, None),
+@@ -277,0 +280 @@
++                own_demolition: demolition,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -72,0 +73,9 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_late_turn_audit_capture.rs"]
++mod late_turn_audit_capture;
++#[cfg(test)]
++#[path = "cpu_challenger_league_late_turn_audit_evidence.rs"]
++mod late_turn_audit_evidence;
++#[cfg(test)]
++#[path = "cpu_challenger_league_late_turn_audit_tests.rs"]
++mod late_turn_audit_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_late_turn_audit_capture.rs
+@@ -0,0 +1,151 @@
++use std::cell::RefCell;
++
++use grenadiers_core::game::{CellId, PickupKind, State};
++use serde::Serialize;
++
++use super::seat_name;
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct ActorSnapshot {
++    seat: &'static str,
++    id: u32,
++    position: [i32; 2],
++    cell: Option<[u16; 2]>,
++    heading: String,
++    speed: String,
++    alive: bool,
++    bomb_capacity: u16,
++    bomb_range: u16,
++    live_bomb_count: usize,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct SceneSnapshot {
++    pub(super) tick: u64,
++    width: u16,
++    height: u16,
++    actors: Vec<ActorSnapshot>,
++    blocks: Vec<[u16; 2]>,
++    pub(super) removed_blocks: Vec<[u16; 2]>,
++    pickups: Vec<([u16; 2], String)>,
++    terrain: Option<Vec<String>>,
++}
++
++struct Capture {
++    first_tick: u64,
++    last_blocks: Option<Vec<CellId>>,
++    last_pickups: Option<Vec<(CellId, PickupKind)>>,
++    rows: Vec<SceneSnapshot>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub(super) fn capture<T>(
++    first_tick: u64,
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<SceneSnapshot>) {
++    CAPTURE.with(|capture| {
++        assert!(
++            capture.borrow().is_none(),
++            "late-turn evaluator capture cannot nest"
++        );
++        *capture.borrow_mut() = Some(Capture {
++            first_tick,
++            last_blocks: None,
++            last_pickups: None,
++            rows: Vec::new(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let rows = CAPTURE.with(|capture| capture.borrow_mut().take().unwrap().rows);
++    drop(guard);
++    (result, rows)
++}
++
++pub(super) fn observe_step(state: &State) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        let tick = state.tick().0;
++        if tick < capture.first_tick {
++            return;
++        }
++        let public = state.public_view();
++        let pickups = public
++            .pickups
++            .iter()
++            .map(|p| (p.cell, p.kind))
++            .collect::<Vec<_>>();
++        if capture.last_blocks.as_ref() == Some(&public.arena.blocks)
++            && capture.last_pickups.as_ref() == Some(&pickups)
++        {
++            return;
++        }
++        let removed = capture
++            .last_blocks
++            .as_ref()
++            .map_or_else(Vec::new, |previous| {
++                previous
++                    .iter()
++                    .filter(|cell| !public.arena.blocks.contains(cell))
++                    .copied()
++                    .collect()
++            });
++        let terrain = capture.rows.is_empty().then(|| {
++            public
++                .arena
++                .terrain
++                .iter()
++                .map(|value| format!("{value:?}"))
++                .collect()
++        });
++        capture.rows.push(SceneSnapshot {
++            tick,
++            width: public.arena.width,
++            height: public.arena.height,
++            actors: public
++                .actors
++                .iter()
++                .map(|actor| ActorSnapshot {
++                    seat: seat_name(actor.seat),
++                    id: actor.id.0,
++                    position: [actor.position.x, actor.position.y],
++                    cell: actor.position.cell().map(|cell| [cell.column, cell.row]),
++                    heading: format!("{:?}", actor.heading),
++                    speed: format!("{:?}", actor.speed),
++                    alive: actor.alive,
++                    bomb_capacity: actor.bomb_capacity,
++                    bomb_range: actor.bomb_range,
++                    live_bomb_count: actor.live_bomb_count,
++                })
++                .collect(),
++            blocks: public.arena.blocks.iter().map(cell).collect(),
++            removed_blocks: removed.iter().map(cell).collect(),
++            pickups: pickups
++                .iter()
++                .map(|(cell, kind)| ([cell.column, cell.row], format!("{kind:?}")))
++                .collect(),
++            terrain,
++        });
++        capture.last_blocks = Some(public.arena.blocks);
++        capture.last_pickups = Some(pickups);
++    });
++}
++
++const fn cell(value: &CellId) -> [u16; 2] {
++    [value.column, value.row]
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_late_turn_audit_evidence.rs
+@@ -0,0 +1,76 @@
++use grenadiers_core::{
++    cpu::experimental::{StallCandidateCapture, StallProgramOutcome},
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::{
++    late_turn_audit_capture::SceneSnapshot,
++    map41_survival_capture::{Map41SurvivalCapture, Map41SurvivalStep},
++};
++
++pub(super) fn candidate(capture: StallCandidateCapture, tick: u64) -> serde_json::Value {
++    assert!(!capture.overflowed);
++    let decision = capture
++        .decisions
++        .into_iter()
++        .find(|row| row.execution_tick.0 == tick)
++        .unwrap();
++    json!({"executionTick": tick, "programs": decision.programs.into_iter().map(|witness| {
++        let outcome = match witness.outcome {
++            StallProgramOutcome::Completed { score } => json!({"status":"completed","score":score}),
++            StallProgramOutcome::Rejected { stage } => json!({"status":"rejected","stage":stage}),
++            StallProgramOutcome::Error(error) => json!({"status":"error","reason":format!("{error:?}")}),
++        };
++        json!({"kind":witness.program.kind,"root":format!("{:?}",witness.program.root),
++            "turn":witness.program.turn.map(|value|format!("{value:?}")),"outcome":outcome,
++            "branches":witness.branches.into_iter().map(|branch|json!({
++                "rival":branch.rival,"movementOrder":branch.movement_order,
++                "outcome":branch.outcome,"win":branch.win,"demolition":branch.own_demolition,
++                "upgrade":branch.own_upgrade,
++                "committed":branch.own_committed_endpoint.map(|position|[position.x,position.y]),
++                "endpoint":branch.own_endpoint.map(|position|[position.x,position.y]),
++                "placements":branch.placements.into_iter().map(|placement|json!({
++                    "owner":placement.owner.0,"cell":[placement.cell.column,placement.cell.row],
++                    "placedAt":placement.placed_at.0,"detonatesAt":placement.detonates_at.0,
++                })).collect::<Vec<_>>()
++            })).collect::<Vec<_>>()})
++    }).collect::<Vec<_>>()})
++}
++
++pub(super) fn opening_use(
++    native: &Map41SurvivalCapture,
++    scenes: &[SceneSnapshot],
++    seat: SeatId,
++) -> serde_json::Value {
++    let removed = scenes
++        .iter()
++        .flat_map(|row| row.removed_blocks.iter().map(move |cell| (row.tick, *cell)));
++    json!(removed.map(|(removed_at, cell)| {
++        let reached = native.steps.iter().find(|step| step.tick >= removed_at
++            && step.actors[seat.index()].cell == Some(cell));
++        json!({"cell":cell,"removedAt":removed_at,"firstReachedAt":reached.map(|step|step.tick),
++            "position":reached.map(|step|[step.actors[seat.index()].x,step.actors[seat.index()].y])})
++    }).collect::<Vec<_>>())
++}
++
++pub(super) fn landmarks<'a>(
++    native: &'a Map41SurvivalCapture,
++    execution: u64,
++    scenes: &[SceneSnapshot],
++    uses: &serde_json::Value,
++) -> Vec<&'a Map41SurvivalStep> {
++    let mut ticks = vec![execution, native.steps.last().unwrap().tick];
++    ticks.extend(scenes.iter().map(|row| row.tick));
++    ticks.extend(
++        uses.as_array()
++            .unwrap()
++            .iter()
++            .filter_map(|row| row["firstReachedAt"].as_u64()),
++    );
++    native
++        .steps
++        .iter()
++        .filter(|step| ticks.iter().any(|tick| step.tick.abs_diff(*tick) <= 3))
++        .collect()
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_late_turn_audit_tests.rs
+@@ -0,0 +1,321 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, FrontierLateTurnStage, MoveProgressExperiment,
++        RivalStopPlantExperiment, capture_map29_stall_candidates,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    late_turn_audit_capture, late_turn_audit_evidence,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run, seat_name,
++};
++
++#[derive(Clone, Copy)]
++struct AuditCase {
++    arena: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    execution: u64,
++    control_fingerprint: &'static str,
++    treatment_fingerprint: &'static str,
++    treatment_result: &'static str,
++    treatment_updates: u64,
++}
++
++const CASES: [AuditCase; 3] = [
++    audit(
++        23,
++        SeatId::Two,
++        ReferenceProfile::Standard62,
++        1_000,
++        "f2cb2921aab818cb",
++        "f939210d11f8cf0d",
++        "Draw(Timeout)",
++        10_800,
++    ),
++    audit(
++        17,
++        SeatId::Two,
++        ReferenceProfile::Standard62,
++        418,
++        "e02bf7f8a3ea7efe",
++        "16872d1df559b8bd",
++        "Winner(Two)",
++        10_591,
++    ),
++    audit(
++        31,
++        SeatId::One,
++        ReferenceProfile::Hard70,
++        868,
++        "5654de81ed118a95",
++        "111cd7d8b0010cbf",
++        "Winner(One)",
++        4_573,
++    ),
++];
++
++const fn audit(
++    arena: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    execution: u64,
++    control_fingerprint: &'static str,
++    treatment_fingerprint: &'static str,
++    treatment_result: &'static str,
++    treatment_updates: u64,
++) -> AuditCase {
++    AuditCase {
++        arena,
++        seat,
++        reference,
++        execution,
++        control_fingerprint,
++        treatment_fingerprint,
++        treatment_result,
++        treatment_updates,
++    }
++}
++
++#[test]
++#[ignore = "opt-in three-case late-turn score and native audit"]
++fn selected_frontier_late_turn_score_audit() {
++    for selected in CASES {
++        run_audit(selected);
++    }
++}
++
++fn run_audit(selected: AuditCase) {
++    let case = fixed_case(selected);
++    let (((((control_result, control_native), control_commands), control_scene), _connectivity), _) =
++        strongest(|| {
++            with_fresh_bomb_connectivity_development(|| {
++                late_turn_audit_capture::capture(selected.execution - 1, || {
++                    capture_commands(case.focal_seat, true, || {
++                        map41_survival_capture::capture(case.focal_seat, || {
++                            run(case, super::LEAGUE_UPDATE_CAP)
++                        })
++                    })
++                })
++            })
++        });
++    let control = control_result.expect("control replay");
++    let (
++        (
++            (
++                (
++                    (((treatment_result, treatment_native), treatment_commands), treatment_scene),
++                    candidates,
++                ),
++                late,
++            ),
++            _connectivity,
++        ),
++        _,
++    ) = strongest(|| {
++        with_fresh_bomb_connectivity_development(|| {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::Structural, || {
++                capture_map29_stall_candidates(|| {
++                    late_turn_audit_capture::capture(selected.execution - 1, || {
++                        capture_commands(case.focal_seat, true, || {
++                            map41_survival_capture::capture(case.focal_seat, || {
++                                run(case, super::LEAGUE_UPDATE_CAP)
++                            })
++                        })
++                    })
++                })
++            })
++        })
++    });
++    let witness = late.first_selected.expect("first structural selection");
++    let treatment = treatment_result.expect("treatment replay");
++    assert_report(&control, selected.control_fingerprint);
++    assert_report(&treatment, selected.treatment_fingerprint);
++    assert_eq!(
++        treatment.round_result.as_deref(),
++        Some(selected.treatment_result)
++    );
++    assert_eq!(treatment.running_updates, selected.treatment_updates);
++    assert_eq!(witness.stage, FrontierLateTurnStage::Selected);
++    assert_eq!(witness.execution_tick.0, selected.execution);
++    assert_prefixes(
++        selected.execution,
++        &control,
++        &control_native,
++        &treatment,
++        &treatment_native,
++    );
++    assert!(
++        control_commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert!(
++        treatment_commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    let candidates = late_turn_audit_evidence::candidate(candidates, selected.execution);
++    let use_evidence =
++        late_turn_audit_evidence::opening_use(&treatment_native, &treatment_scene, case.focal_seat);
++    let landmarks = late_turn_audit_evidence::landmarks(
++        &treatment_native,
++        selected.execution,
++        &treatment_scene,
++        &use_evidence,
++    );
++    let label = format!(
++        "MAP{}_{}_{}",
++        selected.arena,
++        seat_name(selected.seat),
++        selected.reference.identity()
++    );
++    println!("GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_WITNESS={witness:?}");
++    println!(
++        "GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_SUMMARY={}",
++        json!({"selectedCount": late.selected, "firstSelectedTick": late.first_selected_tick.map(|tick| tick.0)})
++    );
++    println!("GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_CANDIDATES={candidates}");
++    println!(
++        "GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_CONTROL_SCENE={}",
++        json!(control_scene)
++    );
++    println!(
++        "GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_TREATMENT_SCENE={}",
++        json!(treatment_scene)
++    );
++    println!("GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_OPENING_USE={use_evidence}");
++    println!(
++        "GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_LANDMARK_STEPS={}",
++        json!(landmarks)
++    );
++    println!(
++        "GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_CONTROL_REPORT={}",
++        serde_json::to_string(&control).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_LATE_TURN_AUDIT_{label}_TREATMENT_REPORT={}",
++        serde_json::to_string(&treatment).unwrap()
++    );
++    if selected.arena == 23 {
++        let start = control_native
++            .steps
++            .last()
++            .unwrap()
++            .tick
++            .saturating_sub(240);
++        let terminal = control_native
++            .steps
++            .iter()
++            .filter(|step| step.tick >= start)
++            .collect::<Vec<_>>();
++        println!(
++            "GRENADIERS_CPU_LATE_TURN_AUDIT_MAP23_CONTROL_TERMINAL={}",
++            json!(terminal)
++        );
++        let end = control_native.steps.last().unwrap().tick;
++        let coupled = treatment_native
++            .steps
++            .iter()
++            .filter(|step| (start..=end).contains(&step.tick))
++            .collect::<Vec<_>>();
++        println!(
++            "GRENADIERS_CPU_LATE_TURN_AUDIT_MAP23_TREATMENT_COUPLED_WINDOW={}",
++            json!(coupled)
++        );
++        println!(
++            "GRENADIERS_CPU_LATE_TURN_AUDIT_MAP23_CONTROL_HAZARDS={}",
++            json!(control_native.hazard_tail)
++        );
++    }
++}
++
++fn strongest<T>(
++    operation: impl FnOnce() -> T,
++) -> (
++    T,
++    Option<grenadiers_core::cpu::experimental::RivalStopPlantWitness>,
++) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, operation)
++    })
++}
++
++fn fixed_case(selected: AuditCase) -> LeagueCase {
++    development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == selected.arena
++                && case.focal_seat == selected.seat
++                && case.simulation_seed == 101
++                && case.reference == selected.reference
++        })
++        .unwrap()
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str) {
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++}
++
++fn assert_prefixes(
++    tick: u64,
++    control: &LeagueReport,
++    control_native: &Map41SurvivalCapture,
++    treatment: &LeagueReport,
++    treatment_native: &Map41SurvivalCapture,
++) {
++    assert_eq!(
++        control_native
++            .steps
++            .iter()
++            .take_while(|s| s.tick < tick)
++            .collect::<Vec<_>>(),
++        treatment_native
++            .steps
++            .iter()
++            .take_while(|s| s.tick < tick)
++            .collect::<Vec<_>>()
++    );
++    let inputs = |native: &Map41SurvivalCapture| {
++        serde_json::to_value(
++            native
++                .inputs
++                .iter()
++                .filter(|input| input.drained_at_tick + 1 < tick)
++                .collect::<Vec<_>>(),
++        )
++        .unwrap()
++    };
++    assert_eq!(inputs(control_native), inputs(treatment_native));
++    assert_eq!(
++        control
++            .schedule
++            .iter()
++            .take_while(|r| r.earliest_mailbox_tick < tick)
++            .collect::<Vec<_>>(),
++        treatment
++            .schedule
++            .iter()
++            .take_while(|r| r.earliest_mailbox_tick < tick)
++            .collect::<Vec<_>>()
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -89,0 +90,2 @@
++    #[cfg(test)]
++    super::late_turn_audit_capture::observe_step(state);

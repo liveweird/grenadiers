@@ -66,3 +66,43 @@ build. Local evidence is in `target/cpu-frontier-late-turn-filter/`.
 | Demolition and progress reports | `f206d38a7ffad7ed59eab05f9f9bea0b770f2841d272de4ec285dffac79ea70b` |
 | Residence reports | `576e52242970b1dbd505843e6cbaa1a845ac13b624fcbb3ec5b136f81dc050df` |
 | Assessment | `525739c1f07769d5140e1c476bae5a502f824ab901c123548cac1e5c4010d15d` |
+
+## The lost map-23 win and two positive controls
+
+The audit compares the first structural plant in map 23 against
+Standard62 with the winning map-17 and map-31 plants. In all three
+replays, demolition decides the initial comparison. The plant preserves
+the original modeled win count and committed progress. Its modeled final
+distance to the current frontier increases. For map 23 the committed
+progress of 75 units comes from alignment within the current tile.
+
+| Map and first plant | Observable demolition and subsequent use |
+| --- | --- |
+| 23 at tick 1000 | Both cleared cells, `(13, 7)` and `(12, 9)`, are later visited at 1496 and 3970. |
+| 17 at tick 418 | Both cleared cells are visited, and the blast reveals a speed pickup at `(12, 9)`. |
+| 31 at tick 868 | Both cleared cells are visited, and the blast reveals a bomb capacity pickup at `(4, 1)`. |
+
+Map 23's side-exit control wins on tick 10774. Search's bomb 39, placed
+at `(13, 9)`, produces the new flame at the opponent's position in
+`(13, 10)`. In the structural replay Search bombs along column 11 in the
+corresponding window and both actors survive to the timeout. The current
+structural replay selects two later-turn plants. The useful first
+demolition and the later change in attack position leave the opening
+choice an insufficient basis for a veto. The pickups revealed on the
+other maps were concealed at decision time.
+
+Materialize the archive through the [combined structural screen](cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
+and apply the [score audit delta](fixtures/retained-search-map23-late-turn-audit.patch).
+It reproduces eight changes or additions and 2,832 unchanged files.
+Run the same offline release build and the ignored test ending in
+`late_turn_audit_tests::selected_frontier_late_turn_score_audit`.
+All six complete reports reproduce the saved side-exit and structural
+reports outside elapsed fields, with ordinary admissions, exact shadow
+and Replay43. Local evidence is in `target/cpu-map23-late-turn-audit/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `bce6f61b0d9f81db3e2337ffb8ab9702b4cfd9ff3b16c9fffbc8b46b3a508a4e` |
+| Source proof | `09e5f04d792c17e444eac5de9e7bb725b16e14185941bdb57c911cac410c3da4` |
+| Native traces | `c960896705b40121566026b4f4a78891cf8931526e876bc712a51b77bec66cad` |
+| Assessment | `52ea09db9539cf17ef6e31c639d542052a62f7e4a5222596c1e8f420bfa4232b` |

@@ -1,0 +1,350 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -57,0 +58 @@
++    super::lateral_candidates::begin_search(execution_tick, scene.own.position, anchor);
+@@ -70,0 +72,3 @@
++            if bend.is_none() {
++                super::lateral_candidates::begin_root(direction, continuation);
++            }
+@@ -92,0 +97,3 @@
++                if bend.is_none() {
++                    super::lateral_candidates::finish_root(None);
++                }
+@@ -106,0 +114,3 @@
++            if bend.is_none() {
++                super::lateral_candidates::finish_root(Some(completed.score));
++            }
+@@ -146,0 +157,3 @@
++    super::lateral_candidates::finish_search(
++        best.and_then(|completed| completed.selected.root.map(|root| (root, completed.score))),
++    );
+@@ -169 +182 @@
+-    if !stationary_commitment_progresses(
++    let stationary_completed = stationary_commitment_progresses(
+@@ -177 +190,3 @@
+-    )? {
++    )?;
++    super::lateral_candidates::stationary(stationary_completed);
++    if !stationary_completed {
+@@ -193,2 +208,8 @@
+-            Ok(Some(result)) => branches.push(result),
+-            Ok(None) => return Ok(None),
++            Ok(Some(result)) => {
++                super::lateral_candidates::branch(order, Some(&result));
++                branches.push(result);
++            }
++            Ok(None) => {
++                super::lateral_candidates::branch(order, None);
++                return Ok(None);
++            }
+--- /dev/null
++++ b/core/src/cpu/experimental/lateral_candidates.rs
+@@ -0,0 +1,226 @@
++use std::cell::RefCell;
++
++use serde::Serialize;
++
++use crate::game::{Direction, Position, Tick};
++
++use super::foreign_recovery::HazardAnchor;
++use super::pair::MovementOrder;
++use super::rollout::BranchResult;
++use super::scoring::{Score, score_diagnostic};
++
++const TICKS: [u64; 2] = [1_273, 1_282];
++
++#[derive(Clone, Debug, Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralCandidateCapture {
++    pub snapshots: Vec<LateralCandidateSnapshot>,
++    pub overflowed: bool,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralCandidateSnapshot {
++    pub execution_tick: u64,
++    pub own_position: [i32; 2],
++    pub own_cell: Option<[u16; 2]>,
++    pub anchor_retire_at: u64,
++    pub anchor_retain: bool,
++    pub roots: Vec<LateralRootAttempt>,
++    pub selected_root: Option<&'static str>,
++    pub selected_score: Option<[i64; 6]>,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralRootAttempt {
++    pub root: &'static str,
++    pub stationary_displacement_completed: Option<bool>,
++    pub branches: Vec<LateralBranch>,
++    pub score: Option<[i64; 6]>,
++    pub continuation_end_at: u64,
++    pub continuation_retire_at: u64,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralBranch {
++    pub order: &'static str,
++    pub full_horizon_completed: bool,
++    pub win: Option<bool>,
++    pub demolition: Option<u16>,
++    pub upgrade: Option<u16>,
++    pub committed_position: Option<[i32; 2]>,
++    pub committed_cell: Option<[u16; 2]>,
++    pub endpoint_position: Option<[i32; 2]>,
++    pub endpoint_cell: Option<[u16; 2]>,
++}
++
++#[derive(Default)]
++struct Capture {
++    output: LateralCandidateCapture,
++    active: Option<LateralCandidateSnapshot>,
++    root: Option<LateralRootAttempt>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub fn capture_lateral_candidates<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, LateralCandidateCapture) {
++    CAPTURE.with(|capture| {
++        assert!(
++            capture.borrow().is_none(),
++            "lateral capture cannot be nested"
++        );
++        *capture.borrow_mut() = Some(Capture::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let output = CAPTURE.with(|capture| {
++        let capture = capture.borrow_mut().take().expect("active capture");
++        assert!(capture.active.is_none() && capture.root.is_none());
++        capture.output
++    });
++    drop(guard);
++    (result, output)
++}
++
++pub(super) fn begin_search(execution_tick: Tick, own_position: Position, anchor: HazardAnchor) {
++    if !TICKS.contains(&execution_tick.0) {
++        return;
++    }
++    with_capture(|capture| {
++        assert!(capture.active.is_none() && capture.root.is_none());
++        capture.active = Some(LateralCandidateSnapshot {
++            execution_tick: execution_tick.0,
++            own_position: position(own_position),
++            own_cell: cell(own_position),
++            anchor_retire_at: anchor.retire_at.0,
++            anchor_retain: anchor.retain,
++            roots: Vec::with_capacity(4),
++            selected_root: None,
++            selected_score: None,
++        });
++    });
++}
++
++pub(super) fn begin_root(root: Direction, continuation: super::EscapeContinuation) {
++    with_capture(|capture| {
++        if capture.active.is_none() {
++            return;
++        }
++        assert!(capture.root.is_none());
++        capture.root = Some(LateralRootAttempt {
++            root: direction(root),
++            stationary_displacement_completed: None,
++            branches: Vec::with_capacity(2),
++            score: None,
++            continuation_end_at: continuation.end_at.0,
++            continuation_retire_at: continuation.retire_at.0,
++        });
++    });
++}
++
++pub(super) fn stationary(completed: bool) {
++    with_root(|root| root.stationary_displacement_completed = Some(completed));
++}
++
++pub(super) fn branch(order: MovementOrder, result: Option<&BranchResult>) {
++    with_root(|root| {
++        root.branches.push(LateralBranch {
++            order: order_name(order),
++            full_horizon_completed: result.is_some(),
++            win: result.map(|result| result.win),
++            demolition: result.map(|result| result.own_demolition),
++            upgrade: result.map(|result| result.own_upgrade),
++            committed_position: result.map(|result| position(result.own_committed_endpoint)),
++            committed_cell: result.and_then(|result| cell(result.own_committed_endpoint)),
++            endpoint_position: result.map(|result| position(result.own_endpoint)),
++            endpoint_cell: result.and_then(|result| cell(result.own_endpoint)),
++        });
++    });
++}
++
++pub(super) fn finish_root(score: Option<Score>) {
++    with_capture(|capture| {
++        let Some(mut root) = capture.root.take() else {
++            return;
++        };
++        root.score = score.map(score_diagnostic);
++        capture
++            .active
++            .as_mut()
++            .expect("active search")
++            .roots
++            .push(root);
++    });
++}
++
++pub(super) fn finish_search(selected: Option<(Direction, Score)>) {
++    with_capture(|capture| {
++        let Some(mut snapshot) = capture.active.take() else {
++            return;
++        };
++        assert!(capture.root.is_none());
++        if let Some((root, score)) = selected {
++            snapshot.selected_root = Some(direction(root));
++            snapshot.selected_score = Some(score_diagnostic(score));
++        }
++        if capture.output.snapshots.len() == TICKS.len() {
++            capture.output.overflowed = true;
++        } else {
++            capture.output.snapshots.push(snapshot);
++        }
++    });
++}
++
++fn with_capture(operation: impl FnOnce(&mut Capture)) {
++    CAPTURE.with(|capture| {
++        if let Some(capture) = capture.borrow_mut().as_mut() {
++            operation(capture);
++        }
++    });
++}
++
++fn with_root(operation: impl FnOnce(&mut LateralRootAttempt)) {
++    with_capture(|capture| {
++        if let Some(root) = capture.root.as_mut() {
++            operation(root);
++        }
++    });
++}
++
++const fn direction(value: Direction) -> &'static str {
++    match value {
++        Direction::North => "north",
++        Direction::East => "east",
++        Direction::South => "south",
++        Direction::West => "west",
++    }
++}
++
++const fn order_name(value: MovementOrder) -> &'static str {
++    match value {
++        MovementOrder::OwnFirst => "ownFirst",
++        MovementOrder::RivalFirst => "rivalFirst",
++    }
++}
++
++const fn position(value: Position) -> [i32; 2] {
++    [value.x, value.y]
++}
++
++fn cell(value: Position) -> Option<[u16; 2]> {
++    value.cell().map(|cell| [cell.column, cell.row])
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -24,0 +25 @@
++mod lateral_candidates;
+@@ -81,0 +83,2 @@
++#[doc(hidden)]
++pub use lateral_candidates::{LateralCandidateCapture, capture_lateral_candidates};
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_structural_stall_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_structural_stall_tests.rs
+@@ -3,4 +3,4 @@
+-        with_chain_recovery_development, with_fresh_bomb_connectivity_development,
+-        with_frontier_late_turn_filter, with_move_progress_experiment,
+-        with_rival_stop_plant_experiment, FrontierLateTurnFilterArm, MoveProgressExperiment,
+-        RivalStopPlantExperiment,
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        capture_lateral_candidates, with_chain_recovery_development,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
+@@ -10,0 +11,17 @@
++#[test]
++#[ignore = "opt-in map-17 fair observed-recovery lateral candidate audit"]
++fn selected_map_17_lateral_candidates() {
++    observe_lateral(
++        "structural-standard62",
++        ReferenceProfile::Standard62,
++        "4dd5aaa2628b4d78",
++        751,
++    );
++    observe_lateral(
++        "structural-hard70",
++        ReferenceProfile::Hard70,
++        "54d8dbca1b2e9bf2",
++        725,
++    );
++}
++
+@@ -12,3 +29,3 @@
+-    cases::development_cases, map23_stall_tests::capture_waits, map41_survival_capture,
+-    map41_survival_tests::capture_commands, move_progress_development_tests, run, Focal,
+-    LeagueCase, LeagueReport, ReferenceProfile,
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
++    map23_stall_tests::capture_waits, map41_survival_capture,
++    map41_survival_tests::capture_commands, move_progress_development_tests, run,
+@@ -82,0 +100,38 @@
++fn observe_lateral(
++    label: &'static str,
++    reference: ReferenceProfile,
++    fingerprint: &str,
++    stationary: u64,
++) {
++    let (((((report, native), commands), waits), _), lateral) =
++        capture_lateral_candidates(|| treatment(|| capture(fixed_case(reference))));
++    let report = report.expect("fixed map-17 lateral-candidate replay");
++    assert_capture(&report, &native, &commands, &waits, fingerprint, stationary);
++    assert!(!lateral.overflowed);
++    assert_eq!(lateral.snapshots.len(), 2);
++    assert_eq!(
++        lateral
++            .snapshots
++            .iter()
++            .map(|snapshot| snapshot.execution_tick)
++            .collect::<Vec<_>>(),
++        [1_273, 1_282]
++    );
++    assert!(
++        lateral
++            .snapshots
++            .iter()
++            .all(|snapshot| snapshot.roots.len() == 4)
++    );
++    println!(
++        "GRENADIERS_CPU_MAP17_LATERAL_CANDIDATES={}",
++        serde_json::json!({
++            "label": label,
++            "fingerprint": report.physical_subset_fingerprint,
++            "result": report.round_result,
++            "stationary": report.sides[0].finite_wait_metrics,
++            "capture": lateral,
++        })
++    );
++}
++

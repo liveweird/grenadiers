@@ -69,10 +69,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and [optimized map-37](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#elapsed-time-in-the-map-37-hard70-match)
     samples cover fixed workloads. The [native Search shadow](docs/history/cpu-native-search-shadow-2026-12-13.md)
     records exact-slot delivery on the shared workers. The [controlled application](docs/history/cpu-applied-search-worker-2026-12-13.md)
-    verifies ordinary input and replay with native worker results. The [paced application](docs/history/cpu-paced-search-worker-2026-12-13.md)
-    exercises Search and Hard70 together in one supported match. Extend the applied
-    experiment to multiple rooms and define the required subject, measurements and numerical
-    limits. Broader mechanics and human playtesting remain promotion checks.
+    verifies ordinary input and replay with native worker results. The [paced room-load comparison](docs/history/cpu-paced-search-room-load-2026-12-13.md)
+    applies Search and Hard70 in one and eight supported matches on the same pair of
+    native workers. Define the acceptance subject, workload and numerical limits.
+    Production-owner integration, broader mechanics and human playtesting remain
+    promotion checks.
   - The [bounded training pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)
     ended without a checkpoint. Preserve the objective, reward, action/history interface,
     cohort boundaries and work accounting for a separately reviewed design. Keep the raw PPO

@@ -1,0 +1,1056 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/junction_geometry.rs
+@@ -0,0 +1,158 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, TICKS_PER_SECOND, TURN_ASSIST, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::EscapeContinuation;
++use super::navigation::{adjacent, is_open};
++use super::scene::TacticalScene;
++
++const MAX_POCKET_DEPTH: u8 = 3;
++const MOVE_LEASE: u32 = 3;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct JunctionExit {
++    pub origin: CellId,
++    pub refuge: CellId,
++    pub direction: Direction,
++    pub pocket_depth: u8,
++    pub end_at: Tick,
++}
++
++pub(super) fn find_exit(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    work: &mut WorkBudget,
++) -> Option<JunctionExit> {
++    let origin = scene.own.position.cell()?;
++    let center = Position::center(origin);
++    let rival = scene.rival.position.cell()?;
++    let [left, right] = perpendicular(active.root);
++    let direction = if adjacent(origin, right) == Some(rival) {
++        left
++    } else if adjacent(origin, left) == Some(rival) {
++        right
++    } else {
++        return None;
++    };
++    let parts = observation.parts();
++    let alignment =
++        coordinate(scene.own.position, active.root).abs_diff(coordinate(center, active.root));
++    let assist = parts.rules.settings.turn_assist_units().unsigned_abs();
++    let speed = u32::from(scene.own.speed.units_per_second());
++    let residual = u32::from(scene.residual);
++    let first_lease_distance = (residual + MOVE_LEASE * speed) / u32::from(TICKS_PER_SECOND);
++    if alignment > assist || alignment >= first_lease_distance {
++        return None;
++    }
++    let refuge = adjacent(origin, direction)?;
++    let onward = adjacent(refuge, direction)?;
++    let target = Position::center(refuge);
++    let margin = (UNITS_PER_CELL / 2 - HALF_FOOTPRINT) as u32;
++    let tolerance = assist.min(TURN_ASSIST as u32).min(margin);
++    let travel = coordinate(scene.own.position, direction)
++        .abs_diff(coordinate(target, direction))
++        .saturating_sub(tolerance);
++    let scaled_distance = (alignment + travel) * u32::from(TICKS_PER_SECOND);
++    let leases = scaled_distance
++        .saturating_sub(residual)
++        .div_ceil(MOVE_LEASE * speed);
++    let end_at = Tick(execution.0.checked_add(u64::from(leases * MOVE_LEASE))?);
++    // The branch must reach the refuge before yielding its last movement lease.
++    if end_at <= execution || end_at > active.retire_at {
++        return None;
++    }
++
++    // Bound the pocket walk and pay for its terrain lookups and block set.
++    let inspections = u32::from(MAX_POCKET_DEPTH) * 3 + 4;
++    work.try_take(
++        u32::try_from(parts.arena.blocks.len())
++            .ok()?
++            .checked_add(inspections)?,
++    )
++    .ok()?;
++    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    let open = |cell| is_open(&parts.arena, &blocked, cell);
++    if refuge == active.bomb_cell || onward == active.bomb_cell || !open(refuge) || !open(onward) {
++        return None;
++    }
++    let pocket_depth = pocket_depth(origin, active.root, open)?;
++    Some(JunctionExit {
++        origin,
++        refuge,
++        direction,
++        pocket_depth,
++        end_at,
++    })
++}
++
++fn pocket_depth(origin: CellId, forward: Direction, open: impl Fn(CellId) -> bool) -> Option<u8> {
++    let mut cell = origin;
++    let sides = perpendicular(forward);
++    for depth in 0..=MAX_POCKET_DEPTH {
++        let next = adjacent(cell, forward).filter(|next| open(*next));
++        let Some(next) = next else {
++            return (depth > 0).then_some(depth);
++        };
++        if depth == MAX_POCKET_DEPTH
++            || sides
++                .into_iter()
++                .any(|side| adjacent(next, side).is_some_and(&open))
++        {
++            return None;
++        }
++        cell = next;
++    }
++    None
++}
++
++const fn coordinate(position: Position, direction: Direction) -> i32 {
++    match direction {
++        Direction::North | Direction::South => position.y,
++        Direction::East | Direction::West => position.x,
++    }
++}
++
++const fn perpendicular(direction: Direction) -> [Direction; 2] {
++    match direction {
++        Direction::North | Direction::South => [Direction::West, Direction::East],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn recognizes_a_closed_stem_in_each_direction() {
++        let origin = CellId::new(4, 4);
++        for forward in super::super::navigation::directions() {
++            let first = adjacent(origin, forward).unwrap();
++            let last = adjacent(first, forward).unwrap();
++            let side = adjacent(last, perpendicular(forward)[0]).unwrap();
++            assert_eq!(
++                pocket_depth(origin, forward, |cell| [first, last].contains(&cell)),
++                Some(2)
++            );
++            assert_eq!(
++                pocket_depth(origin, forward, |cell| [first, last, side].contains(&cell)),
++                None
++            );
++        }
++    }
++
++    #[test]
++    fn ignores_a_wall_at_the_junction_and_an_open_corridor() {
++        let origin = CellId::new(4, 4);
++        assert_eq!(pocket_depth(origin, Direction::South, |_| false), None);
++        assert_eq!(
++            pocket_depth(origin, Direction::South, |cell| cell.column
++                == origin.column),
++            None
++        );
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/junction_recovery.rs
+@@ -0,0 +1,234 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, Intent, MemoryKey, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, Position, Tick};
++
++use super::junction_geometry::{JunctionExit, find_exit};
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
++
++const MAX_PROOF_WORK: u32 = 8_192;
++
++#[derive(Debug, Default, PartialEq, Eq)]
++pub struct JunctionRecoverySummary {
++    pub examined: u64,
++    pub attempts: u64,
++    pub selected: u64,
++    pub refused: u64,
++    pub work: u64,
++    pub protected_renewals: u64,
++    pub first: Option<JunctionRecoveryWitness>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct JunctionRecoveryWitness {
++    pub execution: Tick,
++    pub origin: CellId,
++    pub refuge: CellId,
++    pub direction: Direction,
++    pub pocket_depth: u8,
++    pub end_at: Tick,
++    pub retire_at: Tick,
++    pub before: Position,
++    pub proof_work: u32,
++    pub model_updates: u32,
++}
++
++type Authority = (MemoryKey, EntityId);
++
++thread_local! {
++    static SUMMARY: RefCell<Option<JunctionRecoverySummary>> = const { RefCell::new(None) };
++    static PROTECTED: RefCell<Option<(Authority, EscapeContinuation)>> = const { RefCell::new(None) };
++}
++
++pub fn with_junction_recovery<T>(run: impl FnOnce() -> T) -> (T, JunctionRecoverySummary) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            SUMMARY.with(|state| *state.borrow_mut() = None);
++            PROTECTED.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++    SUMMARY.with(|state| {
++        assert!(
++            state
++                .borrow_mut()
++                .replace(JunctionRecoverySummary::default())
++                .is_none()
++        );
++    });
++    let _reset = Reset;
++    let result = run();
++    (
++        result,
++        SUMMARY.with(|state| state.borrow_mut().take().unwrap()),
++    )
++}
++
++pub(super) fn renew(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> (Result<Proposal, NoPlan>, EscapeContinuation, bool) {
++    let original =
++        super::corridor_exit_trial::renew(observation, scene, active, execution, work, diagnostics);
++    if original.2 || !SUMMARY.with(|state| state.borrow().is_some()) {
++        return original;
++    }
++    let authority = (
++        MemoryKey {
++            world: observation.parts().world,
++            cpu_seat: observation.parts().recipient,
++        },
++        scene.own.id,
++    );
++    if renew_protection(authority, active, execution, original.0.is_ok()) {
++        update(|summary| summary.protected_renewals += 1);
++        return (original.0, active, true);
++    }
++    if !original
++        .0
++        .is_ok_and(|proposal| proposal.intent == Intent::moving(active.root))
++        || !has_foreign_anchor(observation, scene, active)
++    {
++        return original;
++    }
++    let before = work.spent();
++    let exit = find_exit(observation, scene, active, execution, work);
++    update(|summary| {
++        summary.examined += 1;
++        summary.work += u64::from(work.spent() - before);
++    });
++    let Some(exit) = exit else { return original };
++    let replacement = EscapeContinuation {
++        started_at: execution,
++        root: exit.direction,
++        turn: exit.direction,
++        switch_at: exit.end_at,
++        end_at: exit.end_at,
++        initial_residual: scene.residual,
++        ..active
++    };
++    let mut budget = WorkBudget::new(work.remaining().min(MAX_PROOF_WORK));
++    let mut proof = Diagnostics::default();
++    let result = super::recovery::prove_continuation(
++        observation,
++        scene,
++        replacement,
++        execution,
++        &mut budget,
++        &mut proof,
++        Some(exit.refuge),
++    );
++    let proof_work = budget.spent();
++    work.try_take(proof_work)
++        .expect("junction proof is capped by the remaining decision work");
++    let witness = witness_for(
++        exit,
++        scene.own.position,
++        replacement,
++        proof_work,
++        proof.model_updates,
++    );
++    update(|summary| {
++        summary.attempts += 1;
++        summary.work += u64::from(proof_work);
++        if result.is_ok() {
++            summary.selected += 1;
++            summary.first.get_or_insert(witness);
++        } else {
++            summary.refused += 1;
++        }
++    });
++    diagnostics.model_updates = diagnostics
++        .model_updates
++        .saturating_add(proof.model_updates);
++    diagnostics.unsupported_branches = diagnostics
++        .unsupported_branches
++        .saturating_add(proof.unsupported_branches);
++    diagnostics.completed_candidates = diagnostics
++        .completed_candidates
++        .saturating_add(proof.completed_candidates);
++    if result.is_ok() {
++        PROTECTED.with(|slot| *slot.borrow_mut() = Some((authority, replacement)));
++        (result, replacement, true)
++    } else {
++        original
++    }
++}
++
++fn has_foreign_anchor(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++) -> bool {
++    let parts = observation.parts();
++    active.root == active.turn
++        && active.root == scene.own.heading
++        && active.owner != scene.own.id
++        && active.placed_at < active.started_at
++        && !scene.observed_owned_bomb
++        && parts.flames.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if matches!(bombs.as_slice(), [bomb]
++            if active.observed_bomb == Some(bomb.id) && bomb.owner == active.owner
++                && bomb.cell == active.bomb_cell && bomb.range == active.bomb_range
++                && bomb.placed_at == active.placed_at
++                && matches!(bomb.trigger, ObservedBombTrigger::Timed { remaining_ticks: 1.., paused: false })))
++}
++
++fn renew_protection(
++    authority: Authority,
++    active: EscapeContinuation,
++    execution: Tick,
++    accepted: bool,
++) -> bool {
++    PROTECTED.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some((owner, continuation)) = *slot else {
++            return false;
++        };
++        if owner != authority {
++            return false;
++        }
++        let renewing = accepted && continuation == active && execution < active.end_at;
++        if !renewing {
++            *slot = None;
++        }
++        renewing
++    })
++}
++
++fn update(edit: impl FnOnce(&mut JunctionRecoverySummary)) {
++    SUMMARY.with(|state| {
++        edit(
++            state
++                .borrow_mut()
++                .as_mut()
++                .expect("active junction experiment"),
++        )
++    });
++}
++
++fn witness_for(
++    exit: JunctionExit,
++    before: Position,
++    replacement: EscapeContinuation,
++    proof_work: u32,
++    model_updates: u32,
++) -> JunctionRecoveryWitness {
++    JunctionRecoveryWitness {
++        execution: replacement.started_at,
++        origin: exit.origin,
++        refuge: exit.refuge,
++        direction: exit.direction,
++        pocket_depth: exit.pocket_depth,
++        end_at: exit.end_at,
++        retire_at: replacement.retire_at,
++        before,
++        proof_work,
++        model_updates,
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -31,0 +32,2 @@
++mod junction_geometry;
++mod junction_recovery;
+@@ -117,0 +120,4 @@
++#[doc(hidden)]
++pub use junction_recovery::{
++    JunctionRecoverySummary, JunctionRecoveryWitness, with_junction_recovery,
++};
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -3 +3,2 @@
+-use crate::game::{Direction, Tick};
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, Position, Tick};
+@@ -19,0 +21,20 @@
++) -> Result<Proposal, NoPlan> {
++    prove_continuation(
++        observation,
++        scene,
++        continuation,
++        execution_tick,
++        work,
++        diagnostics,
++        None,
++    )
++}
++
++pub(super) fn prove_continuation(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    execution_tick: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++    refuge: Option<CellId>,
+@@ -49 +70 @@
+-        let Some(result) = rollout_continuation(
++        let Some((result, endpoint)) = rollout_continuation(
+@@ -66,0 +88,7 @@
++        }
++        if let Some(refuge) = refuge {
++            let center = Position::center(refuge);
++            let margin = (UNITS_PER_CELL / 2 - HALF_FOOTPRINT) as u32;
++            if center.x.abs_diff(endpoint.x) > margin || center.y.abs_diff(endpoint.y) > margin {
++                return Err(NoPlan::NoCompletedCandidate);
++            }
+@@ -175 +203 @@
+-) -> Result<Option<BranchResult>, NoPlan> {
++) -> Result<Option<(BranchResult, Position)>, NoPlan> {
+@@ -209 +237,4 @@
+-            return Ok(nominal_win.or_else(|| Some(result(&duel, false, committed))));
++            return Ok(Some((
++                nominal_win.unwrap_or_else(|| result(&duel, false, committed)),
++                duel.own.position,
++            )));
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -4 +3,0 @@
+-use super::corridor_exit_trial::renew;
+@@ -6,0 +6 @@
++use super::junction_recovery::renew;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_junction_recovery_development.rs
+@@ -0,0 +1,32 @@
++use super::{Arm, assert_capture, assert_junction, capture, emit, move_progress_development_tests};
++
++macro_rules! development_map_test {
++    ($name:ident, $map:literal) => {
++        #[test]
++        #[ignore = "opt-in junction-recovery full development screen"]
++        fn $name() {
++            screen_map($map);
++        }
++    };
++}
++
++development_map_test!(selected_junction_development_map11, 11);
++development_map_test!(selected_junction_development_map17, 17);
++development_map_test!(selected_junction_development_map23, 23);
++development_map_test!(selected_junction_development_map29, 29);
++development_map_test!(selected_junction_development_map31, 31);
++development_map_test!(selected_junction_development_map37, 37);
++development_map_test!(selected_junction_development_map41, 41);
++development_map_test!(selected_junction_development_map43, 43);
++
++fn screen_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, |case| {
++        let control = capture(case, Arm::Recompute);
++        let trial = capture(case, Arm::Junction);
++        emit("DEVELOPMENT_RECOMPUTE", &control, None);
++        emit("DEVELOPMENT_JUNCTION", &trial, Some(&control));
++        assert_capture(&control);
++        assert_capture(&trial);
++        assert_junction(&trial);
++    });
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_junction_recovery_evidence.rs
+@@ -0,0 +1,219 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::cpu::experimental::{JunctionRecoverySummary, JunctionRecoveryWitness};
++use serde_json::{Value, json};
++
++use super::Captured;
++
++pub(super) fn junction_json(summary: &JunctionRecoverySummary) -> Value {
++    json!({
++        "examined": summary.examined,
++        "attempts": summary.attempts,
++        "selected": summary.selected,
++        "refused": summary.refused,
++        "protectedRenewals": summary.protected_renewals,
++        "work": summary.work,
++        "first": summary.first.map(witness_json),
++    })
++}
++
++fn witness_json(witness: JunctionRecoveryWitness) -> Value {
++    json!({
++        "execution": witness.execution.0,
++        "origin": cell(witness.origin),
++        "refuge": cell(witness.refuge),
++        "direction": format!("{:?}", witness.direction),
++        "pocketDepth": witness.pocket_depth,
++        "endAt": witness.end_at.0,
++        "retireAt": witness.retire_at.0,
++        "before": [witness.before.x, witness.before.y],
++        "proofWork": witness.proof_work,
++        "modelUpdates": witness.model_updates,
++    })
++}
++
++pub(super) fn physical_json(captured: &Captured) -> Value {
++    let focal = focal(captured);
++    let mut closest_raw = u64::MAX;
++    let mut closest_cells = u16::MAX;
++    let mut within_three = 0_u64;
++    let mut adjacent = 0_u64;
++    let mut cells = BTreeSet::new();
++    let mut travel = 0_u64;
++    let mut previous = None;
++    for step in &captured.native.steps {
++        let own = step.actors[focal];
++        let rival = step.actors[1 - focal];
++        if own.alive && rival.alive {
++            closest_raw = closest_raw
++                .min(u64::from(own.x.abs_diff(rival.x)) + u64::from(own.y.abs_diff(rival.y)));
++            if let (Some(own), Some(rival)) = (own.cell, rival.cell) {
++                let distance = own[0].abs_diff(rival[0]) + own[1].abs_diff(rival[1]);
++                closest_cells = closest_cells.min(distance);
++                within_three += u64::from(distance <= 3);
++                adjacent += u64::from(distance == 1);
++            }
++        }
++        if let Some(cell) = own.cell {
++            cells.insert(cell);
++        }
++        if let Some((x, y)) = previous {
++            travel += u64::from(own.x.abs_diff(x)) + u64::from(own.y.abs_diff(y));
++        }
++        previous = Some((own.x, own.y));
++    }
++    let side = &captured.report.sides[focal];
++    json!({
++        "closestRawManhattan": (closest_raw != u64::MAX).then_some(closest_raw),
++        "closestCellManhattan": (closest_cells != u16::MAX).then_some(closest_cells),
++        "withinThreeUpdates": within_three,
++        "adjacentUpdates": adjacent,
++        "distinctFocalCells": cells.len(),
++        "travelArenaUnits": travel,
++        "firstActor": captured.native.steps.first().map(|step| step.actors[focal]),
++        "finalActor": captured.native.steps.last().map(|step| step.actors[focal]),
++        "bombs": side.bombs_placed,
++        "pickups": side.pickups,
++    })
++}
++
++pub(super) fn terminal_json(captured: &Captured) -> Value {
++    let focal = focal(captured);
++    let last = captured.native.steps.last();
++    json!({
++        "tick": last.map(|step| step.tick),
++        "actors": last.map(|step| step.actors),
++        "events": last.map(|step| &step.events),
++        "focal": last.map(|step| step.actors[focal]),
++        "rival": last.map(|step| step.actors[1 - focal]),
++    })
++}
++
++pub(super) fn decision_json(captured: &Captured) -> Option<Value> {
++    let witness = captured.junction.as_ref()?.first?;
++    let commands = command_values(captured);
++    let admitted = commands
++        .iter()
++        .find(|row| row["selected"]["executionTick"] == witness.execution.0)
++        .cloned();
++    let window = commands
++        .into_iter()
++        .filter(|row| {
++            row["selected"]["executionTick"]
++                .as_u64()
++                .is_some_and(|tick| (witness.execution.0..=witness.retire_at.0).contains(&tick))
++        })
++        .collect::<Vec<_>>();
++    let focal = focal(captured);
++    let actor_at = |tick| {
++        captured
++            .native
++            .steps
++            .iter()
++            .find(|step| step.tick == tick)
++            .map(|step| step.actors[focal])
++    };
++    let first_departure = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= witness.execution.0)
++        .find(|step| step.actors[focal].cell != Some(cell(witness.origin)))
++        .map(|step| json!({"tick": step.tick, "actor": step.actors[focal]}));
++    let end = actor_at(witness.end_at.0);
++    let retire = actor_at(witness.retire_at.0);
++    Some(json!({
++        "firstObservedChoice": witness_json(witness),
++        "admittedAtExecution": admitted,
++        "admittedCommandsThroughRetirement": window,
++        "firstDepartureFromOrigin": first_departure,
++        "atEnd": end,
++        "atRetirement": retire,
++        "turnClearAtEnd": end.is_some_and(|actor| actor.cell == Some(cell(witness.refuge))),
++        "turnClearAtRetirement": retire.is_some_and(|actor| actor.cell != Some(cell(witness.origin))),
++    }))
++}
++
++pub(super) fn counterpart_json(control: &Captured, trial: &Captured) -> Value {
++    let step = control
++        .native
++        .steps
++        .iter()
++        .zip(&trial.native.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick))
++        .or_else(|| tail_step(control, trial));
++    let input = control
++        .native
++        .inputs
++        .iter()
++        .zip(&trial.native.inputs)
++        .find_map(|(left, right)| (left != right).then_some(left.drained_at_tick))
++        .or_else(|| tail_input(control, trial));
++    let selected = trial
++        .junction
++        .as_ref()
++        .map_or(0, |summary| summary.selected);
++    let disposition = if selected == 0 {
++        "noSelection"
++    } else if control.report.physical_subset_fingerprint == trial.report.physical_subset_fingerprint
++    {
++        "selectedWithoutPhysicalChange"
++    } else if control.report.round_result == trial.report.round_result {
++        "physicalChangeSameTerminalClass"
++    } else {
++        "terminalClassChanged"
++    };
++    json!({
++        "disposition": disposition,
++        "firstStepDivergence": step,
++        "firstInputDivergence": input,
++        "controlResult": control.report.round_result,
++        "trialResult": trial.report.round_result,
++        "controlFingerprint": control.report.physical_subset_fingerprint,
++        "trialFingerprint": trial.report.physical_subset_fingerprint,
++        "controlPhysical": physical_json(control),
++        "trialPhysical": physical_json(trial),
++        "controlStalls": control.report.sides[focal(control)].finite_wait_metrics,
++        "trialStalls": trial.report.sides[focal(trial)].finite_wait_metrics,
++    })
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .clone()
++}
++
++fn focal(captured: &Captured) -> usize {
++    usize::from(captured.report.focal_seat == "two")
++}
++
++fn cell(cell: grenadiers_core::game::CellId) -> [u16; 2] {
++    [cell.column, cell.row]
++}
++
++fn tail_step(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.steps.len() != trial.native.steps.len()).then(|| {
++        control
++            .native
++            .steps
++            .get(trial.native.steps.len())
++            .or_else(|| trial.native.steps.get(control.native.steps.len()))
++            .unwrap()
++            .tick
++    })
++}
++
++fn tail_input(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.inputs.len() != trial.native.inputs.len()).then(|| {
++        control
++            .native
++            .inputs
++            .get(trial.native.inputs.len())
++            .or_else(|| trial.native.inputs.get(control.native.inputs.len()))
++            .unwrap()
++            .drained_at_tick
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_junction_recovery_pins.rs
+@@ -0,0 +1,107 @@
++use serde_json::Value;
++
++use super::{Captured, focal_index};
++
++const WEST_TICKS: [u64; 7] = [7558, 7561, 7564, 7567, 7570, 7573, 7576];
++const STOP_TICKS: [u64; 5] = [7579, 7582, 7585, 7588, 7591];
++
++pub(super) fn assert_focused_success(control: &Captured, trial: &Captured) {
++    let summary = trial.junction.as_ref().expect("junction summary");
++    let witness = summary.first.expect("selected junction witness");
++    assert_eq!(summary.attempts, 1);
++    assert_eq!(summary.selected, 1);
++    assert_eq!(summary.refused, 0);
++    assert_eq!(summary.protected_renewals, 6);
++    assert_eq!(witness.execution.0, 7558);
++    assert_eq!([witness.origin.column, witness.origin.row], [7, 5]);
++    assert_eq!([witness.refuge.column, witness.refuge.row], [6, 5]);
++    assert_eq!(format!("{:?}", witness.direction), "West");
++    assert_eq!(witness.end_at.0, 7579);
++    assert_eq!(witness.retire_at.0, 7591);
++    assert_eq!(witness.proof_work, 4524);
++    assert_eq!(witness.model_updates, 71);
++
++    let commands = command_values(trial);
++    assert_admitted(&commands, &WEST_TICKS, "Direction(West)");
++    assert_admitted(&commands, &STOP_TICKS, "Stop");
++    assert_eq!(first_step_divergence(control, trial), Some(7559));
++    assert_eq!(first_input_divergence(control, trial), Some(7557));
++
++    let focal = focal_index(&trial.report);
++    let cleared = trial
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == 7575)
++        .expect("physical step 7575")
++        .actors[focal];
++    assert_eq!(cleared.cell, Some([6, 5]));
++    assert_eq!((cleared.x, cleared.y), (6843, 5632));
++    assert!(cleared.x <= 6848, "full footprint must clear column seven");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.report.running_updates, 7594);
++    assert_eq!(trial.report.physical_subset_fingerprint, "1a3c24a0d1e07dca");
++}
++
++pub(super) fn assert_inert_pair(control: &Captured, trial: &Captured) {
++    let summary = trial.junction.as_ref().expect("junction summary");
++    assert_eq!(summary.attempts, 0);
++    assert_eq!(summary.selected, 0);
++    assert_eq!(summary.refused, 0);
++    assert_eq!(summary.protected_renewals, 0);
++    assert_eq!(summary.work, 0);
++    assert!(summary.first.is_none());
++    assert_eq!(trial.report.round_result, control.report.round_result);
++    assert_eq!(trial.report.running_updates, control.report.running_updates);
++    assert_eq!(
++        trial.report.physical_subset_fingerprint,
++        control.report.physical_subset_fingerprint
++    );
++    assert_eq!(trial.native.steps, control.native.steps);
++    assert_eq!(trial.native.inputs, control.native.inputs);
++    assert_eq!(command_values(trial), command_values(control));
++    let focal = focal_index(&trial.report);
++    assert_eq!(
++        trial.report.sides[focal].controller_work,
++        control.report.sides[focal].controller_work
++    );
++}
++
++fn assert_admitted(commands: &[Value], ticks: &[u64], movement: &str) {
++    for tick in ticks {
++        let row = commands
++            .iter()
++            .find(|row| row["selected"]["executionTick"] == *tick)
++            .unwrap_or_else(|| panic!("command at execution {tick}"));
++        assert_eq!(row["movement"], movement);
++        assert_eq!(row["movementAccepted"], true);
++        assert_eq!(row["bombAccepted"], false);
++        assert!(row["manual"].is_null());
++    }
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .expect("serialize commands")
++        .as_array()
++        .expect("command array")
++        .clone()
++}
++
++fn first_step_divergence(control: &Captured, trial: &Captured) -> Option<u64> {
++    control
++        .native
++        .steps
++        .iter()
++        .zip(&trial.native.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick))
++}
++
++fn first_input_divergence(control: &Captured, trial: &Captured) -> Option<u64> {
++    control
++        .native
++        .inputs
++        .iter()
++        .zip(&trial.native.inputs)
++        .find_map(|(left, right)| (left != right).then_some(left.drained_at_tick))
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_junction_recovery_tests.rs
+@@ -0,0 +1,220 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        BreachAdvanceArm, BreachAdvanceSummary, JunctionRecoverySummary, with_breach_advance,
++        with_junction_recovery,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport, map41_survival_capture, map41_survival_tests,
++    move_progress_development_tests, run,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++#[path = "cpu_challenger_league_junction_recovery_development.rs"]
++mod development;
++#[path = "cpu_challenger_league_junction_recovery_evidence.rs"]
++mod evidence;
++#[path = "cpu_challenger_league_junction_recovery_pins.rs"]
++mod pins;
++
++const PLANT_FIRST_FINGERPRINT: &str = "4d24da5592552420";
++const RECOMPUTE_FINGERPRINT: &str = "200bf3fad0e7eb29";
++
++#[derive(Clone, Copy)]
++enum Arm {
++    PlantFirst,
++    Recompute,
++    Junction,
++}
++
++struct Captured {
++    report: LeagueReport,
++    native: map41_survival_capture::Map41SurvivalCapture,
++    commands: Vec<map41_survival_tests::CommandWitness>,
++    breach: Option<BreachAdvanceSummary>,
++    junction: Option<JunctionRecoverySummary>,
++}
++
++#[test]
++#[ignore = "opt-in focused map31 junction-recovery native triplet"]
++fn selected_map31_junction_recovery_native_triplet() {
++    for seed in [101, 211] {
++        let plant = capture(case(31, SeatId::One, seed), Arm::PlantFirst);
++        let recompute = capture(case(31, SeatId::One, seed), Arm::Recompute);
++        let junction = capture(case(31, SeatId::One, seed), Arm::Junction);
++        emit("FOCUSED_PLANT_FIRST", &plant, None);
++        emit("FOCUSED_RECOMPUTE", &recompute, None);
++        emit("FOCUSED_JUNCTION", &junction, Some(&recompute));
++        assert_capture(&plant);
++        assert_capture(&recompute);
++        assert_capture(&junction);
++        assert_eq!(
++            plant.report.physical_subset_fingerprint,
++            PLANT_FIRST_FINGERPRINT
++        );
++        assert_eq!(plant.report.round_result.as_deref(), Some("Draw(Timeout)"));
++        assert_eq!(plant.report.running_updates, 10_800);
++        assert_eq!(
++            recompute.report.physical_subset_fingerprint,
++            RECOMPUTE_FINGERPRINT
++        );
++        assert_eq!(
++            recompute.report.round_result.as_deref(),
++            Some("Winner(Two)")
++        );
++        assert_eq!(recompute.report.running_updates, 7_600);
++        assert_junction(&junction);
++        pins::assert_focused_success(&recompute, &junction);
++    }
++}
++
++macro_rules! screen_test {
++    ($name:ident, $map:literal, $seat:expr) => {
++        #[test]
++        #[ignore = "opt-in matched Reactive junction-recovery screen"]
++        fn $name() {
++            screen($map, $seat);
++        }
++    };
++}
++
++screen_test!(selected_junction_screen_map11_seat_two, 11, SeatId::Two);
++screen_test!(selected_junction_screen_map17_seat_one, 17, SeatId::One);
++screen_test!(selected_junction_screen_map31_seat_one, 31, SeatId::One);
++screen_test!(selected_junction_screen_map37_seat_one, 37, SeatId::One);
++screen_test!(selected_junction_screen_map37_seat_two, 37, SeatId::Two);
++screen_test!(selected_junction_screen_map43_seat_one, 43, SeatId::One);
++
++fn screen(arena_seed: u8, seat: SeatId) {
++    for simulation_seed in [101, 211] {
++        let case = case(arena_seed, seat, simulation_seed);
++        let control = capture(case, Arm::Recompute);
++        let trial = capture(case, Arm::Junction);
++        emit("SCREEN_RECOMPUTE", &control, None);
++        emit("SCREEN_JUNCTION", &trial, Some(&control));
++        assert_capture(&control);
++        assert_capture(&trial);
++        assert_junction(&trial);
++        if arena_seed != 31 {
++            pins::assert_inert_pair(&control, &trial);
++        }
++    }
++}
++
++fn capture(case: LeagueCase, arm: Arm) -> Captured {
++    let operation = || {
++        map41_survival_tests::capture_commands(case.focal_seat, false, || {
++            map41_survival_capture::capture(case.focal_seat, || {
++                with_strongest(|| run(case, LEAGUE_UPDATE_CAP)).0
++            })
++        })
++    };
++    let (base, breach, junction) = match arm {
++        Arm::PlantFirst => (operation(), None, None),
++        Arm::Recompute => {
++            let (base, breach) = with_breach_advance(BreachAdvanceArm::Recompute, operation);
++            (base, Some(breach), None)
++        }
++        Arm::Junction => {
++            let ((base, breach), junction) = with_junction_recovery(|| {
++                with_breach_advance(BreachAdvanceArm::Recompute, operation)
++            });
++            (base, Some(breach), Some(junction))
++        }
++    };
++    let ((report, native), commands) = base;
++    Captured {
++        report: report.expect("fixed junction-recovery native replay"),
++        native,
++        commands,
++        breach,
++        junction,
++    }
++}
++
++fn case(arena_seed: u8, focal_seat: SeatId, simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "junction-recovery-reactive-screen",
++        arena_seed,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat,
++        reference: ReferenceProfile::AggressiveReactive,
++    }
++}
++
++fn assert_capture(captured: &Captured) {
++    let report = &captured.report;
++    move_progress_development_tests::assert_ordinary(report);
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert!(report.running_updates <= LEAGUE_UPDATE_CAP);
++    assert_eq!(captured.native.steps.len() as u64, report.running_updates);
++    let side = &report.sides[focal_index(report)];
++    assert_eq!(captured.commands.len() as u64, side.decisions);
++    assert!(captured.commands.iter().all(|row| row.admission_recorded()));
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "movement")
++            .count() as u64,
++        side.movement_admitted,
++    );
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "bomb")
++            .count() as u64,
++        side.bombs_admitted,
++    );
++}
++
++fn assert_junction(captured: &Captured) {
++    let summary = captured.junction.as_ref().expect("junction summary");
++    assert!(summary.attempts <= summary.examined);
++    assert!(summary.selected <= summary.attempts);
++    assert!(summary.refused <= summary.attempts);
++    assert_eq!(summary.first.is_some(), summary.selected > 0);
++    let controller = captured.report.sides[focal_index(&captured.report)]
++        .controller_work
++        .expect("Search controller work");
++    assert!(summary.work <= controller);
++}
++
++fn emit(label: &str, captured: &Captured, control: Option<&Captured>) {
++    let report = &captured.report;
++    println!(
++        "GRENADIERS_CPU_JUNCTION_{label}={}",
++        json!({
++            "identity": {"map": report.arena_seed, "seat": report.focal_seat,
++                "simulationSeed": report.simulation_seed, "reference": report.reference_identity},
++            "result": report.round_result,
++            "runningUpdates": report.running_updates,
++            "fingerprint": report.physical_subset_fingerprint,
++            "ordinary": {"shadowExact": report.shadow_exact, "replayExact": report.replay_exact,
++                "rejected": report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "junction": captured.junction.as_ref().map(evidence::junction_json),
++            "physical": evidence::physical_json(captured),
++            "terminal": evidence::terminal_json(captured),
++            "decision": evidence::decision_json(captured),
++            "counterpart": control.map(|control| evidence::counterpart_json(control, captured)),
++            "work": {"controller": report.sides[focal_index(report)].controller_work,
++                "queue": report.queue.work, "junction": captured.junction.as_ref().map(|summary| summary.work)},
++            "stalls": report.sides[focal_index(report)].finite_wait_metrics,
++            "breach": captured.breach.as_ref().map(|summary| json!({"selected": summary.selected, "work": summary.work})),
++        })
++    );
++}
++
++fn focal_index(report: &LeagueReport) -> usize {
++    usize::from(report.focal_seat == "two")
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -16,0 +17,2 @@
++#[path = "cpu_challenger_league_junction_recovery_tests.rs"]
++mod junction_recovery_tests;

@@ -1,0 +1,872 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/corridor_side_exit.rs
+@@ -0,0 +1,166 @@
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{CellId, Direction, Terrain};
++
++use super::NoPlan;
++use super::navigation::adjacent;
++
++pub(super) fn closed_backward_lane(
++    observation: &Observation,
++    bomb: CellId,
++    rival: CellId,
++    root: Direction,
++    range: u16,
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let backward = opposite(root);
++    let steps = lane_steps(bomb, rival, backward, range).ok_or(NoPlan::UnsupportedScene)?;
++    let parts = observation.parts();
++    let scans_per_cell = 1_usize
++        .checked_add(parts.arena.blocks.len())
++        .and_then(|value| value.checked_add(parts.oil.len()))
++        .ok_or(NoPlan::WorkExhausted)?;
++    let scans = usize::from(steps)
++        .checked_mul(3)
++        .and_then(|value| value.checked_mul(scans_per_cell))
++        .ok_or(NoPlan::WorkExhausted)?;
++    work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++
++    let sides = perpendicular(root);
++    let mut lane = bomb;
++    for _ in 0..steps {
++        lane = adjacent(lane, backward).ok_or(NoPlan::UnsupportedScene)?;
++        if !is_open(observation, lane) {
++            return Err(NoPlan::UnsupportedScene);
++        }
++        if sides
++            .into_iter()
++            .filter_map(|direction| adjacent(lane, direction))
++            .any(|cell| is_open(observation, cell))
++        {
++            return Ok(false);
++        }
++    }
++    Ok(true)
++}
++
++fn lane_steps(start: CellId, end: CellId, direction: Direction, limit: u16) -> Option<u16> {
++    let mut cell = start;
++    for steps in 1..=limit {
++        cell = adjacent(cell, direction)?;
++        if cell == end {
++            return Some(steps);
++        }
++    }
++    None
++}
++
++fn is_open(observation: &Observation, cell: CellId) -> bool {
++    let parts = observation.parts();
++    parts
++        .arena
++        .index(cell)
++        .and_then(|index| parts.arena.terrain.get(index))
++        == Some(&Terrain::Floor)
++        && !parts.arena.blocks.contains(&cell)
++        && !parts.oil.iter().any(|oil| oil.cell == cell)
++}
++
++const fn opposite(direction: Direction) -> Direction {
++    match direction {
++        Direction::North => Direction::South,
++        Direction::East => Direction::West,
++        Direction::South => Direction::North,
++        Direction::West => Direction::East,
++    }
++}
++
++const fn perpendicular(direction: Direction) -> [Direction; 2] {
++    match direction {
++        Direction::North | Direction::South => [Direction::East, Direction::West],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::cpu::{ObservedOil, WorkBudget};
++    use crate::game::OilBarrelState;
++
++    use super::*;
++    use crate::cpu::experimental::tests::{observation, rebuild};
++
++    #[test]
++    fn open_side_exit_declines_eastward_and_northward_corridors() {
++        let observed = observation(12);
++        for (bomb, rival, root) in [
++            (CellId::new(7, 7), CellId::new(5, 7), Direction::East),
++            (CellId::new(7, 7), CellId::new(7, 9), Direction::North),
++        ] {
++            let mut work = WorkBudget::new(6);
++            assert_eq!(
++                closed_backward_lane(&observed, bomb, rival, root, 2, &mut work),
++                Ok(false)
++            );
++            assert_eq!(work.spent(), 6);
++        }
++    }
++
++    #[test]
++    fn soft_blocks_and_oil_close_every_side_exit() {
++        let mut parts = observation(12).into_parts();
++        parts.arena.blocks = vec![CellId::new(6, 6), CellId::new(5, 6)];
++        parts.oil = vec![
++            ObservedOil {
++                cell: CellId::new(6, 8),
++                state: OilBarrelState::Unlit,
++            },
++            ObservedOil {
++                cell: CellId::new(5, 8),
++                state: OilBarrelState::Unlit,
++            },
++        ];
++        let observed = rebuild(parts);
++        let mut work = WorkBudget::new(30);
++
++        assert_eq!(
++            closed_backward_lane(
++                &observed,
++                CellId::new(7, 7),
++                CellId::new(5, 7),
++                Direction::East,
++                2,
++                &mut work,
++            ),
++            Ok(true)
++        );
++        assert_eq!(work.spent(), 30);
++    }
++
++    #[test]
++    fn incomplete_lane_or_budget_is_inconclusive() {
++        let observed = observation(12);
++        assert_eq!(
++            closed_backward_lane(
++                &observed,
++                CellId::new(7, 7),
++                CellId::new(4, 7),
++                Direction::East,
++                2,
++                &mut WorkBudget::new(100),
++            ),
++            Err(NoPlan::UnsupportedScene)
++        );
++        assert_eq!(
++            closed_backward_lane(
++                &observed,
++                CellId::new(7, 7),
++                CellId::new(5, 7),
++                Direction::East,
++                2,
++                &mut WorkBudget::new(5),
++            ),
++            Err(NoPlan::WorkExhausted)
++        );
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -12,0 +13 @@
++mod corridor_side_exit;
+@@ -63,0 +65 @@
++mod straight_plant_escape_exact;
+@@ -167 +169,2 @@
+-    with_straight_plant_escape, with_structural_straight_plant_escape,
++    with_no_side_exit_straight_plant_escape, with_straight_plant_escape,
++    with_structural_straight_plant_escape,
+--- a/core/src/cpu/experimental/straight_plant_escape.rs
++++ b/core/src/cpu/experimental/straight_plant_escape.rs
+@@ -4 +4 @@
+-use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++use crate::game::{CellId, Direction, Position, Tick};
+@@ -9,0 +10 @@
++use super::straight_plant_escape_exact::{EXPECTED_ENDPOINT, eligible};
+@@ -11,10 +11,0 @@
+-
+-const EXECUTION: Tick = Tick(5_734);
+-const START: Position = Position {
+-    x: 10_752,
+-    y: 1_524,
+-};
+-const EXPECTED_ENDPOINT: Position = Position {
+-    x: 13_812,
+-    y: 1_536,
+-};
+@@ -26,0 +18 @@
++    StructuralNoSideExit,
+@@ -44,0 +37 @@
++    pub closed_backward_lane: Option<bool>,
+@@ -52,0 +46 @@
++    pub open_side_exit_declines: u64,
+@@ -102,0 +97,14 @@
++    with_structural_scope(StraightPlantEscapeScope::StructuralCorridor, operation)
++}
++
++#[doc(hidden)]
++pub fn with_no_side_exit_straight_plant_escape<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, StraightPlantEscapeSummary) {
++    with_structural_scope(StraightPlantEscapeScope::StructuralNoSideExit, operation)
++}
++
++fn with_structural_scope<T>(
++    scope: StraightPlantEscapeScope,
++    operation: impl FnOnce() -> T,
++) -> (T, StraightPlantEscapeSummary) {
+@@ -108 +116 @@
+-        active.set(Some(StraightPlantEscapeScope::StructuralCorridor));
++        active.set(Some(scope));
+@@ -130 +138,9 @@
+-    if SCOPE.with(|scope| scope.get() == Some(StraightPlantEscapeScope::StructuralCorridor)) {
++    if SCOPE.with(|scope| {
++        matches!(
++            scope.get(),
++            Some(
++                StraightPlantEscapeScope::StructuralCorridor
++                    | StraightPlantEscapeScope::StructuralNoSideExit
++            )
++        )
++    }) {
+@@ -139,0 +156,3 @@
++    }
++    if SCOPE.with(|scope| scope.get() != Some(StraightPlantEscapeScope::Map31SeatTwo)) {
++        return None;
+@@ -188,0 +208 @@
++            closed_backward_lane: None,
+@@ -218,0 +239,3 @@
++    let mut closed_backward_lane = None;
++    let require_closed_lane =
++        SCOPE.with(|scope| scope.get() == Some(StraightPlantEscapeScope::StructuralNoSideExit));
+@@ -231,0 +255,21 @@
++            }
++            if require_closed_lane {
++                let (Some(bomb), Some(range), Some(rival)) = (
++                    branch.own_bomb_cell,
++                    branch.own_bomb_range,
++                    scene.rival.position.cell(),
++                ) else {
++                    return Ok(None);
++                };
++                let closed = super::corridor_side_exit::closed_backward_lane(
++                    observation,
++                    bomb,
++                    rival,
++                    root,
++                    range,
++                    work,
++                )?;
++                closed_backward_lane = Some(closed);
++                if !closed {
++                    return Ok(None);
++                }
+@@ -260,0 +305 @@
++        closed_backward_lane,
+@@ -266,0 +312,3 @@
++        if closed_backward_lane == Some(false) {
++            summary.open_side_exit_declines = summary.open_side_exit_declines.saturating_add(1);
++        }
+@@ -339,25 +386,0 @@
+-fn eligible<'a>(
+-    observation: &Observation,
+-    scene: &TacticalScene,
+-    execution_tick: Tick,
+-    root: Direction,
+-    branches: &'a [BranchResult],
+-) -> Option<&'a BranchResult> {
+-    let enabled = SCOPE.with(|scope| scope.get() == Some(StraightPlantEscapeScope::Map31SeatTwo));
+-    let parts = observation.parts();
+-    let branch = branches.first()?;
+-    (enabled
+-        && execution_tick == EXECUTION
+-        && parts.tick == Tick(EXECUTION.0 - 1)
+-        && parts.recipient == SeatId::Two
+-        && scene.own.id == EntityId(2)
+-        && scene.own.position == START
+-        && scene.own.heading == Direction::North
+-        && root == Direction::East
+-        && parts.flames.is_empty()
+-        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
+-        && branches.len() == 4
+-        && branch.own_endpoint == EXPECTED_ENDPOINT)
+-        .then_some(branch)
+-}
+-
+--- /dev/null
++++ b/core/src/cpu/experimental/straight_plant_escape_exact.rs
+@@ -0,0 +1,38 @@
++use crate::cpu::{BombKnowledge, Observation};
++use crate::game::{Direction, EntityId, Position, SeatId, Tick};
++
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++
++pub(super) const EXECUTION: Tick = Tick(5_734);
++pub(super) const START: Position = Position {
++    x: 10_752,
++    y: 1_524,
++};
++pub(super) const EXPECTED_ENDPOINT: Position = Position {
++    x: 13_812,
++    y: 1_536,
++};
++
++pub(super) fn eligible<'a>(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    root: Direction,
++    branches: &'a [BranchResult],
++) -> Option<&'a BranchResult> {
++    let parts = observation.parts();
++    let branch = branches.first()?;
++    (execution_tick == EXECUTION
++        && parts.tick == Tick(EXECUTION.0 - 1)
++        && parts.recipient == SeatId::Two
++        && scene.own.id == EntityId(2)
++        && scene.own.position == START
++        && scene.own.heading == Direction::North
++        && root == Direction::East
++        && parts.flames.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && branches.len() == 4
++        && branch.own_endpoint == EXPECTED_ENDPOINT)
++        .then_some(branch)
++}
+--- a/core/src/cpu/experimental/straight_plant_escape_tests.rs
++++ b/core/src/cpu/experimental/straight_plant_escape_tests.rs
+@@ -5,0 +6 @@
++use crate::cpu::experimental::straight_plant_escape_exact::{EXECUTION, START};
+@@ -107,0 +109,31 @@
++fn no_side_exit_scope_declines_the_open_test_lane_and_counts_its_proof() {
++    let (observed, scene, branch) = exact_fixture();
++    let mut work = WorkBudget::new(14);
++    let (continuation, summary) = with_no_side_exit_straight_plant_escape(|| {
++        bind(
++            &observed,
++            &scene,
++            EXECUTION,
++            Direction::East,
++            Objective::Rival,
++            &[branch; 4],
++            &mut work,
++        )
++    });
++
++    assert_eq!(continuation, None);
++    assert_eq!(summary.attempted_candidates, 1);
++    assert_eq!(summary.geometry_matches, 1);
++    assert_eq!(summary.bound_candidates, 0);
++    assert_eq!(summary.open_side_exit_declines, 1);
++    assert_eq!(summary.charged_work, 14);
++    assert_eq!(
++        summary
++            .first
++            .expect("geometry witness")
++            .closed_backward_lane,
++        Some(false)
++    );
++}
++
++#[test]
+@@ -113,0 +146,2 @@
++    assert_eq!(summary, StraightPlantEscapeSummary::default());
++    let (_, summary) = with_no_side_exit_straight_plant_escape(|| ());
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_neutral_evidence.rs
+@@ -0,0 +1,178 @@
++use serde_json::{Value, json};
++
++use super::super::Captured;
++
++pub(super) fn command(captured: &Captured, execution: u64) -> Option<Value> {
++    commands(captured)
++        .into_iter()
++        .find(|row| execution_tick(row) == Some(execution))
++}
++
++pub(super) fn commands_between(captured: &Captured, start: u64, end: u64) -> Vec<Value> {
++    commands(captured)
++        .into_iter()
++        .filter(|row| execution_tick(row).is_some_and(|tick| (start..=end).contains(&tick)))
++        .map(|row| compact_command(captured, row))
++        .collect()
++}
++
++pub(super) fn physical_between(captured: &Captured, start: u64, end: u64) -> Vec<Value> {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++        .map(|step| {
++            json!({
++                "tick": step.tick,
++                "focal": step.actors[0],
++                "rival": step.actors[1],
++                "events": step.events,
++                "inputs": captured.native.inputs.iter()
++                    .filter(|input| input.drained_at_tick == step.tick).collect::<Vec<_>>(),
++            })
++        })
++        .collect()
++}
++
++pub(super) fn actor(captured: &Captured, tick: u64) -> Option<Value> {
++    captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == tick)
++        .map(|step| json!({"focal": step.actors[0], "rival": step.actors[1]}))
++}
++
++pub(super) fn first_reached_tile_after(
++    captured: &Captured,
++    cell: [u16; 2],
++    start: u64,
++) -> Option<Value> {
++    captured
++        .native
++        .steps
++        .iter()
++        .find(|step| {
++            let actor = step.actors[0];
++            step.tick >= start && actor.cell == Some(cell)
++        })
++        .map(|step| json!({"tick": step.tick, "actor": step.actors[0]}))
++}
++
++pub(super) fn first_step_divergence(control: &Captured, trial: &Captured) -> Option<u64> {
++    control
++        .native
++        .steps
++        .iter()
++        .zip(&trial.native.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick))
++        .or_else(|| tail_step(control, trial))
++}
++
++pub(super) fn first_input_divergence(control: &Captured, trial: &Captured) -> Option<u64> {
++    control
++        .native
++        .inputs
++        .iter()
++        .zip(&trial.native.inputs)
++        .find_map(|(left, right)| (left != right).then_some(left.drained_at_tick))
++        .or_else(|| tail_input(control, trial))
++}
++
++pub(super) fn command_prefix(captured: &Captured, through: u64) -> Vec<Value> {
++    commands(captured)
++        .into_iter()
++        .filter(|row| execution_tick(row).is_some_and(|tick| tick <= through))
++        .map(action_projection)
++        .collect()
++}
++
++pub(super) fn work_bands(captured: &Captured, plant: u64, detonation: u64) -> Value {
++    let rows = commands(captured);
++    let sum = |start: u64, end: u64| {
++        rows.iter()
++            .filter(|row| execution_tick(row).is_some_and(|tick| (start..=end).contains(&tick)))
++            .filter_map(|row| row["core"]["workSpent"].as_u64())
++            .sum::<u64>()
++    };
++    json!({
++        "beforePlant": sum(0, plant.saturating_sub(1)),
++        "fuse": sum(plant, detonation),
++        "afterDetonation": sum(detonation.saturating_add(1), u64::MAX),
++    })
++}
++
++fn action_projection(row: Value) -> Value {
++    json!({
++        "observed": row["observedTick"],
++        "movement": row["movement"],
++        "manual": row["manual"],
++        "refusal": row["refusal"],
++        "movementAccepted": row["movementAccepted"],
++        "bombAccepted": row["bombAccepted"],
++        "position": row["position"],
++        "heading": row["heading"],
++        "selected": row["selected"],
++        "scene": row["scene"],
++    })
++}
++
++fn compact_command(captured: &Captured, row: Value) -> Value {
++    let execution = execution_tick(&row);
++    json!({
++        "observed": row["observedTick"],
++        "execution": execution,
++        "position": row["position"],
++        "heading": row["heading"],
++        "movement": row["movement"],
++        "manual": row["manual"],
++        "refusal": row["refusal"],
++        "movementAccepted": row["movementAccepted"],
++        "bombAccepted": row["bombAccepted"],
++        "visibleBombs": row["visibleBombs"],
++        "visibleFlames": row["visibleFlames"],
++        "selected": row["selected"],
++        "renewal": row["core"]["renewal"],
++        "work": row["core"]["workSpent"],
++        "actual": execution.and_then(|tick| actor(captured, tick)),
++    })
++}
++
++fn commands(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .expect("command serialization")
++        .as_array()
++        .expect("command array")
++        .clone()
++}
++
++fn execution_tick(row: &Value) -> Option<u64> {
++    row["selected"]["executionTick"]
++        .as_u64()
++        .or_else(|| row["observedTick"].as_u64()?.checked_add(1))
++}
++
++fn tail_step(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.steps.len() != trial.native.steps.len()).then(|| {
++        control
++            .native
++            .steps
++            .get(trial.native.steps.len())
++            .or_else(|| trial.native.steps.get(control.native.steps.len()))
++            .expect("physical tail")
++            .tick
++    })
++}
++
++fn tail_input(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.inputs.len() != trial.native.inputs.len()).then(|| {
++        control
++            .native
++            .inputs
++            .get(trial.native.inputs.len())
++            .or_else(|| trial.native.inputs.get(control.native.inputs.len()))
++            .expect("input tail")
++            .drained_at_tick
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_neutral_tests.rs
+@@ -0,0 +1,239 @@
++use grenadiers_core::{
++    cpu::experimental::{StraightPlantEscapeSummary, with_structural_straight_plant_escape},
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_corridor_escape_neutral_evidence.rs"]
++mod evidence;
++
++const PLANT: u64 = 5_926;
++const FIRST_CONTINUATION: u64 = 5_929;
++const DETONATION: u64 = 6_106;
++const ENDPOINT: [i32; 2] = [9_728, 5_369];
++
++#[test]
++#[ignore = "opt-in Map41 neutral structural corridor-escape native comparison"]
++fn selected_map41_seat_one_standard_corridor_escape_neutral_native() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let case = league_case(simulation_seed);
++    let control = capture_league_case(case, Arm::Guarded);
++    let (trial, summary) =
++        with_structural_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++    emit(simulation_seed, "CONTROL", &control, None, None);
++    emit(
++        simulation_seed,
++        "STRUCTURAL",
++        &trial,
++        Some(&control),
++        Some(&summary),
++    );
++    assert_frozen(&control, "33c2640757353cc8", 54_293_092);
++    assert_frozen(&trial, "6530bdef397f49b0", 65_685_543);
++    assert_prefix_through_plant(&control, &trial);
++    assert_eq!(
++        evidence::command_prefix(&control, PLANT),
++        evidence::command_prefix(&trial, PLANT)
++    );
++    let first = summary.first.expect("single structural binding");
++    assert_eq!(summary.attempted_candidates, 1_021);
++    assert_eq!(summary.geometry_matches, 1);
++    assert_eq!(summary.bound_candidates, 1);
++    assert_eq!(summary.charged_work, 8_168);
++    assert_eq!(first.execution_tick.0, PLANT);
++    assert_eq!(format!("{:?}", first.root), "South");
++    assert_eq!(first.branch_count, 4);
++    assert_eq!(
++        (first.branch_endpoint.x, first.branch_endpoint.y),
++        (ENDPOINT[0], ENDPOINT[1])
++    );
++    assert_eq!(
++        first.rival_cell.map(|cell| [cell.column, cell.row]),
++        Some([9, 1])
++    );
++    assert_eq!(
++        first.bomb_cell.map(|cell| [cell.column, cell.row]),
++        Some([9, 2])
++    );
++    assert_eq!(first.bomb_range, Some(2));
++    assert_eq!(first.detonates_at.map(|tick| tick.0), Some(DETONATION));
++    assert_eq!(first.movement_updates, 60);
++    assert_eq!(first.binding, Ok(true));
++    assert!(first.structural_geometry);
++    assert_eq!(
++        evidence::first_input_divergence(&control, &trial),
++        Some(5_928)
++    );
++    assert_eq!(
++        evidence::first_step_divergence(&control, &trial),
++        Some(5_929)
++    );
++    let plant = evidence::command(&trial, PLANT).expect("selected plant command");
++    assert_eq!(plant["selected"]["kind"], "plant");
++    assert_eq!(plant["selected"]["root"], "south");
++    assert_eq!(plant["movement"], "Direction(South)");
++    assert_eq!(plant["manual"], "Bomb");
++    assert_eq!(plant["bombAccepted"], true);
++    for cell in [[8, 1], [10, 1]] {
++        let neighbor = plant["scene"]
++            .as_array()
++            .expect("plant scene")
++            .iter()
++            .find(|row| row["cell"] == json!(cell))
++            .expect("neighboring floor");
++        assert_eq!(neighbor["terrain"], "Floor");
++        assert_eq!(neighbor["blocked"], false);
++    }
++    let ordinary = evidence::command(&control, FIRST_CONTINUATION).expect("ordinary recovery");
++    assert_eq!(ordinary["selected"]["kind"], "observedRecovery");
++    assert_eq!(ordinary["selected"]["root"], "north");
++    assert_eq!(ordinary["movement"], "Direction(North)");
++    let west = evidence::command(&control, 5_956).expect("ordinary West bend");
++    assert_eq!(west["selected"]["root"], "west");
++    assert_eq!(west["movement"], "Direction(West)");
++    let continuation = evidence::command(&trial, FIRST_CONTINUATION).expect("first continuation");
++    assert_eq!(continuation["selected"]["kind"], "retained");
++    assert_eq!(continuation["selected"]["root"], "south");
++    assert_eq!(continuation["movement"], "Direction(South)");
++    assert_eq!(continuation["movementAccepted"], true);
++    let refuge = evidence::first_reached_tile_after(&trial, [9, 5], PLANT)
++        .expect("post-plant physical refuge tile");
++    assert_eq!(refuge["actor"]["alive"], true);
++    assert!(
++        refuge["tick"]
++            .as_u64()
++            .is_some_and(|tick| tick <= DETONATION)
++    );
++    let control_detonation = evidence::actor(&control, DETONATION).unwrap();
++    assert_eq!(control_detonation["focal"]["x"], 6_801);
++    assert_eq!(control_detonation["focal"]["y"], 1_536);
++    assert_eq!(control_detonation["focal"]["alive"], true);
++    assert_eq!(control_detonation["rival"]["alive"], true);
++    let trial_detonation = evidence::actor(&trial, DETONATION).unwrap();
++    assert_eq!(trial_detonation["focal"]["x"], 9_728);
++    assert_eq!(trial_detonation["focal"]["y"], 5_983);
++    assert_eq!(trial_detonation["focal"]["alive"], true);
++    assert_eq!(trial_detonation["rival"]["alive"], true);
++    let control_work = evidence::work_bands(&control, PLANT, DETONATION);
++    let trial_work = evidence::work_bands(&trial, PLANT, DETONATION);
++    assert_eq!(control_work["beforePlant"], 22_226_026);
++    assert_eq!(trial_work["beforePlant"], 22_226_474);
++    assert_eq!(control_work["fuse"], 511_167);
++    assert_eq!(trial_work["fuse"], 355_899);
++    assert_eq!(control_work["afterDetonation"], 27_443_203);
++    assert_eq!(trial_work["afterDetonation"], 39_013_714);
++}
++
++fn assert_prefix_through_plant(control: &Captured, trial: &Captured) {
++    assert_eq!(
++        control
++            .native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= PLANT)
++            .collect::<Vec<_>>(),
++        trial
++            .native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= PLANT)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        control
++            .native
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick <= PLANT)
++            .collect::<Vec<_>>(),
++        trial
++            .native
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick <= PLANT)
++            .collect::<Vec<_>>()
++    );
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map41-seat-one-standard-corridor-escape-neutral",
++        arena_seed: 41,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++    }
++}
++
++fn assert_frozen(captured: &Captured, fingerprint: &str, controller_work: u64) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(captured.report.running_updates, 10_800);
++    assert_eq!(
++        captured.report.sides[0].controller_work,
++        Some(controller_work)
++    );
++    assert_eq!(
++        captured.report.sides[0]
++            .finite_wait_metrics
++            .as_ref()
++            .expect("finite wait metrics")
++            .non_exempt_stationary_updates,
++        15
++    );
++}
++
++fn emit(
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    control: Option<&Captured>,
++    summary: Option<&StraightPlantEscapeSummary>,
++) {
++    let retirement = evidence::command(captured, FIRST_CONTINUATION)
++        .and_then(|row| row["selected"]["retireAt"].as_u64())
++        .unwrap_or(DETONATION + 42);
++    println!(
++        "GRENADIERS_CPU_MAP41_SEED{seed}_CORRIDOR_ESCAPE_NEUTRAL_{label}={}",
++        json!({
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "escape": summary.map(|value| format!("{value:?}")),
++            "firstInputDivergence": control.and_then(|control|
++                evidence::first_input_divergence(control, captured)),
++            "firstPhysicalDivergence": control.and_then(|control|
++                evidence::first_step_divergence(control, captured)),
++            "plantCommand": evidence::command(captured, PLANT),
++            "firstContinuation": evidence::command(captured, FIRST_CONTINUATION),
++            "commands": evidence::commands_between(captured, PLANT, retirement),
++            "physical": evidence::physical_between(captured, PLANT.saturating_sub(2), retirement),
++            "refuge": evidence::first_reached_tile_after(captured, [9, 5], PLANT),
++            "atDetonation": evidence::actor(captured, DETONATION),
++            "atRetirement": evidence::actor(captured, retirement),
++            "terminal": projection::terminal(captured),
++            "work": {"controller": captured.report.sides[0].controller_work,
++                "queue": captured.report.queue.work,
++                "bands": evidence::work_bands(captured, PLANT, DETONATION)},
++            "stalls": captured.report.sides[0].finite_wait_metrics,
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
+@@ -3 +3 @@
+-    with_breach_advance, with_junction_recovery, with_structural_straight_plant_escape,
++    with_breach_advance, with_junction_recovery, with_no_side_exit_straight_plant_escape,
+@@ -40 +40 @@
+-        let (((result, route), junction), escape) = with_structural_straight_plant_escape(|| {
++        let (((result, route), junction), escape) = with_no_side_exit_straight_plant_escape(|| {
+@@ -92,0 +93 @@
++                "openSideDeclines": captured.escape.open_side_exit_declines,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_tests.rs
+@@ -2 +2 @@
+-    cpu::experimental::{StraightPlantEscapeSummary, with_structural_straight_plant_escape},
++    cpu::experimental::{StraightPlantEscapeSummary, with_no_side_exit_straight_plant_escape},
+@@ -24 +24 @@
+-const CASES: [FrozenCase; 5] = [
++const CASES: [FrozenCase; 6] = [
+@@ -69,0 +70,9 @@
++    FrozenCase {
++        name: "map41-seat-one-standard-neutral",
++        map: 41,
++        seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++        fingerprint: "33c2640757353cc8",
++        result: "Draw(Timeout)",
++        updates: 10_800,
++    },
+@@ -73,2 +82,2 @@
+-#[ignore = "opt-in focused structural corridor-escape native comparison"]
+-fn selected_structural_corridor_escape_focused_native() {
++#[ignore = "opt-in focused no-side-exit corridor-escape native comparison"]
++fn selected_no_side_exit_corridor_escape_focused_native() {
+@@ -86 +95 @@
+-        with_structural_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
+@@ -91 +100 @@
+-        "STRUCTURAL",
++        "NO_SIDE_EXIT",
+@@ -102,0 +112,18 @@
++    } else if frozen.map == 41 {
++        assert_eq!(summary.attempted_candidates, 661);
++        assert_eq!(summary.geometry_matches, 1);
++        assert_eq!(summary.bound_candidates, 0);
++        assert_eq!(summary.open_side_exit_declines, 1);
++        let first = summary.first.expect("open side exit at the Map 41 plant");
++        assert_eq!(first.execution_tick.0, 5_926);
++        assert_eq!(format!("{:?}", first.root), "South");
++        assert_eq!(first.binding, Ok(false));
++        assert!(first.structural_geometry);
++        assert_eq!(first.closed_backward_lane, Some(false));
++        assert_eq!(summary.charged_work, 5_336);
++        assert_eq!(
++            controller_work(&trial) - controller_work(&control),
++            summary.charged_work
++        );
++        assert_eq!(controller_work(&trial), 54_298_428);
++        assert_unchanged(&control, &trial);
+@@ -111,0 +139 @@
++    assert_eq!(summary.open_side_exit_declines, 0);
+@@ -115,0 +144 @@
++    assert_eq!(first.closed_backward_lane, Some(true));
+@@ -155,0 +185,3 @@
++    if frozen.map == 41 {
++        assert_eq!(controller_work(captured), 54_293_092);
++    }
+@@ -197,0 +230 @@
++                "openSideDeclines": value.open_side_exit_declines,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -15,0 +16,2 @@
++#[path = "cpu_challenger_league_corridor_escape_neutral_tests.rs"]
++mod corridor_escape_neutral_tests;

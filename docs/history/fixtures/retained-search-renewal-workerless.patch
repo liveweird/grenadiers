@@ -1,0 +1,297 @@
+--- a/server/src/game/rooms/cpu/worker_test_support.rs
++++ b/server/src/game/rooms/cpu/worker_test_support.rs
+@@ -14,0 +15,4 @@
++    pub(in crate::game::rooms) const fn queue_capacity_for_test() -> usize {
++        QUEUE_CAPACITY
++    }
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
+@@ -14,0 +15,8 @@
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum DeliveryFault {
++    QueueFull,
++    Disconnected,
++}
++
++const FAULT_TICK: Tick = Tick(1779);
+@@ -107,0 +116,81 @@
++    run_with_delivery(missed, fallback_enabled, fence, None, false)
++}
++
++#[test]
++#[ignore = "real queue denial and sender disconnection on the current Search renewal slot"]
++fn selected_paced_workerless_renewal_restores_escape() {
++    let (control, baseline) = run_with_misses(&[], false);
++    let report = [DeliveryFault::QueueFull, DeliveryFault::Disconnected].map(|fault| {
++        let (disabled, disabled_actions) = run_with_delivery(&[], true, None, Some(fault), false);
++        let (enabled, actions) = run_with_delivery(&[], true, None, Some(fault), true);
++        assert_eq!(disabled["runningUpdates"], 1711);
++        assert!(
++            disabled["fallbackAdmissions"]
++                .as_array()
++                .unwrap()
++                .is_empty()
++        );
++        assert_ne!(disabled_actions, baseline);
++        assert_eq!(control["physicalFingerprint"], "fb0934a87dc74b13");
++        assert_eq!(baseline, actions);
++        assert_eq!(
++            control["physicalFingerprint"],
++            enabled["physicalFingerprint"]
++        );
++        assert_eq!(control["controllerWork"], enabled["controllerWork"]);
++        let fallback = enabled["fallbackAdmissions"].as_array().unwrap();
++        assert_eq!(fallback.len(), 1);
++        assert_eq!(fallback[0]["executionTick"], 1780);
++        assert_eq!(fallback[0]["committed"], true);
++        assert_eq!(fallback[0]["chargedWork"], 6493);
++        let is_full = u64::from(fault == DeliveryFault::QueueFull);
++        assert_eq!(enabled["queueDenied"], is_full);
++        assert_eq!(enabled["renewalOnlySlots"], is_full);
++        assert_eq!(enabled["dueDisconnected"], 1 - is_full);
++        assert_eq!(
++            enabled["submitted"].as_u64().unwrap() + is_full,
++            control["submitted"].as_u64().unwrap()
++        );
++        json!({ "disabled": disabled, "enabled": enabled })
++    });
++    println!(
++        "GRENADIERS_CPU_PACED_WORKERLESS_RENEWAL={}",
++        json!({ "control": control, "queueFull": report[0], "disconnected": report[1] })
++    );
++}
++
++#[test]
++#[ignore = "an owner-only renewal cannot cross an actual Driver input-generation fence"]
++fn selected_paced_workerless_renewal_is_fenced() {
++    let (report, actions) = run_with_delivery(
++        &[],
++        true,
++        Some(FAULT_TICK),
++        Some(DeliveryFault::QueueFull),
++        true,
++    );
++    assert_eq!(report["queueDenied"], 1);
++    assert_eq!(report["renewalOnlySlots"], 1);
++    assert_eq!(report["generationRejected"], 1);
++    assert_eq!(report["dueDisconnected"], 0);
++    assert!(report["fallbackAdmissions"].as_array().unwrap().is_empty());
++    assert!(!actions.iter().any(|(tick, action)| {
++        *tick == FAULT_TICK
++            && matches!(
++                action,
++                EvaluationOperation::HumanAction {
++                    seat: SeatId::One,
++                    ..
++                }
++            )
++    }));
++    println!("GRENADIERS_CPU_PACED_WORKERLESS_FENCE={report}");
++}
++
++fn run_with_delivery(
++    missed: &[Tick],
++    fallback_enabled: bool,
++    fence: Option<Tick>,
++    fault: Option<DeliveryFault>,
++    allow_workerless: bool,
++) -> (Value, AdmittedActions) {
+@@ -112,0 +202,6 @@
++    }
++    if allow_workerless {
++        run.search.enable_renewal_without_worker();
++    }
++    if fault == Some(DeliveryFault::QueueFull) {
++        run.search.fill_queue_before_submission_for_test(FAULT_TICK);
+@@ -127,0 +223,3 @@
++        if tick == FAULT_TICK && fault == Some(DeliveryFault::Disconnected) {
++            run.search.disconnect_pending_worker_for_test(tick);
++        }
+@@ -131 +229,3 @@
+-        } else if !missed.contains(&tick) {
++        } else if !missed.contains(&tick)
++            && !(tick == FAULT_TICK && fault == Some(DeliveryFault::QueueFull))
++        {
+@@ -189,4 +289,6 @@
+-    assert_eq!(
+-        search_cancelled,
+-        missed.len() + usize::from(fence.is_some())
+-    );
++    let injected_cancellations = match fault {
++        Some(DeliveryFault::QueueFull) => CpuPlanner::queue_capacity_for_test(),
++        Some(DeliveryFault::Disconnected) => 1,
++        None => usize::from(fence.is_some()),
++    };
++    assert_eq!(search_cancelled, missed.len() + injected_cancellations);
+@@ -212,0 +315,5 @@
++        "submitted": search_report.submitted,
++        "queueDenied": search_report.queue_denied,
++        "renewalOnlySlots": search_report.renewal_only_slots,
++        "dueDisconnected": search_report.due_disconnected,
++        "searchCancelled": search_cancelled,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
+@@ -0,0 +1,2 @@
++use std::sync::{Arc, atomic::AtomicBool, mpsc::sync_channel};
++
+@@ -7 +9,2 @@
+-    Instant, PacedSearch, SearchShadowJob, SearchShadowReceipt, nanos, report::PendingFallback,
++    CpuPlanner, Instant, PacedSearch, SearchShadowJob, SearchShadowReceipt, nanos,
++    report::PendingFallback,
+@@ -10,0 +14,21 @@
++    pub(super) fn saturate_search_queue_for_test(
++        &self,
++        observation: &Observation,
++        history: &History,
++        receipt: SearchShadowReceipt,
++    ) {
++        let cancelled = Arc::new(AtomicBool::new(true));
++        for _ in 0..CpuPlanner::queue_capacity_for_test() {
++            let (sender, _never_delivered) = sync_channel(1);
++            let filler = SearchShadowJob::new(
++                receipt,
++                observation.clone(),
++                history,
++                Arc::clone(&cancelled),
++                sender,
++            )
++            .expect("bounded queue fixture uses the current receipt");
++            assert!(self.planner.try_submit_search(filler));
++        }
++    }
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
+@@ -43,0 +44,2 @@
++    renewal_without_worker: bool,
++    fill_queue_at: Option<Tick>,
+@@ -57,0 +60,2 @@
++            renewal_without_worker: false,
++            fill_queue_at: None,
+@@ -62,0 +67,15 @@
++    }
++
++    pub(in super::super) fn enable_renewal_without_worker(&mut self) {
++        self.renewal_without_worker = true;
++    }
++
++    pub(in super::super) fn fill_queue_before_submission_for_test(&mut self, tick: Tick) {
++        self.fill_queue_at = Some(tick);
++    }
++
++    pub(in super::super) fn disconnect_pending_worker_for_test(&self, tick: Tick) {
++        let pending = self.pending.as_ref().expect("test queued a Search job");
++        assert_eq!(pending.receipt.observation_tick, tick);
++        assert!(pending.receiver.is_some() && !pending.expired);
++        pending.cancelled.store(true, Ordering::Release);
+@@ -141,0 +161,4 @@
++        if self.fill_queue_at == Some(receipt.observation_tick) {
++            self.fill_queue_at = None;
++            self.saturate_search_queue_for_test(&observation, &prepared.history, receipt);
++        }
+@@ -147,4 +170,7 @@
+-            let _ = self.side.controller.discard_queued(prepared.commit);
+-            return Ok(());
+-        }
+-        self.report.submitted += 1;
++            if !self.renewal_without_worker || fallback.is_none() {
++                let _ = self.side.controller.discard_queued(prepared.commit);
++                return Ok(());
++            }
++            self.report.renewal_only_slots += 1;
++        }
++        self.report.submitted += u64::from(submitted);
+@@ -156 +182 @@
+-            receiver,
++            receiver: submitted.then_some(receiver),
+@@ -189 +215 @@
+-            self.report.shutdown_cancel_pending += 1;
++            self.report.shutdown_cancel_pending += u64::from(pending.receiver.is_some());
+@@ -194,2 +220,2 @@
+-            match pending.receiver.try_recv() {
+-                Ok(result) => {
++            match pending.poll_worker() {
++                Some(Ok(result)) => {
+@@ -202,2 +228,3 @@
+-                Err(TryRecvError::Disconnected) => self.report.cancelled_sender += 1,
+-                Err(TryRecvError::Empty) => self.report.mailbox_open_at_finish = true,
++                Some(Err(TryRecvError::Disconnected)) => self.report.cancelled_sender += 1,
++                Some(Err(TryRecvError::Empty)) => self.report.mailbox_open_at_finish = true,
++                None => {}
+@@ -229,2 +256,2 @@
+-        match pending.receiver.try_recv() {
+-            Ok(result) => {
++        match pending.poll_worker() {
++            Some(Ok(result)) => {
+@@ -233 +260 @@
+-            Err(TryRecvError::Empty) => {
++            Some(Err(TryRecvError::Empty)) => {
+@@ -243 +270 @@
+-            Err(TryRecvError::Disconnected) => {
++            Some(Err(TryRecvError::Disconnected)) => {
+@@ -246,4 +273,3 @@
+-                if let Some(commit) = pending.commit.take() {
+-                    let _ = self.side.controller.discard_queued(commit);
+-                }
+-            }
++                self.consume_or_discard_workerless(driver, running_update, &mut pending)?;
++            }
++            None => self.consume_or_discard_workerless(driver, running_update, &mut pending)?,
+@@ -281,0 +308 @@
++        pending.fallback = None;
+@@ -284 +311 @@
+-                self.report.missed_pre_step += 1;
++                self.report.missed_pre_step += u64::from(pending.receiver.is_some());
+@@ -310,2 +337,2 @@
+-        match pending.receiver.try_recv() {
+-            Ok(result) => {
++        match pending.poll_worker() {
++            Some(Ok(result)) => {
+@@ -319 +346 @@
+-            Err(TryRecvError::Disconnected) => {
++            Some(Err(TryRecvError::Disconnected)) => {
+@@ -323 +350,2 @@
+-            Err(TryRecvError::Empty) => {}
++            Some(Err(TryRecvError::Empty)) => {}
++            None => self.pending = None,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_ready.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_ready.rs
+@@ -16,0 +17,15 @@
++    pub(super) fn consume_or_discard_workerless(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        pending: &mut Pending,
++    ) -> Result<(), String> {
++        if self.renewal_without_worker {
++            self.consume_missing_renewal(driver, running_update, pending)?;
++        }
++        if let Some(commit) = pending.commit.take() {
++            let _ = self.side.controller.discard_queued(commit);
++        }
++        Ok(())
++    }
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
+@@ -2 +2,5 @@
+-    sync::{Arc, atomic::AtomicBool, mpsc::Receiver},
++    sync::{
++        Arc,
++        atomic::AtomicBool,
++        mpsc::{Receiver, TryRecvError},
++    },
+@@ -31 +35 @@
+-    pub(super) receiver: Receiver<SearchShadowResult>,
++    pub(super) receiver: Option<Receiver<SearchShadowResult>>,
+@@ -43,0 +48,6 @@
++impl Pending {
++    pub(super) fn poll_worker(&self) -> Option<Result<SearchShadowResult, TryRecvError>> {
++        self.receiver.as_ref().map(Receiver::try_recv)
++    }
++}
++
+@@ -50,0 +61 @@
++    pub(in super::super::super) renewal_only_slots: u64,

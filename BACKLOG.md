@@ -88,7 +88,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproduces an own-bomb chain death after one lease expiry. The [fresh renewal proof](docs/history/cpu-search-renewal-prefix-2026-12-13.md)
     preserves the exact escape on one miss. The [paired load samples](docs/history/cpu-search-renewal-prefix-load-2026-12-13.md)
     observe six live fallback admissions at eight rooms and more worker-slot misses in the
-    enabled sample. Exercise fresh renewals across repeat misses and queue denial.
+    enabled sample. The [workerless renewal proof](docs/history/cpu-search-renewal-workerless-2026-12-13.md)
+    restores the exact escape on bounded queue denial and sender disconnection.
+    Exercise consecutive fresh renewals and old-mailbox occupancy.
     Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.

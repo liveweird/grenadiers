@@ -40,3 +40,32 @@ verified the branch threshold and scope. Local evidence is in
 | Source proof | `ba87ca842fe90de0062afb10356a64dc93f3daf74b03517e21caa0092fb01e74` |
 | Raw reports | `0df67eef47c1df8540f746eea3e85e25b33794c593d944f6bfb5dfe0eb292c90` |
 | Assessment | `b1dea864a2c8b2cabc467a8b87869db09f30e95a3577623120cee5cf0154e370` |
+
+## Combined with guarded chain recovery
+
+Both arms enable the [guarded recovery](cpu-map41-late-chain-2026-12-13.md#the-guarded-recovery-across-96-development-cases).
+One enables early rejection. In the same binary, all 96 pairs agree
+outside elapsed fields and the expected difference in Search work. The
+unoptimized reports also reproduce their saved guarded recovery reports.
+Both arms reach 22 wins and 74 draws, including the two map-41 wins.
+
+Early rejection still removes 112,573,732 of the 118,015,144 optional
+planning units. All 82 later-turn selections and both chain recoveries
+are preserved. The recoveries charge 61,876 units in each arm. The
+recorded savings concern logical work in the optional plant evaluation.
+
+Materialize the archive through the guarded recovery and apply the
+[combined delta](fixtures/retained-search-structural-chain-cost.patch).
+It reproduces six changes or additions and 2,831 unchanged files. Use
+the same release build and the ignored test for each seed above ending
+in `chain_recovery_development_tests::selected_structural_chain_cost_map_<seed>`.
+All 192 runs use ordinary admission, exact shadow and Replay43. The
+exact map-41 replay and all 188 experimental Core tests pass. Local
+evidence is in `target/cpu-structural-chain-cost/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `cfa1af82e48d4cd1a525afddca68e0e71ab074949b98f5c98fd3f7774211a9b2` |
+| Source proof | `6e2cc6f4a2ee4811853a130a358e794b5a7616c31ac64e2d7941e38ec0397a72` |
+| Raw reports | `3bd4fdf222d458b560261ada0e2f5043fe62cbc8061e695038d69a75298a3fea` |
+| Assessment | `6385ae1248b7ccf537e635eb8ea268c77bdb403b578c7c1c8504584cae8b8361` |

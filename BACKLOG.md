@@ -133,10 +133,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     win the exact replay. The [guarded development screen](docs/history/cpu-map41-late-chain-2026-12-13.md#the-guarded-recovery-across-96-development-cases)
     reproduces the win under both seed labels and leaves the other 94 cases
     unchanged. The score rises from 58 to 59. The uncertainty interval and
-    earlier stationary regressions still block promotion. Verify that the
-    early demolition check and chain recovery preserve these results when
-    enabled together. Trace the map-17 Hard70 timeout after its successful
-    opening escape to see whether a later decision needs attention.
+    earlier stationary regressions still block promotion. The
+    [combined screen](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
+    preserves all 96 reports outside timing and the expected 95.39% savings
+    in optional later-turn work. Trace the map-17 Hard70 timeout after its
+    successful opening escape to see whether a later decision needs attention.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

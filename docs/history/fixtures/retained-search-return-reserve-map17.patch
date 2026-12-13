@@ -1,0 +1,89 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -46,0 +47 @@
++mod recovery_return_reserve;
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -114,19 +114,31 @@
+-            && let Ok(completed) = super::ordinary_root_development::with_accepted_renewal(
+-                observation,
+-                scene,
+-                continuation,
+-                proposal.expect("accepted renewal was gated above"),
+-                || {
+-                    super::move_progress_experiment::without_move_progress_guard(|| {
+-                        super::ordinary_search::search_inner(
+-                            observation,
+-                            scene,
+-                            execution_tick,
+-                            false,
+-                            false,
+-                            &mut cache,
+-                            &mut terrain,
+-                            work,
+-                            &mut diagnostics,
+-                        )
+-                    })
++            && let Ok(completed) = super::recovery_return_reserve::with_reserve(
++                execution_tick,
++                super::recovery_return_reserve::authorized(
++                    observation,
++                    scene,
++                    continuation,
++                    proposal.expect("accepted renewal was gated above"),
++                ),
++                work,
++                |search_work| {
++                    super::ordinary_root_development::with_accepted_renewal(
++                        observation,
++                        scene,
++                        continuation,
++                        proposal.expect("accepted renewal was gated above"),
++                        || {
++                            super::move_progress_experiment::without_move_progress_guard(|| {
++                                super::ordinary_search::search_inner(
++                                    observation,
++                                    scene,
++                                    execution_tick,
++                                    false,
++                                    false,
++                                    &mut cache,
++                                    &mut terrain,
++                                    search_work,
++                                    &mut diagnostics,
++                                )
++                            })
++                        },
++                    )
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
+@@ -258 +258 @@
+-fn selected_general_return_guard_preserves_map17_handoff() {
++fn selected_recovery_return_reserve_preserves_map17_handoff() {
+@@ -306 +306 @@
+-        "GRENADIERS_CPU_GENERAL_RETURN_MAP17_HANDOFF={}",
++        "GRENADIERS_CPU_RETURN_RESERVE_MAP17_HANDOFF={}",
+@@ -331,0 +332,2 @@
++    assert_eq!(control.sides[index].controller_work, Some(40_570_962));
++    assert_eq!(trial.sides[index].controller_work, Some(40_571_015));
+@@ -338,7 +340,11 @@
+-    assert_eq!(
+-        (guard.extra_work, guard.peak_work, guard.work_cap_fallbacks),
+-        (54, 65_536, 0)
+-    );
+-    assert_eq!(
+-        trial.sides[index].controller_work,
+-        control.sides[index].controller_work.map(|work| work + 54)
++    assert_eq!((guard.extra_work, guard.work_cap_fallbacks), (54, 0));
++    assert_eq!(
++        (
++            guard.reservation_uses,
++            guard.reservation_unused,
++            guard.reservation_at_limit,
++            guard.reservation_keep_interactions,
++            guard.reservation_keeps,
++            guard.reservation_released,
++        ),
++        (1, 0, 1, 1, 0, 1)
+@@ -350,0 +357 @@
++    assert_eq!(decision.work_after, 65_535);

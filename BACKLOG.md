@@ -77,9 +77,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [native trial](docs/history/cpu-retained-contact-native-2026-12-13.md)
     survives through flame retirement but stays in the same tile and raises
     stationary updates from 82 to 94. The root audit finds South also stays in
-    the tile and West fails the blast forecast. Before testing the two remaining
-    contacts, certify a route that changes tiles and survives the complete hazard
-    window on the first map.
+    the tile and immediate West fails the blast forecast. The
+    [timed West trial](docs/history/cpu-retained-contact-timed-west-2026-12-13.md)
+    safely exits nine updates earlier, with 99 stationary updates versus 82
+    in the control. Keep the control and locate the added stalls on the
+    changed trajectory before testing a broader timed replacement.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

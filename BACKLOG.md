@@ -107,6 +107,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproduces the rescue under both seed labels and preserves the other 94 cases.
     Keep this combined candidate as the development comparison. Its 4.17-point
     gain over retained Search and interval touching zero remain below the promotion criteria.
+    The [map-17 and map-31 frontier replays](docs/history/cpu-frontier-reversals-2026-12-13.md)
+    trace two more draws to within-tile motion at the reached frontier. At
+    both frontiers, the center-distance score favors reversing, all sampled
+    straight plant rollouts fail at their own blast, and the planner tries no turn.
+    Test one bounded later turn after a fresh plant through the open corridor.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

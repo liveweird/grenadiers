@@ -1,0 +1,143 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -77 +77 @@
+-pub use stall_candidates::capture_map29_stall_candidates;
++pub use stall_candidates::{capture_map29_stall_candidates, capture_stall_candidates_at};
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -19,0 +20 @@
++    execution_ticks: Vec<u64>,
+@@ -66,0 +68,10 @@
++    capture_stall_candidates_at(&TICKS, operation)
++}
++
++#[doc(hidden)]
++pub fn capture_stall_candidates_at<T>(
++    execution_ticks: &[u64],
++    operation: impl FnOnce() -> T,
++) -> (T, StallCandidateCapture) {
++    assert!(!execution_ticks.is_empty() && execution_ticks.len() <= TICKS.len());
++    assert!(execution_ticks.windows(2).all(|pair| pair[0] < pair[1]));
+@@ -69 +80,4 @@
+-        *capture.borrow_mut() = Some(Capture::default());
++        *capture.borrow_mut() = Some(Capture {
++            execution_ticks: execution_ticks.to_vec(),
++            ..Capture::default()
++        });
+@@ -84,4 +98,8 @@
+-    if !TICKS.contains(&execution_tick.0) {
+-        return;
+-    }
+-    with_capture(|capture| {
++    with_capture(|capture| {
++        if capture
++            .execution_ticks
++            .binary_search(&execution_tick.0)
++            .is_err()
++        {
++            return;
++        }
+@@ -128 +146 @@
+-        if capture.output.decisions.len() == TICKS.len() {
++        if capture.output.decisions.len() == capture.execution_ticks.len() {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -24,0 +25,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_reversal_tests.rs"]
++mod frontier_reversal_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_reversal_tests.rs
+@@ -0,0 +1,78 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        MoveProgressExperiment, RivalStopPlantExperiment, capture_stall_candidates_at,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{Focal, ReferenceProfile, cases::development_cases, run, south_stall_tests};
++
++#[test]
++#[ignore = "opt-in completed and rejected candidates in two reached-frontier loops"]
++fn selected_frontier_reversal_candidates() {
++    observe(
++        17,
++        SeatId::Two,
++        ReferenceProfile::Standard62,
++        "e02bf7f8a3ea7efe",
++        [418, 421, 424, 427, 430, 433, 436, 439],
++    );
++    observe(
++        31,
++        SeatId::One,
++        ReferenceProfile::Hard70,
++        "5654de81ed118a95",
++        [868, 871, 874, 877, 880, 883, 886, 889],
++    );
++}
++
++fn observe(
++    arena_seed: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    fingerprint: &str,
++    execution_ticks: [u64; 8],
++) {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == arena_seed
++                && case.focal_seat == seat
++                && case.reference == reference
++                && case.simulation_seed == 101
++        })
++        .expect("frozen reached-frontier development case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    let ((report, candidates), _) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                capture_stall_candidates_at(&execution_ticks, || {
++                    run(case, super::LEAGUE_UPDATE_CAP)
++                })
++            })
++        });
++    let report = report.expect("frozen reached-frontier replay");
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert!(candidates.decisions.iter().all(|decision| {
++        decision.planning_entered
++            && decision.occupied == Some(false)
++            && !decision.approach_fallback_entered
++            && decision
++                .proposal
++                .is_ok_and(|proposal| proposal.intent.manual.is_none())
++    }));
++    let outcomes = south_stall_tests::candidate_evidence(candidates, &execution_ticks);
++    println!(
++        "GRENADIERS_CPU_FRONTIER_REVERSAL_CANDIDATES={}",
++        serde_json::json!({"report": report, "outcomes": outcomes})
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_south_stall_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_south_stall_tests.rs
+@@ -156 +156 @@
+-        candidate_evidence(candidates)
++        candidate_evidence(candidates, &OBSERVED_TICKS.map(|tick| tick + 1))
+@@ -168 +168,4 @@
+-fn candidate_evidence(capture: StallCandidateCapture) -> serde_json::Value {
++pub(super) fn candidate_evidence(
++    capture: StallCandidateCapture,
++    execution_ticks: &[u64],
++) -> serde_json::Value {
+@@ -176 +179 @@
+-        OBSERVED_TICKS.map(|tick| tick + 1)
++        execution_ticks

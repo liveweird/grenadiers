@@ -1,0 +1,810 @@
+--- a/core/src/cpu/experimental/approach_turn.rs
++++ b/core/src/cpu/experimental/approach_turn.rs
+@@ -183 +183 @@
+-fn switch_timings(
++pub(super) fn switch_timings(
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -222,0 +223,4 @@
++    if super::frontier_late_turn::rejects_non_productive_branch(program, &branches, work)? {
++        super::stall_candidates::reject_program("late_frontier_non_productive_branch");
++        return Ok(None);
++    }
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_late_turn.rs
+@@ -0,0 +1,299 @@
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Tick};
++use std::cell::RefCell;
++
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram};
++use super::rollout::BranchResult;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::{late_frontier_better, score_diagnostic};
++use super::{Diagnostics, NoPlan, Objective};
++
++const MAX_WORK: u32 = 65_536;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum FrontierLateTurnStage {
++    #[default]
++    NotReached,
++    Ineligible,
++    NoGeometry,
++    EvaluationRejected,
++    WorkExhausted,
++    ScoreRejected,
++    Selected,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierLateTurnProgramWitness {
++    pub origin: CellId,
++    pub first: CellId,
++    pub junction: CellId,
++    pub exit: CellId,
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierLateTurnWitness {
++    pub execution_tick: Tick,
++    pub stage: FrontierLateTurnStage,
++    pub program: Option<FrontierLateTurnProgramWitness>,
++    pub original_score: Option<[i64; 6]>,
++    pub alternate_score: Option<[i64; 6]>,
++    pub completed_branches: usize,
++    pub minimum_branch_demolition: Option<u16>,
++    pub continuation_bound: bool,
++    pub bomb_cell: Option<CellId>,
++    pub switch_at: Option<Tick>,
++    pub end_at: Option<Tick>,
++    pub retire_at: Option<Tick>,
++    pub work_spent: u32,
++}
++
++struct State {
++    witness: FrontierLateTurnWitness,
++    active: Option<BendProgram>,
++    attempted: bool,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_frontier_late_turn_probe<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierLateTurnWitness) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(state.is_none(), "frontier late-turn probe cannot be nested");
++        *state = Some(State {
++            witness: FrontierLateTurnWitness {
++                execution_tick,
++                stage: FrontierLateTurnStage::NotReached,
++                program: None,
++                original_score: None,
++                alternate_score: None,
++                completed_branches: 0,
++                minimum_branch_demolition: None,
++                continuation_bound: false,
++                bomb_cell: None,
++                switch_at: None,
++                end_at: None,
++                retire_at: None,
++                work_spent: 0,
++            },
++            active: None,
++            attempted: false,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow().as_ref().unwrap().witness);
++    drop(guard);
++    (result, witness)
++}
++
++fn begin(execution_tick: Tick) -> bool {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return false;
++        };
++        if state.attempted || state.witness.execution_tick != execution_tick {
++            return false;
++        }
++        state.attempted = true;
++        true
++    })
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace_if_better(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    allow_approach: bool,
++    search_exhausted: bool,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Completed {
++    if !begin(execution_tick) {
++        return original;
++    }
++    let before = work.spent();
++    update(|witness| witness.original_score = Some(score_diagnostic(original.score)));
++    if !eligible(
++        observation,
++        scene,
++        original,
++        goal,
++        allow_approach,
++        search_exhausted,
++        *work,
++    ) {
++        finish(FrontierLateTurnStage::Ineligible, before, work.spent());
++        return original;
++    }
++    let geometry = match super::frontier_late_turn_geometry::late_program(observation, scene, work)
++    {
++        Ok(Some(geometry)) => geometry,
++        Ok(None) => {
++            finish(FrontierLateTurnStage::NoGeometry, before, work.spent());
++            return original;
++        }
++        Err(NoPlan::WorkExhausted) => {
++            finish(FrontierLateTurnStage::WorkExhausted, before, work.spent());
++            return original;
++        }
++        Err(_) => {
++            finish(FrontierLateTurnStage::NoGeometry, before, work.spent());
++            return original;
++        }
++    };
++    update(|witness| witness.program = Some(geometry));
++    STATE.with(|state| state.borrow_mut().as_mut().unwrap().active = Some(geometry.program()));
++    let evaluated = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        OwnProgram::BentPlant(geometry.program()),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    STATE.with(|state| state.borrow_mut().as_mut().unwrap().active = None);
++    let candidate = match evaluated {
++        Ok(Some(candidate)) => candidate,
++        Ok(None) => {
++            finish(
++                FrontierLateTurnStage::EvaluationRejected,
++                before,
++                work.spent(),
++            );
++            return original;
++        }
++        Err(NoPlan::WorkExhausted) => {
++            finish(FrontierLateTurnStage::WorkExhausted, before, work.spent());
++            return original;
++        }
++        Err(_) => {
++            finish(
++                FrontierLateTurnStage::EvaluationRejected,
++                before,
++                work.spent(),
++            );
++            return original;
++        }
++    };
++    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++    let continuation = candidate.continuation;
++    let continuation_bound = continuation.is_some();
++    let candidate_score = score_diagnostic(candidate.score);
++    update(|witness| {
++        witness.alternate_score = Some(candidate_score);
++        witness.continuation_bound = continuation_bound;
++        witness.bomb_cell = continuation.map(|value| value.bomb_cell);
++        witness.switch_at = continuation.map(|value| value.switch_at);
++        witness.end_at = continuation.map(|value| value.end_at);
++        witness.retire_at = continuation.map(|value| value.retire_at);
++    });
++    if continuation_bound && late_frontier_better(candidate.score, original.score) {
++        finish(FrontierLateTurnStage::Selected, before, work.spent());
++        candidate
++    } else {
++        finish(FrontierLateTurnStage::ScoreRejected, before, work.spent());
++        original
++    }
++}
++
++fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: Completed,
++    goal: StrategicGoal,
++    allow_approach: bool,
++    search_exhausted: bool,
++    work: WorkBudget,
++) -> bool {
++    allow_approach
++        && !search_exhausted
++        && !work.exhausted()
++        && work.limit() <= MAX_WORK
++        && original.proposal.intent.manual != Some(ManualIntent::Bomb)
++        && original.continuation.is_none()
++        && goal.objective == Objective::Frontier
++        && goal.target.and_then(crate::game::Position::cell) == scene.own.position.cell()
++        && observation.parts().flames.is_empty()
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++pub(super) fn rejects_non_productive_branch(
++    program: OwnProgram,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let OwnProgram::BentPlant(bend) = program else {
++        return Ok(false);
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut().filter(|state| state.active == Some(bend)) else {
++            return Ok(false);
++        };
++        work.try_take(u32::try_from(branches.len()).map_err(|_| NoPlan::WorkExhausted)?)
++            .map_err(|_| NoPlan::WorkExhausted)?;
++        let minimum = branches.iter().map(|branch| branch.own_demolition).min();
++        state.witness.completed_branches = branches.len();
++        state.witness.minimum_branch_demolition = minimum;
++        Ok(minimum.is_none_or(|value| value == 0))
++    })
++}
++
++impl FrontierLateTurnProgramWitness {
++    fn program(self) -> BendProgram {
++        BendProgram {
++            root: self.root,
++            turn: self.turn,
++            switch_offset: self.switch_offset,
++            end_offset: self.end_offset,
++        }
++    }
++}
++
++fn finish(stage: FrontierLateTurnStage, before: u32, after: u32) {
++    update(|witness| {
++        witness.stage = stage;
++        witness.work_spent = after.saturating_sub(before);
++    });
++}
++
++fn update(operation: impl FnOnce(&mut FrontierLateTurnWitness)) {
++    STATE.with(|state| operation(&mut state.borrow_mut().as_mut().unwrap().witness));
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_late_turn_geometry.rs
+@@ -0,0 +1,139 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{CellId, Direction, Terrain};
++
++use super::NoPlan;
++use super::frontier_late_turn::FrontierLateTurnProgramWitness;
++use super::scene::TacticalScene;
++
++const SECOND_LEG_UPDATES: u8 = 24;
++const MIN_END_OFFSET: u8 = 63;
++const MAX_END_OFFSET: u8 = 72;
++
++pub(super) fn late_program(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<Option<FrontierLateTurnProgramWitness>, NoPlan> {
++    let parts = observation.parts();
++    charge(work, parts.arena.blocks.len() + parts.oil.len())?;
++    let mut blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    blocked.extend(parts.oil.iter().map(|oil| oil.cell));
++    let origin = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
++    for root in cardinal_directions() {
++        let Some(first) = adjacent(origin, root) else {
++            continue;
++        };
++        let Some(junction) = adjacent(first, root) else {
++            continue;
++        };
++        if !open(parts, &blocked, first, work)? || !open(parts, &blocked, junction, work)? {
++            continue;
++        }
++        let turns = perpendicular(root);
++        let mut first_has_exit = false;
++        for turn in turns {
++            if let Some(cell) = adjacent(first, turn)
++                && open(parts, &blocked, cell, work)?
++            {
++                first_has_exit = true;
++            }
++        }
++        if first_has_exit {
++            continue;
++        }
++        for turn in turns {
++            let Some(exit) = adjacent(junction, turn) else {
++                continue;
++            };
++            if !open(parts, &blocked, exit, work)? {
++                continue;
++            }
++            charge(work, 1)?;
++            let tolerance = parts.rules.settings.turn_assist_units().unsigned_abs();
++            let Some(switch_offset) =
++                super::approach_turn::switch_timings(scene, root, junction, tolerance)
++                    .into_iter()
++                    .flatten()
++                    .next()
++            else {
++                continue;
++            };
++            let Some(end_offset) = switch_offset.checked_add(SECOND_LEG_UPDATES) else {
++                continue;
++            };
++            if !(MIN_END_OFFSET..=MAX_END_OFFSET).contains(&end_offset) {
++                continue;
++            }
++            return Ok(Some(FrontierLateTurnProgramWitness {
++                origin,
++                first,
++                junction,
++                exit,
++                root,
++                turn,
++                switch_offset,
++                end_offset,
++            }));
++        }
++    }
++    Ok(None)
++}
++
++fn open(
++    parts: &crate::cpu::ObservationParts,
++    blocked: &BTreeSet<CellId>,
++    cell: CellId,
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    work.try_take(1).map_err(|_| NoPlan::WorkExhausted)?;
++    Ok(parts
++        .arena
++        .index(cell)
++        .and_then(|index| parts.arena.terrain.get(index))
++        == Some(&Terrain::Floor)
++        && !blocked.contains(&cell))
++}
++
++fn charge(work: &mut WorkBudget, units: usize) -> Result<(), NoPlan> {
++    work.try_take(u32::try_from(units).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++const fn cardinal_directions() -> [Direction; 4] {
++    [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++}
++
++const fn perpendicular(direction: Direction) -> [Direction; 2] {
++    match direction {
++        Direction::North | Direction::South => [Direction::West, Direction::East],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -12,0 +13,2 @@
++mod frontier_late_turn;
++mod frontier_late_turn_geometry;
+@@ -50,0 +53,5 @@
++};
++#[doc(hidden)]
++pub use frontier_late_turn::{
++    FrontierLateTurnProgramWitness, FrontierLateTurnStage, FrontierLateTurnWitness,
++    with_frontier_late_turn_probe,
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -45,0 +46,6 @@
++}
++
++pub(super) fn late_frontier_better(candidate: Score, original: Score) -> bool {
++    candidate.worst_terminal >= original.worst_terminal
++        && candidate.winning_hypotheses >= original.winning_hypotheses
++        && candidate > original
+@@ -163,0 +170,25 @@
++
++    #[test]
++    fn late_frontier_requires_preserved_terminal_wins_and_typed_score_improvement() {
++        let improved = Score {
++            own_demolition: ORIGINAL.own_demolition + 1,
++            safe_approach: ORIGINAL.safe_approach - 100,
++            ..ORIGINAL
++        };
++        assert!(late_frontier_better(improved, ORIGINAL));
++        assert!(!late_frontier_better(ORIGINAL, ORIGINAL));
++        assert!(!late_frontier_better(
++            Score {
++                worst_terminal: 0,
++                ..improved
++            },
++            ORIGINAL
++        ));
++        assert!(!late_frontier_better(
++            Score {
++                winning_hypotheses: 3,
++                ..improved
++            },
++            ORIGINAL
++        ));
++    }
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -274,2 +274,2 @@
+-        Some(completed)
+-            if !occupied
++        Some(completed) => {
++            let completed = if !occupied
+@@ -279 +279,6 @@
+-                && super::move_progress_experiment::side_exit_refinement_enabled(
++                && super::move_progress_experiment::side_exit_refinement_enabled(execution_tick)
++            {
++                super::side_exit::replace_if_better(
++                    observation,
++                    scene,
++                    &empty,
+@@ -281,3 +286,12 @@
+-                ) =>
+-        {
+-            Ok(super::side_exit::replace_if_better(
++                    completed,
++                    retreat,
++                    goal,
++                    cache,
++                    terrain,
++                    work,
++                    diagnostics,
++                )
++            } else {
++                completed
++            };
++            Ok(super::frontier_late_turn::replace_if_better(
+@@ -288,0 +303,18 @@
++                retreat,
++                goal,
++                allow_approach_turn,
++                exhausted,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            ))
++        }
++        None if exhausted => Err(NoPlan::WorkExhausted),
++        None if allow_approach_turn => {
++            super::stall_candidates::approach_fallback_entered();
++            super::approach_turn::search_programs(
++                observation,
++                scene,
++                &empty,
++                execution_tick,
+@@ -295,17 +326,0 @@
+-            ))
+-        }
+-        Some(completed) => Ok(completed),
+-        None if exhausted => Err(NoPlan::WorkExhausted),
+-        None if allow_approach_turn => {
+-            super::stall_candidates::approach_fallback_entered();
+-            super::approach_turn::search_programs(
+-                observation,
+-                scene,
+-                &empty,
+-                execution_tick,
+-                retreat,
+-                goal,
+-                cache,
+-                terrain,
+-                work,
+-                diagnostics,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -24,0 +25,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_late_turn_tests.rs"]
++mod frontier_late_turn_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_late_turn_tests.rs
+@@ -0,0 +1,231 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnStage, FrontierLateTurnWitness, MoveProgressExperiment,
++        RivalStopPlantExperiment, with_fresh_bomb_connectivity_development,
++        with_frontier_late_turn_probe, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
++    },
++    game::{SeatId, Tick},
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 96;
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    label: &'static str,
++    arena_seed: u8,
++    focal_seat: SeatId,
++    reference: ReferenceProfile,
++    execution_tick: Tick,
++    control_fingerprint: &'static str,
++    candidate_fingerprint: &'static str,
++    result: &'static str,
++    updates: u64,
++}
++
++const CASES: [FrozenCase; 2] = [
++    FrozenCase {
++        label: "MAP17_TWO_STANDARD62",
++        arena_seed: 17,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        execution_tick: Tick(418),
++        control_fingerprint: "e02bf7f8a3ea7efe",
++        candidate_fingerprint: "16872d1df559b8bd",
++        result: "Winner(Two)",
++        updates: 10_591,
++    },
++    FrozenCase {
++        label: "MAP31_ONE_HARD70",
++        arena_seed: 31,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        execution_tick: Tick(868),
++        control_fingerprint: "5654de81ed118a95",
++        candidate_fingerprint: "111cd7d8b0010cbf",
++        result: "Winner(One)",
++        updates: 4_573,
++    },
++];
++
++#[test]
++#[ignore = "opt-in exact frontier late-turn closed-loop probe"]
++fn selected_frontier_late_turn_probe() {
++    for frozen in CASES {
++        probe(frozen);
++    }
++}
++
++fn probe(frozen: FrozenCase) {
++    let case = fixed_case(frozen);
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_TURN_{}_CONTROL={}",
++        frozen.label,
++        serde_json::json!({"fingerprint": frozen.control_fingerprint})
++    );
++
++    let (((captured, witness), connectivity), rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_frontier_late_turn_probe(frozen.execution_tick, || {
++                        map41_survival_capture::capture(case.focal_seat, || {
++                            run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++                        })
++                    })
++                })
++            })
++        });
++    let (report, native) = captured;
++    let report = report.expect("candidate replay");
++    let prefix = format!("GRENADIERS_CPU_FRONTIER_LATE_TURN_{}", frozen.label);
++    println!("{prefix}_WITNESS={witness:?}");
++    println!("{prefix}_CONNECTIVITY={connectivity:?}");
++    println!("{prefix}_RIVAL_STOP={rival:?}");
++    println!(
++        "{prefix}_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "{prefix}_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "{prefix}_INPUTS={}",
++        serde_json::to_string(&native.inputs).unwrap()
++    );
++    println!(
++        "{prefix}_HAZARDS={}",
++        serde_json::to_string(&native.hazard_tail).unwrap()
++    );
++    assert_report(&report);
++    assert_eq!(
++        report.physical_subset_fingerprint,
++        frozen.candidate_fingerprint
++    );
++    assert_eq!(report.round_result.as_deref(), Some(frozen.result));
++    assert_eq!(report.running_updates, frozen.updates);
++    assert_eq!(witness.execution_tick, frozen.execution_tick);
++    assert_eq!(witness.stage, FrontierLateTurnStage::Selected);
++    assert_selected(case, witness, &native);
++}
++
++fn fixed_case(frozen: FrozenCase) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == frozen.arena_seed
++                && case.focal_seat == frozen.focal_seat
++                && case.simulation_seed == 101
++                && case.reference == frozen.reference
++        })
++        .expect("fixed frontier late-turn case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_report(report: &LeagueReport) {
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++}
++
++fn assert_selected(
++    case: LeagueCase,
++    witness: FrontierLateTurnWitness,
++    native: &Map41SurvivalCapture,
++) {
++    assert_eq!(witness.completed_branches, 4);
++    assert!(
++        witness
++            .minimum_branch_demolition
++            .is_some_and(|value| value > 0)
++    );
++    assert!(witness.continuation_bound);
++    let program = witness.program.expect("selected geometry");
++    assert_eq!(witness.bomb_cell, Some(program.origin));
++    let switch_at = witness.switch_at.expect("bound switch").0;
++    let end_at = witness.end_at.expect("bound end").0;
++    let retire_at = witness.retire_at.expect("bound retirement").0;
++    let focal = case.focal_seat.index();
++    let actor_id = native
++        .steps
++        .iter()
++        .find(|step| step.tick == witness.execution_tick.0)
++        .expect("execution step")
++        .actors[focal]
++        .id;
++    let retirement = native
++        .steps
++        .iter()
++        .find(|step| step.tick == retire_at)
++        .expect("native run reaches retirement");
++    assert!(retirement.actors[focal].alive);
++    assert!(
++        native
++            .steps
++            .iter()
++            .filter(|step| { (witness.execution_tick.0..=retire_at).contains(&step.tick) })
++            .all(|step| step.actors[focal].alive)
++    );
++    let placed = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find_map(|event| {
++            (event.kind == "bombPlaced"
++                && event.bomb.as_ref().is_some_and(|bomb| {
++                    bomb.owner == actor_id
++                        && bomb.placed_at == witness.execution_tick.0
++                        && bomb.cell == [program.origin.column, program.origin.row]
++                }))
++            .then(|| event.bomb.as_ref().unwrap())
++        })
++        .expect("selected bomb placed at Frontier origin");
++    assert!(native.inputs.iter().any(|input| {
++        input.kind == "movement"
++            && (switch_at..=switch_at + 3).contains(&input.drained_at_tick)
++            && input.movement.as_deref() == Some(direction_name(program.turn))
++    }));
++    assert!(native.steps.iter().any(|step| {
++        (witness.execution_tick.0..=end_at + 3).contains(&step.tick)
++            && step.actors[focal].cell == Some([program.exit.column, program.exit.row])
++    }));
++    assert!(
++        native
++            .steps
++            .iter()
++            .flat_map(|step| &step.events)
++            .any(|event| {
++                event.kind == "bombDetonated"
++                    && event.bomb.as_ref().is_some_and(|bomb| {
++                        bomb.id == placed.id && bomb.placed_at == placed.placed_at
++                    })
++            })
++    );
++}
++
++const fn direction_name(direction: grenadiers_core::game::Direction) -> &'static str {
++    use grenadiers_core::game::Direction;
++    match direction {
++        Direction::North => "North",
++        Direction::East => "East",
++        Direction::South => "South",
++        Direction::West => "West",
++    }
++}

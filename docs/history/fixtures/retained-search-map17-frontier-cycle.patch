@@ -1,0 +1,52 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
+@@ -110,0 +111,49 @@
++#[test]
++#[ignore = "bounded ranking observation of two map 17 repeated frontier starts"]
++fn selected_map17_frontier_plant_cycle() {
++    let executions = [
++        10678, 10681, 10684, 10687, 10690, 10693, 10696, 10699, 10891, 10894, 10897, 10900, 10903,
++        10906, 10909,
++    ];
++    let case = LeagueCase {
++        label: "map17-reactive-frontier-plant-cycle",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        ..CASE
++    };
++    let ((((result, native), _), _), candidates) = capture_stall_candidates_at(&executions, || {
++        with_ordinary_root_development(|| {
++            with_strongest(|| {
++                capture(case.focal_seat, || {
++                    run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 110)
++                })
++            })
++        })
++    });
++    let report = result.unwrap();
++    assert_eq!(report.physical_subset_fingerprint, "8f195ef0c6cfa144");
++    super::move_progress_development_tests::assert_ordinary(&report);
++    assert!(!candidates.overflowed);
++    assert_eq!(
++        candidates
++            .decisions
++            .iter()
++            .map(|witness| witness.execution_tick.0)
++            .collect::<Vec<_>>(),
++        executions
++    );
++    let native_steps = native
++        .steps
++        .iter()
++        .filter(|step| (10677..=10701).contains(&step.tick) || (10890..=10911).contains(&step.tick))
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP17_FRONTIER_PLANT_CYCLE={}",
++        json!({
++            "report": report,
++            "rankings": super::map37_frontier_ranking::candidate_evidence(candidates),
++            "nativeSteps": native_steps,
++        })
++    );
++}
++

@@ -1,0 +1,438 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_lane_witness.rs
+@@ -0,0 +1,171 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Position, SeatId, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::program::OwnProgram;
++use super::scoring::score_diagnostic;
++use super::{Objective, SelectionKind};
++
++pub const FRONTIER_LANE_START: u64 = 10_678;
++pub const FRONTIER_LANE_PULSES: usize = 12;
++const LANE: CellId = CellId::new(3, 1);
++const BARRIER: CellId = CellId::new(3, 2);
++
++#[derive(Clone, Debug)]
++pub struct FrontierLaneRecord {
++    pub tick: u64,
++    pub pose: [i32; 2],
++    pub plant: [i64; 6],
++    pub movement: Option<[i64; 6]>,
++    pub work: u32,
++    pub audit_work: u32,
++    pub decision: &'static str,
++}
++
++#[derive(Default)]
++struct Capture {
++    rows: Vec<FrontierLaneRecord>,
++    closed: bool,
++}
++
++#[derive(Default)]
++pub(super) struct Roots {
++    move_west: Option<Completed>,
++}
++
++impl Roots {
++    pub(super) fn record(&mut self, program: OwnProgram, completed: Completed) {
++        if program == OwnProgram::Move(Direction::West) {
++            self.move_west = Some(completed);
++        }
++    }
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub fn with_frontier_lane_witness<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<FrontierLaneRecord>) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(capture.is_none(), "frontier lane witness cannot nest");
++        *capture = Some(Capture::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let rows = CAPTURE.with(|capture| capture.borrow_mut().take().unwrap().rows);
++    drop(guard);
++    (result, rows)
++}
++
++pub(super) fn roots(execution: Tick, ordinary_scope: bool) -> Option<Roots> {
++    if !ordinary_scope || execution.0 < FRONTIER_LANE_START {
++        return None;
++    }
++    CAPTURE.with(|capture| {
++        let capture = capture.borrow();
++        let capture = capture.as_ref().filter(|capture| !capture.closed)?;
++        let next = capture
++            .rows
++            .last()
++            .map_or(FRONTIER_LANE_START, |row| row.tick + 3);
++        (execution.0 == next).then(Roots::default)
++    })
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn select(
++    observation: &Observation,
++    position: Position,
++    goal: StrategicGoal,
++    execution: Tick,
++    original: Completed,
++    roots: Roots,
++    exhausted: bool,
++    work: WorkBudget,
++) -> Completed {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let capture = capture.as_mut().expect("tracked lane witness");
++        let plant = score_diagnostic(original.score);
++        let movement = roots.move_west.map(|root| score_diagnostic(root.score));
++        let mut audit = work;
++        let decision = if position.cell() == Some(LANE) {
++            "reachedLane"
++        } else if capture.rows.len() == FRONTIER_LANE_PULSES {
++            "pulseLimit"
++        } else if capture
++            .rows
++            .last()
++            .is_some_and(|row| row.pose[0] <= position.x)
++        {
++            "noNativeWestProgress"
++        } else if exhausted || work.exhausted() {
++            "exhausted"
++        } else if !supported(observation, goal, position, &mut audit) {
++            "unsupportedViewOrBudget"
++        } else if original.selected.kind != SelectionKind::FreshTimedPlant
++            || original.selected.root != Some(Direction::West)
++            || original.proposal.intent.manual != Some(ManualIntent::Bomb)
++            || original.continuation.is_some()
++        {
++            "differentOrdinaryRoot"
++        } else if !movement.is_some_and(|movement| {
++            plant[..5] == movement[..5] && plant[2..4] == [0, 0] && movement[4] > 0
++        }) {
++            "noEquivalentProgressingMove"
++        } else {
++            "moveWest"
++        };
++        capture.rows.push(FrontierLaneRecord {
++            tick: execution.0,
++            pose: [position.x, position.y],
++            plant,
++            movement,
++            work: work.spent(),
++            audit_work: audit.spent() - work.spent(),
++            decision,
++        });
++        if decision == "moveWest" {
++            roots.move_west.expect("checked completed Move")
++        } else {
++            capture.closed = true;
++            original
++        }
++    })
++}
++
++fn supported(
++    observation: &Observation,
++    goal: StrategicGoal,
++    position: Position,
++    audit: &mut WorkBudget,
++) -> bool {
++    let parts = observation.parts();
++    if parts.recipient != SeatId::One
++        || goal.objective != Objective::Frontier
++        || goal.target.and_then(Position::cell) != Some(LANE)
++        || !position
++            .cell()
++            .is_some_and(|cell| cell.row == 1 && (4..=5).contains(&cell.column))
++        || !matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        || !parts.flames.is_empty()
++    {
++        return false;
++    }
++    u32::try_from(parts.arena.blocks.len())
++        .is_ok_and(|units| audit.try_take(units).is_ok() && parts.arena.blocks.contains(&BARRIER))
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++mod frontier_lane_witness;
+@@ -68,0 +70,4 @@
++};
++#[doc(hidden)]
++pub use frontier_lane_witness::{
++    FRONTIER_LANE_PULSES, FRONTIER_LANE_START, FrontierLaneRecord, with_frontier_lane_witness,
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -24,0 +25 @@
++    mut lane_roots: Option<&mut super::frontier_lane_witness::Roots>,
+@@ -42,0 +44,3 @@
++                if let Some(roots) = lane_roots.as_deref_mut() {
++                    roots.record(program, completed);
++                }
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -244,0 +245,4 @@
++    let mut lane_roots = super::frontier_lane_witness::roots(
++        execution_tick,
++        allow_recovery && allow_approach_turn && !occupied,
++    );
+@@ -257,0 +262 @@
++        lane_roots.as_mut(),
+@@ -331 +336 @@
+-            Ok(super::frontier_late_turn::replace_if_better(
++            let completed = super::frontier_late_turn::replace_if_better(
+@@ -345 +350,14 @@
+-            ))
++            );
++            Ok(match lane_roots {
++                Some(roots) => super::frontier_lane_witness::select(
++                    observation,
++                    scene.own.position,
++                    goal,
++                    execution_tick,
++                    completed,
++                    roots,
++                    exhausted,
++                    *work,
++                ),
++                None => completed,
++            })
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
+@@ -2,2 +2,5 @@
+-    cpu::experimental::{capture_stall_candidates_at, with_ordinary_root_development},
+-    game::SeatId,
++    cpu::experimental::{
++        FRONTIER_LANE_PULSES, FRONTIER_LANE_START, capture_stall_candidates_at,
++        with_frontier_lane_witness, with_ordinary_root_development,
++    },
++    game::{CellId, Direction, SeatId},
+@@ -159,0 +163,173 @@
++#[test]
++#[ignore = "fixed native approach to a named map 17 blast lane"]
++fn selected_map17_frontier_lane_witness() {
++    let case = LeagueCase {
++        label: "map17-reactive-frontier-lane",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        ..CASE
++    };
++    let run = || {
++        let (((report, physical), _), _) = with_ordinary_root_development(|| {
++            with_strongest(|| {
++                super::super::map41_survival_capture::capture_with_block(
++                    case.focal_seat,
++                    Some(CellId::new(3, 2)),
++                    || run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 80),
++                )
++            })
++        });
++        (report.unwrap(), physical)
++    };
++    let (control, control_trace) = run();
++    let executions: Vec<_> = (0..=FRONTIER_LANE_PULSES)
++        .map(|index| FRONTIER_LANE_START + (3 * index) as u64)
++        .collect();
++    let (((active, active_trace), rows), candidates) =
++        capture_stall_candidates_at(&executions, || with_frontier_lane_witness(run));
++    for report in [&control, &active] {
++        super::move_progress_development_tests::assert_ordinary(report);
++    }
++    assert_eq!(control.physical_subset_fingerprint, "8f195ef0c6cfa144");
++    let split = control_trace
++        .steps
++        .iter()
++        .take_while(|step| step.tick < FRONTIER_LANE_START)
++        .count();
++    assert_eq!(control_trace.steps[..split], active_trace.steps[..split]);
++    assert_eq!(
++        control_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick + 1 < FRONTIER_LANE_START)
++            .collect::<Vec<_>>(),
++        active_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick + 1 < FRONTIER_LANE_START)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        rows.iter()
++            .map(|row| (row.tick, row.decision))
++            .collect::<Vec<_>>(),
++        [
++            (10678, "moveWest"),
++            (10681, "moveWest"),
++            (10684, "differentOrdinaryRoot")
++        ]
++    );
++    assert!(!candidates.overflowed);
++    for row in rows.iter().filter(|row| row.decision == "moveWest") {
++        assert!(row.work + row.audit_work <= 65_536);
++        let captured = candidates
++            .decisions
++            .iter()
++            .find(|decision| decision.execution_tick.0 == row.tick)
++            .unwrap();
++        let outcomes = |kind| {
++            captured
++                .programs
++                .iter()
++                .find(|program| {
++                    program.program.kind == kind && program.program.root == Direction::West
++                })
++                .unwrap()
++                .branches
++                .iter()
++                .map(|branch| {
++                    (
++                        &branch.rival,
++                        &branch.movement_order,
++                        branch.win,
++                        branch.own_committed_endpoint,
++                    )
++                })
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(outcomes("move"), outcomes("plant"));
++        assert!(
++            outcomes("move").iter().all(
++                |(_, _, _, endpoint)| endpoint.is_some_and(|position| position.x < row.pose[0])
++            )
++        );
++    }
++    for (trace, expected_plant) in [(&control_trace, false), (&active_trace, true)] {
++        assert_eq!(
++            trace.steps.iter().find(|step| step.tick >= FRONTIER_LANE_START
++                && step.actors[0].cell == Some([3, 1])).map(|step| step.tick),
++            Some(10709)
++        );
++        assert_eq!(
++            trace.steps.iter().any(|step| step.tick == 10711
++                && step.events.iter().any(|row| row.kind == "bombPlaced"
++                    && row
++                        .bomb
++                        .as_ref()
++                        .is_some_and(|bomb| bomb.owner == 1 && bomb.cell == [3, 1]))),
++            expected_plant
++        );
++    }
++    assert!(
++        control_trace
++            .steps
++            .iter()
++            .skip(split)
++            .all(|step| step.tracked_block_present == Some(true))
++    );
++    assert_eq!(
++        active_trace
++            .steps
++            .iter()
++            .find(|step| step.tracked_block_present == Some(false))
++            .map(|step| step.tick),
++        Some(10891)
++    );
++    let hazard_at = |tick| {
++        active_trace
++            .hazard_tail
++            .iter()
++            .find(|step| step.tick == tick)
++            .unwrap()
++    };
++    assert!(hazard_at(10890).flames.is_empty());
++    assert!(
++        hazard_at(10891)
++            .flames
++            .iter()
++            .any(|flame| flame.cell == [3, 2] && flame.expires_at == 10921)
++    );
++    assert!(hazard_at(10921).flames.is_empty());
++    assert!(
++        active_trace
++            .steps
++            .iter()
++            .skip(split)
++            .all(|step| step.actors[0].alive)
++    );
++    let physical = |trace: &Map41SurvivalCapture| {
++        let steps = trace
++            .steps
++            .iter()
++            .filter(|step| step.tick + 1 >= FRONTIER_LANE_START)
++            .collect::<Vec<_>>();
++        let inputs = trace
++            .inputs
++            .iter()
++            .filter(|input| input.drained_at_tick + 1 >= FRONTIER_LANE_START)
++            .collect::<Vec<_>>();
++        json!({"steps": steps, "inputs": inputs, "hazards": trace.hazard_tail})
++    };
++    println!(
++        "GRENADIERS_CPU_MAP17_FRONTIER_LANE={}",
++        json!({
++            "controlReport": control, "activeReport": active,
++            "control": physical(&control_trace), "active": physical(&active_trace),
++            "witness": rows.iter().map(|row| json!({"tick": row.tick, "pose": row.pose,
++                "ordinaryScore": row.plant, "moveScore": row.movement, "work": row.work,
++                "auditWork": row.audit_work, "decision": row.decision})).collect::<Vec<_>>(),
++            "rankings": super::map37_frontier_ranking::candidate_evidence(candidates),
++        })
++    );
++}
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -3 +3 @@
+-use grenadiers_core::game::{BombView, SeatId, State, StepEvent, StepEventKind};
++use grenadiers_core::game::{BombView, CellId, SeatId, State, StepEvent, StepEventKind};
+@@ -31,0 +32,2 @@
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(super) tracked_block_present: Option<bool>,
+@@ -96,0 +99 @@
++    tracked_block: Option<CellId>,
+@@ -100 +103 @@
+-    fn new(focal_seat: SeatId) -> Self {
++    fn new(focal_seat: SeatId, tracked_block: Option<CellId>) -> Self {
+@@ -106,0 +110 @@
++            tracked_block,
+@@ -124,0 +129,8 @@
++    operation: impl FnOnce() -> T,
++) -> (T, Map41SurvivalCapture) {
++    capture_with_block(focal_seat, None, operation)
++}
++
++pub(super) fn capture_with_block<T>(
++    focal_seat: SeatId,
++    tracked_block: Option<CellId>,
+@@ -133 +145 @@
+-        *capture = Some(Capture::new(focal_seat));
++        *capture = Some(Capture::new(focal_seat, tracked_block));
+@@ -195,0 +208 @@
++        let public = state.public_view();
+@@ -199,0 +213,3 @@
++            tracked_block_present: capture
++                .tracked_block
++                .map(|cell| public.arena.blocks.contains(&cell)),
+@@ -201 +216,0 @@
+-        let public = state.public_view();

@@ -58,6 +58,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [map-31 native probe](docs/history/cpu-map31-frontier-approach-2026-12-13.md)
     completes a South move toward that approach within the remaining work allowance.
     The alternate move is not applied and supplies no demolition witness.
+    The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
+    finds repeated plants that win the final approach score with zero modeled demolition.
+    The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)
+    replaces two plants with completed moves, then ordinary Search destroys the
+    named block after reaching the lane. The match still draws.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

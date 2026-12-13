@@ -1,0 +1,347 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -1 +1 @@
+-use super::evaluation::Completed;
++use super::evaluation::{Completed, ReturnProof};
+@@ -240,0 +241 @@
++        return_proof: ReturnProof::default(),
+@@ -265 +265,0 @@
+-
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -46,0 +47,2 @@
++mod recovery_return_guard;
++mod recovery_return_guard_types;
+@@ -136,0 +139,6 @@
++};
++#[doc(hidden)]
++pub use recovery_return_guard::with_recovery_return_guard;
++#[doc(hidden)]
++pub use recovery_return_guard_types::{
++    RecoveryReturnGuardEvent, RecoveryReturnGuardReason, RecoveryReturnGuardSummary,
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -74,0 +75,9 @@
++    super::recovery_return_guard::consider_contact(
++        observation,
++        scene,
++        continuation,
++        execution_tick,
++        stationary,
++        original_branches,
++        work,
++    );
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -23,0 +24 @@
++    super::recovery_return_guard::begin_decision(observation, scene, continuation);
+@@ -24,0 +26 @@
++    super::recovery_return_guard::observe_result(observation, scene, execution_tick, &result, work);
+@@ -134,0 +137,9 @@
++            && !super::recovery_return_guard::keep_current(
++                observation,
++                scene,
++                continuation,
++                proposal.expect("accepted renewal was gated above"),
++                completed,
++                work_before_ordinary_plant,
++                work,
++            )
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
+@@ -0,0 +1,290 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        RecoveryReturnGuardReason, RecoveryReturnGuardSummary, with_frontier_lane_preference,
++        with_map41_east_bend_native, with_recovery_return_guard, with_timed_west_native,
++    },
++    game::SeatId,
++};
++
++use super::*;
++
++const MAP17_ONE: LeagueCase = LeagueCase {
++    label: "general-return-screen-map17-one",
++    arena_seed: 17,
++    focal_seat: SeatId::One,
++    reference: ReferenceProfile::Hard70,
++    ..CASE
++};
++const MAP17_TWO: LeagueCase = LeagueCase {
++    label: "general-return-screen-map17-two",
++    focal_seat: SeatId::Two,
++    ..MAP17_ONE
++};
++const MAP41_ONE: LeagueCase = LeagueCase {
++    label: "general-return-screen-map41-one",
++    arena_seed: 41,
++    ..MAP17_ONE
++};
++
++#[test]
++#[ignore = "bounded generic recovery-return guard archived-case screen"]
++fn selected_general_recovery_return_guard_screen() {
++    fixed_east();
++    timed_west();
++    frontier_map17_two();
++    frontier_map41_one();
++    plant_first_map41_one();
++}
++
++fn fixed_east() {
++    let (((baseline, baseline_trace), baseline_lane), baseline_scope) =
++        with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41_ONE)));
++    let ((((trial, trial_trace), trial_lane), trial_scope), guard) =
++        with_recovery_return_guard(|| {
++            with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41_ONE)))
++        });
++    compare(
++        "map41-seat1-fixed-east",
++        MAP41_ONE,
++        "91a676a93e3df79f",
++        46,
++        (baseline, baseline_trace),
++        (trial, trial_trace),
++        format!("lane={baseline_lane:?}; scope={baseline_scope:#?}"),
++        format!("lane={trial_lane:?}; scope={trial_scope:#?}"),
++        guard,
++    );
++}
++
++fn timed_west() {
++    let (((baseline, baseline_trace), baseline_lane), baseline_scope) =
++        with_timed_west_native(|| with_frontier_lane_preference(|| evaluate(MAP17_ONE)));
++    let ((((trial, trial_trace), trial_lane), trial_scope), guard) =
++        with_recovery_return_guard(|| {
++            with_timed_west_native(|| with_frontier_lane_preference(|| evaluate(MAP17_ONE)))
++        });
++    compare(
++        "map17-seat1-timed-west",
++        MAP17_ONE,
++        "99dfb367a5118507",
++        99,
++        (baseline, baseline_trace),
++        (trial, trial_trace),
++        format!("lane={baseline_lane:?}; scope={baseline_scope:#?}"),
++        format!("lane={trial_lane:?}; scope={trial_scope:#?}"),
++        guard,
++    );
++}
++
++fn frontier_map17_two() {
++    let ((baseline, baseline_trace), baseline_scope) =
++        with_frontier_lane_preference(|| evaluate(MAP17_TWO));
++    let (((trial, trial_trace), trial_scope), guard) =
++        with_recovery_return_guard(|| with_frontier_lane_preference(|| evaluate(MAP17_TWO)));
++    compare(
++        "map17-seat2-frontier",
++        MAP17_TWO,
++        "649e98570df82c28",
++        106,
++        (baseline, baseline_trace),
++        (trial, trial_trace),
++        format!("lane={baseline_scope:?}"),
++        format!("lane={trial_scope:?}"),
++        guard,
++    );
++}
++
++fn frontier_map41_one() {
++    let ((baseline, baseline_trace), baseline_scope) =
++        with_frontier_lane_preference(|| evaluate(MAP41_ONE));
++    let (((trial, trial_trace), trial_scope), guard) =
++        with_recovery_return_guard(|| with_frontier_lane_preference(|| evaluate(MAP41_ONE)));
++    compare(
++        "map41-seat1-frontier",
++        MAP41_ONE,
++        "ce3eebcb170a6181",
++        28,
++        (baseline, baseline_trace),
++        (trial, trial_trace),
++        format!("lane={baseline_scope:?}"),
++        format!("lane={trial_scope:?}"),
++        guard,
++    );
++}
++
++fn plant_first_map41_one() {
++    let baseline = evaluate(MAP41_ONE);
++    let (trial, guard) = with_recovery_return_guard(|| evaluate(MAP41_ONE));
++    compare(
++        "map41-seat1-plant-first",
++        MAP41_ONE,
++        "df2c3daf4e920190",
++        5,
++        baseline,
++        trial,
++        "ordinary plant-first".to_owned(),
++        "ordinary plant-first".to_owned(),
++        guard,
++    );
++}
++
++#[allow(clippy::too_many_arguments)]
++fn compare(
++    label: &'static str,
++    case: LeagueCase,
++    expected_fingerprint: &str,
++    expected_stationary: u64,
++    baseline: (LeagueReport, Map41SurvivalCapture),
++    trial: (LeagueReport, Map41SurvivalCapture),
++    baseline_scope: String,
++    trial_scope: String,
++    guard: RecoveryReturnGuardSummary,
++) {
++    let ((baseline, baseline_trace), (trial, trial_trace)) = (baseline, trial);
++    let index = case.focal_seat.index();
++    let stationary = |report: &LeagueReport| {
++        report.sides[index]
++            .finite_wait_metrics
++            .as_ref()
++            .unwrap()
++            .non_exempt_stationary_updates
++    };
++    assert_eq!(baseline.physical_subset_fingerprint, expected_fingerprint);
++    assert_eq!(stationary(&baseline), expected_stationary);
++    assert_eq!(baseline.running_updates, 10_800);
++    assert_eq!(baseline.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert!(baseline.shadow_exact && baseline.replay_exact);
++    assert_eq!(baseline.sides[index].rejected_actions, 0);
++    let first_step_divergence = baseline_trace
++        .steps
++        .iter()
++        .zip(&trial_trace.steps)
++        .find_map(|(baseline, trial)| (baseline != trial).then_some(baseline.tick));
++    let first_input_divergence = baseline_trace
++        .inputs
++        .iter()
++        .zip(&trial_trace.inputs)
++        .find_map(|(baseline, trial)| {
++            (baseline != trial).then_some((baseline.drained_at_tick, trial.drained_at_tick))
++        });
++    let baseline_spans = directional_spans(&baseline_trace, case.focal_seat);
++    let trial_spans = directional_spans(&trial_trace, case.focal_seat);
++    let work_caps_enforced = guard.peak_work <= 65_536
++        && guard
++            .events
++            .iter()
++            .all(|event| event.work_cap_enforced && event.work_after <= 65_536);
++    println!(
++        "GRENADIERS_CPU_GENERAL_RETURN_SCREEN={}",
++        json!({
++            "label": label, "map": case.arena_seed,
++            "seat": super::super::super::seat_name(case.focal_seat),
++            "baseline": evidence(&baseline, &baseline_trace, case.focal_seat),
++            "trial": evidence(&trial, &trial_trace, case.focal_seat),
++            "baselineStationary": stationary(&baseline),
++            "trialStationary": stationary(&trial),
++            "stationaryDelta": i128::from(stationary(&trial)) - i128::from(stationary(&baseline)),
++            "baselineSpans": baseline_spans, "trialSpans": trial_spans,
++            "firstStepDivergence": first_step_divergence,
++            "physicalPrefixThrough": first_step_divergence.map(|tick| tick - 1),
++            "firstInputDivergence": first_input_divergence,
++            "baselineScope": baseline_scope, "trialScope": trial_scope,
++            "guard": guard_evidence(&guard),
++            "controllerWorkDelta": work_delta(&baseline, &trial, index),
++            "matchedStationaryGate": stationary(&trial) <= stationary(&baseline),
++            "matchedOutcomeGate": trial.running_updates == 10_800
++                && trial.round_result.as_deref() == Some("Draw(Timeout)"),
++            "ordinaryReplayGate": trial.shadow_exact && trial.replay_exact
++                && trial.sides[index].rejected_actions == 0,
++            "workCapsEnforced": work_caps_enforced,
++            "samePhysicalOutcome": trial.physical_subset_fingerprint
++                == baseline.physical_subset_fingerprint,
++            "missingCoverage": "map17-seat1-repaired-69 sibling fixture not composed",
++        })
++    );
++    if label == "map41-seat1-fixed-east" {
++        assert_eq!(trial.physical_subset_fingerprint, "0079e24bb931bc23");
++        assert_eq!(stationary(&trial), 40);
++        assert!(stationary(&trial) > 28);
++        assert_eq!(first_step_divergence, Some(4_159));
++        assert_eq!(first_input_divergence, Some((4_158, 4_158)));
++        assert_eq!(work_delta(&baseline, &trial, index), Some(116_847));
++        assert_eq!(
++            (
++                guard.discoveries,
++                guard.evaluated,
++                guard.rejected,
++                guard.kept_current,
++                guard.extra_work,
++                guard.peak_work,
++                guard.work_cap_fallbacks,
++            ),
++            (1, 3, 1, 2, 23, 65_536, 1)
++        );
++        assert_eq!(guard.events.len(), 3);
++        assert_eq!(
++            guard
++                .events
++                .iter()
++                .map(|event| (
++                    event.execution.0,
++                    event.charged_work,
++                    event.proof_work_included,
++                    event.extra_guard_work,
++                    event.reason,
++                ))
++                .collect::<Vec<_>>(),
++            vec![
++                (4_159, 54_037, 6, 1, RecoveryReturnGuardReason::KeptCurrent),
++                (4_162, 54_298, 6, 1, RecoveryReturnGuardReason::KeptCurrent),
++                (4_165, 58_033, 6, 0, RecoveryReturnGuardReason::WorkCap),
++            ]
++        );
++    } else {
++        assert_eq!(
++            trial.physical_subset_fingerprint,
++            baseline.physical_subset_fingerprint
++        );
++        assert_eq!(trial_trace.steps, baseline_trace.steps);
++        assert_eq!(trial_trace.inputs, baseline_trace.inputs);
++        assert_eq!(stationary(&trial), stationary(&baseline));
++        assert_eq!(work_delta(&baseline, &trial, index), Some(0));
++        assert_eq!(guard, RecoveryReturnGuardSummary::default());
++    }
++    assert!(trial.shadow_exact && trial.replay_exact);
++    assert_eq!(trial.sides[index].rejected_actions, 0);
++    assert!(work_caps_enforced);
++}
++
++fn guard_evidence(summary: &RecoveryReturnGuardSummary) -> Value {
++    json!({
++        "discoveries": summary.discoveries, "evaluated": summary.evaluated,
++        "rejected": summary.rejected, "keptCurrent": summary.kept_current,
++        "extraWork": summary.extra_work, "peakWork": summary.peak_work,
++        "workCapFallbacks": summary.work_cap_fallbacks,
++        "allWorkCapsEnforced": summary.events.iter().all(|event| event.work_cap_enforced),
++        "chargedWorkTotal": summary.events.iter().map(|event|u64::from(event.charged_work)).sum::<u64>(),
++        "events": summary.events.iter().map(|event|json!({
++            "execution":event.execution.0,"authority":format!("{:?}",event.authority),
++            "entity":event.entity.0,"contact":[event.contact.x,event.contact.y],
++            "current":[event.current.x,event.current.y],
++            "returnEndpoint":event.return_endpoint.map(|position|[position.x,position.y]),
++            "currentRoot":format!("{:?}",event.current_root),
++            "currentTurn":format!("{:?}",event.current_turn),
++            "selectedRoot":event.selected_root.map(|value|format!("{value:?}")),
++            "selectedTurn":event.selected_turn.map(|value|format!("{value:?}")),
++            "branchCount":event.branch_count,"workBefore":event.work_before,
++            "workAfter":event.work_after,"chargedWork":event.charged_work,
++            "proofWorkIncluded":event.proof_work_included,
++            "extraGuardWork":event.extra_guard_work,
++            "workCapEnforced":event.work_cap_enforced,"reason":format!("{:?}",event.reason),
++        })).collect::<Vec<_>>(),
++    })
++}
++
++fn work_delta(baseline: &LeagueReport, trial: &LeagueReport, index: usize) -> Option<i128> {
++    Some(
++        i128::from(trial.sides[index].controller_work?)
++            - i128::from(baseline.sides[index].controller_work?),
++    )
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -271,0 +272,2 @@
++#[path = "cpu_challenger_league_general_return_screen_tests.rs"]
++mod general_return_screen_tests;

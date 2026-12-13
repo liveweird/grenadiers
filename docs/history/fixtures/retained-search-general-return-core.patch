@@ -1,0 +1,483 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -25,0 +26,24 @@
++    pub(super) return_proof: ReturnProof,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(super) struct ReturnProof {
++    pub(super) branch_count: u8,
++    pub(super) unanimous_endpoint: Option<crate::game::Position>,
++    pub(super) any_win: bool,
++    pub(super) max_demolition: u16,
++    pub(super) max_upgrade: u16,
++}
++
++impl ReturnProof {
++    fn observe(&mut self, branch: &super::rollout::BranchResult) {
++        if self.branch_count == 0 {
++            self.unanimous_endpoint = Some(branch.own_endpoint);
++        } else if self.unanimous_endpoint != Some(branch.own_endpoint) {
++            self.unanimous_endpoint = None;
++        }
++        self.branch_count = self.branch_count.saturating_add(1);
++        self.any_win |= branch.win;
++        self.max_demolition = self.max_demolition.max(branch.own_demolition);
++        self.max_upgrade = self.max_upgrade.max(branch.own_upgrade);
++    }
+@@ -189,0 +214,3 @@
++    let collect_return = matches!(program, OwnProgram::BentPlant(_))
++        && super::recovery_return_guard::proof_enabled();
++    let mut return_proof = ReturnProof::default();
+@@ -221,0 +249,3 @@
++            if collect_return {
++                return_proof.observe(&result);
++            }
+@@ -317,0 +348 @@
++        return_proof,
+--- /dev/null
++++ b/core/src/cpu/experimental/recovery_return_guard.rs
+@@ -0,0 +1,391 @@
++use std::cell::RefCell;
++
++use crate::cpu::{ManualIntent, MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::geometry::distance_to_blocking_cell;
++use crate::game::{CellId, Direction, EntityId, Position, Tick};
++
++use super::evaluation::Completed;
++use super::recovery_return_guard_types::{
++    RecoveryReturnGuardEvent, RecoveryReturnGuardReason, RecoveryReturnGuardSummary,
++};
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{EscapeContinuation, NoPlan, Proposal, SelectionKind};
++
++const EVENT_CAP: usize = 16;
++const WORK_CAP: u32 = 65_536;
++
++#[derive(Clone, Copy)]
++struct ContactProof {
++    authority: MemoryKey,
++    entity: EntityId,
++    execution: Tick,
++    contact: Position,
++    old: EscapeContinuation,
++    direction: Direction,
++}
++
++#[derive(Clone, Copy)]
++struct Active {
++    authority: MemoryKey,
++    entity: EntityId,
++    admitted_at: Tick,
++    contact: Position,
++    blocked_cell: CellId,
++    blocked_index: usize,
++    continuation: EscapeContinuation,
++    screen_cell: Option<CellId>,
++    renewal_proven_at: Option<Tick>,
++}
++
++#[derive(Default)]
++struct State {
++    summary: RecoveryReturnGuardSummary,
++    pending: Option<ContactProof>,
++    active: Option<Active>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_recovery_return_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RecoveryReturnGuardSummary) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "recovery return guard cannot nest"
++        );
++        *state.borrow_mut() = Some(State::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow_mut().take().unwrap().summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn proof_enabled() -> bool {
++    STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.active.is_some())
++    })
++}
++
++pub(super) fn begin_decision(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: Option<EscapeContinuation>,
++) {
++    update(|state| {
++        let Some(active) = state.active else { return };
++        if key(observation) != active.authority
++            || scene.own.id != active.entity
++            || continuation != Some(active.continuation)
++            || active
++                .screen_cell
++                .is_some_and(|cell| scene.own.position.cell() != Some(cell))
++        {
++            state.active = None;
++        }
++    });
++}
++
++pub(super) fn consider_contact(
++    observation: &Observation,
++    scene: &TacticalScene,
++    old: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    branches: [BranchResult; 2],
++    _work: &mut WorkBudget,
++) {
++    if !enabled() {
++        return;
++    }
++    update(|state| {
++        if let Some(mut active) = state.active
++            && active.authority == key(observation)
++            && active.entity == scene.own.id
++            && active.continuation == old
++            && branches.iter().all(|branch| {
++                branch.own_committed_endpoint != scene.own.position
++                    && branch.own_endpoint != scene.own.position
++                    && branch.own_endpoint != active.contact
++                    && branch.own_endpoint.cell() != scene.own.position.cell()
++                    && !branch.win
++            })
++        {
++            active.renewal_proven_at = Some(execution);
++            state.active = Some(active);
++        }
++        let MovementIntent::Direction(direction) = old.movement_at(execution) else {
++            return;
++        };
++        if stationary == Some(scene.own.position)
++            && branches.iter().all(|branch| {
++                branch.own_committed_endpoint == scene.own.position
++                    && branch.own_endpoint == scene.own.position
++                    && !branch.win
++                    && branch.own_demolition == 0
++                    && branch.own_upgrade == 0
++            })
++        {
++            state.pending = Some(ContactProof {
++                authority: key(observation),
++                entity: scene.own.id,
++                execution,
++                contact: scene.own.position,
++                old,
++                direction,
++            });
++        }
++    });
++}
++
++pub(super) fn observe_result(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    result: &(
++        Result<Proposal, NoPlan>,
++        Option<EscapeContinuation>,
++        super::Diagnostics,
++    ),
++    work: &mut WorkBudget,
++) {
++    let pending = STATE.with(|state| {
++        state
++            .borrow_mut()
++            .as_mut()
++            .and_then(|state| state.pending.take())
++    });
++    let Some(pending) = pending.filter(|pending| {
++        pending.execution == execution
++            && pending.authority == key(observation)
++            && pending.entity == scene.own.id
++            && pending.contact == scene.own.position
++    }) else {
++        return;
++    };
++    let (Ok(proposal), Some(continuation), diagnostics) = result else {
++        return;
++    };
++    if !diagnostics
++        .selected
++        .is_some_and(|selected| selected.kind == SelectionKind::ObservedRecovery)
++        || proposal.intent.manual.is_some()
++        || !matches!(proposal.intent.movement, MovementIntent::Direction(_))
++        || continuation == &pending.old
++    {
++        return;
++    }
++    let before = work.spent();
++    let scan = u32::try_from(observation.parts().arena.blocks.len()).unwrap_or(u32::MAX);
++    if work.try_take(scan).is_err() {
++        update(|state| {
++            state.summary.work_cap_fallbacks = state.summary.work_cap_fallbacks.saturating_add(1);
++            state.summary.peak_work = state.summary.peak_work.max(work.spent());
++        });
++        return;
++    }
++    let blocked = observation
++        .parts()
++        .arena
++        .blocks
++        .iter()
++        .enumerate()
++        .find(|(_, cell)| {
++            distance_to_blocking_cell(pending.contact, pending.direction, **cell) == Some(0)
++        });
++    update(|state| {
++        state.summary.extra_work += u64::from(work.spent().saturating_sub(before));
++        state.summary.peak_work = state.summary.peak_work.max(work.spent());
++        if let Some((blocked_index, &blocked_cell)) = blocked {
++            state.summary.discoveries = state.summary.discoveries.saturating_add(1);
++            state.active = Some(Active {
++                authority: pending.authority,
++                entity: pending.entity,
++                admitted_at: execution,
++                contact: pending.contact,
++                blocked_cell,
++                blocked_index,
++                continuation: *continuation,
++                screen_cell: None,
++                renewal_proven_at: None,
++            });
++        }
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn keep_current(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: EscapeContinuation,
++    renewed: Proposal,
++    completed: Completed,
++    work_before: u32,
++    work: &mut WorkBudget,
++) -> bool {
++    let active = STATE.with(|state| state.borrow().as_ref().and_then(|state| state.active));
++    let Some(mut active) = active else {
++        return false;
++    };
++    if STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.summary.events.len() == EVENT_CAP)
++    }) {
++        update(|state| {
++            state.summary.rejected = state.summary.rejected.saturating_add(1);
++            state.active = None;
++        });
++        return false;
++    }
++    let authority = key(observation);
++    let mut reason = reason(
++        observation,
++        scene,
++        original,
++        renewed,
++        completed,
++        active,
++        authority,
++        work,
++    );
++    let mut extra_guard_work = 0;
++    if reason == RecoveryReturnGuardReason::KeptCurrent {
++        if work.try_take(1).is_err() {
++            reason = RecoveryReturnGuardReason::WorkCap;
++        } else {
++            extra_guard_work = 1;
++        }
++    }
++    let kept = reason == RecoveryReturnGuardReason::KeptCurrent;
++    update(|state| {
++        state.summary.evaluated = state.summary.evaluated.saturating_add(1);
++        state.summary.peak_work = state.summary.peak_work.max(work.spent());
++        state.summary.extra_work = state
++            .summary
++            .extra_work
++            .saturating_add(u64::from(extra_guard_work));
++        if kept {
++            active.screen_cell = scene.own.position.cell();
++            state.active = Some(active);
++            state.summary.kept_current = state.summary.kept_current.saturating_add(1);
++        } else {
++            state.summary.rejected = state.summary.rejected.saturating_add(1);
++            if reason == RecoveryReturnGuardReason::WorkCap {
++                state.summary.work_cap_fallbacks =
++                    state.summary.work_cap_fallbacks.saturating_add(1);
++            }
++            if matches!(
++                reason,
++                RecoveryReturnGuardReason::AuthorityChanged
++                    | RecoveryReturnGuardReason::RenewalChanged
++                    | RecoveryReturnGuardReason::CellChanged
++            ) {
++                state.active = None;
++            }
++        }
++        state.summary.events.push(RecoveryReturnGuardEvent {
++            execution: renewed.execution_tick,
++            authority,
++            entity: scene.own.id,
++            contact: active.contact,
++            current: scene.own.position,
++            return_endpoint: completed.return_proof.unanimous_endpoint,
++            current_root: active.continuation.root,
++            current_turn: active.continuation.turn,
++            selected_root: completed.selected.root,
++            selected_turn: completed.selected.turn,
++            branch_count: completed.return_proof.branch_count,
++            work_before,
++            work_after: work.spent(),
++            charged_work: work.spent().saturating_sub(work_before),
++            proof_work_included: completed.return_proof.branch_count,
++            extra_guard_work,
++            work_cap_enforced: work.spent() <= WORK_CAP,
++            reason,
++        });
++    });
++    kept
++}
++
++#[allow(clippy::too_many_arguments)]
++fn reason(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: EscapeContinuation,
++    renewed: Proposal,
++    completed: Completed,
++    active: Active,
++    authority: MemoryKey,
++    work: &WorkBudget,
++) -> RecoveryReturnGuardReason {
++    if work.spent() > WORK_CAP {
++        RecoveryReturnGuardReason::WorkCap
++    } else if authority != active.authority || scene.own.id != active.entity {
++        RecoveryReturnGuardReason::AuthorityChanged
++    } else if original != active.continuation
++        || renewed.execution_tick.0 <= active.admitted_at.0
++        || renewed.intent.manual.is_some()
++        || !matches!(renewed.intent.movement, MovementIntent::Direction(_))
++        || active.renewal_proven_at != Some(renewed.execution_tick)
++    {
++        RecoveryReturnGuardReason::RenewalChanged
++    } else if scene.own.position == active.contact
++        || observation.parts().arena.blocks.get(active.blocked_index) != Some(&active.blocked_cell)
++    {
++        RecoveryReturnGuardReason::DifferentEndpoint
++    } else if active
++        .screen_cell
++        .is_some_and(|cell| scene.own.position.cell() != Some(cell))
++    {
++        RecoveryReturnGuardReason::CellChanged
++    } else if completed.return_proof.branch_count != 6
++        || completed.proposal.intent.manual != Some(ManualIntent::Bomb)
++    {
++        RecoveryReturnGuardReason::MissingProof
++    } else if completed.return_proof.any_win
++        || completed.return_proof.max_demolition != 0
++        || completed.return_proof.max_upgrade != 0
++    {
++        RecoveryReturnGuardReason::QualityGain
++    } else if completed.return_proof.unanimous_endpoint != Some(active.contact) {
++        RecoveryReturnGuardReason::DifferentEndpoint
++    } else {
++        RecoveryReturnGuardReason::KeptCurrent
++    }
++}
++
++fn enabled() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++fn key(observation: &Observation) -> MemoryKey {
++    MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    }
++}
++
++fn update(operation: impl FnOnce(&mut State)) {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            operation(state);
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/recovery_return_guard_types.rs
+@@ -0,0 +1,49 @@
++use crate::cpu::MemoryKey;
++use crate::game::{Direction, EntityId, Position, Tick};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RecoveryReturnGuardReason {
++    KeptCurrent,
++    MissingProof,
++    QualityGain,
++    DifferentEndpoint,
++    AuthorityChanged,
++    RenewalChanged,
++    CellChanged,
++    EventCap,
++    WorkCap,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RecoveryReturnGuardEvent {
++    pub execution: Tick,
++    pub authority: MemoryKey,
++    pub entity: EntityId,
++    pub contact: Position,
++    pub current: Position,
++    pub return_endpoint: Option<Position>,
++    pub current_root: Direction,
++    pub current_turn: Direction,
++    pub selected_root: Option<Direction>,
++    pub selected_turn: Option<Direction>,
++    pub branch_count: u8,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub charged_work: u32,
++    pub proof_work_included: u8,
++    pub extra_guard_work: u32,
++    pub work_cap_enforced: bool,
++    pub reason: RecoveryReturnGuardReason,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct RecoveryReturnGuardSummary {
++    pub discoveries: u32,
++    pub evaluated: u32,
++    pub rejected: u32,
++    pub kept_current: u32,
++    pub extra_work: u64,
++    pub peak_work: u32,
++    pub work_cap_fallbacks: u32,
++    pub events: Vec<RecoveryReturnGuardEvent>,
++}

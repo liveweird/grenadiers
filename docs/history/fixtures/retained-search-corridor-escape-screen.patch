@@ -1,0 +1,794 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -285,0 +286 @@
++            goal.objective,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -166 +166,2 @@
+-    StraightPlantEscapeScope, StraightPlantEscapeWitness, with_straight_plant_escape,
++    StraightPlantEscapeScope, StraightPlantEscapeSummary, StraightPlantEscapeWitness,
++    with_straight_plant_escape, with_structural_straight_plant_escape,
+--- a/core/src/cpu/experimental/straight_plant_escape.rs
++++ b/core/src/cpu/experimental/straight_plant_escape.rs
+@@ -10 +10 @@
+-use super::{EscapeContinuation, NoPlan};
++use super::{EscapeContinuation, NoPlan, Objective};
+@@ -25,0 +26 @@
++    StructuralCorridor,
+@@ -34,0 +36 @@
++    pub rival_cell: Option<CellId>,
+@@ -41,0 +44,11 @@
++    pub structural_geometry: bool,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct StraightPlantEscapeSummary {
++    pub attempted_candidates: u64,
++    pub geometry_matches: u64,
++    pub bound_candidates: u64,
++    pub charged_work: u64,
++    pub first: Option<StraightPlantEscapeWitness>,
+@@ -46,0 +60 @@
++    static SUMMARY: RefCell<Option<StraightPlantEscapeSummary>> = const { RefCell::new(None) };
+@@ -54,0 +69 @@
++        SUMMARY.with(|summary| summary.replace(None));
+@@ -62,0 +78,5 @@
++    assert_eq!(
++        scope,
++        StraightPlantEscapeScope::Map31SeatTwo,
++        "structural scope requires its summary wrapper"
++    );
+@@ -70,0 +91 @@
++    SUMMARY.with(|summary| assert!(summary.borrow().is_none()));
+@@ -77,0 +99,22 @@
++#[doc(hidden)]
++pub fn with_structural_straight_plant_escape<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, StraightPlantEscapeSummary) {
++    SCOPE.with(|active| {
++        assert!(
++            active.get().is_none(),
++            "straight-plant escape experiment cannot be nested"
++        );
++        active.set(Some(StraightPlantEscapeScope::StructuralCorridor));
++    });
++    WITNESS.with(|witness| assert!(witness.borrow().is_none()));
++    SUMMARY.with(|summary| {
++        assert!(summary.borrow_mut().replace(Default::default()).is_none());
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = SUMMARY.with(|summary| summary.borrow_mut().take().expect("active summary"));
++    drop(guard);
++    (result, summary)
++}
++
+@@ -82,0 +126 @@
++    objective: Objective,
+@@ -85,0 +130,11 @@
++    if SCOPE.with(|scope| scope.get() == Some(StraightPlantEscapeScope::StructuralCorridor)) {
++        return bind_structural(
++            observation,
++            scene,
++            execution_tick,
++            root,
++            objective,
++            branches,
++            work,
++        );
++    }
+@@ -124,0 +180 @@
++            rival_cell: scene.rival.position.cell(),
+@@ -131,0 +188 @@
++            structural_geometry: false,
+@@ -134,0 +192,145 @@
++}
++
++#[allow(clippy::too_many_arguments)]
++fn bind_structural(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    root: Direction,
++    objective: Objective,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> Option<EscapeContinuation> {
++    let parts = observation.parts();
++    let Some(branch) = branches.first().filter(|_| {
++        objective == Objective::Rival
++            && parts.actors.len() == 2
++            && parts.flames.is_empty()
++            && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++            && branches.len() == 4
++    }) else {
++        return None;
++    };
++    update_summary(|summary| {
++        summary.attempted_candidates = summary.attempted_candidates.saturating_add(1);
++    });
++    let before = work.spent();
++    let mut geometry = false;
++    let bound = u32::try_from(branches.len().saturating_mul(2))
++        .map_err(|_| NoPlan::WorkExhausted)
++        .and_then(|units| {
++            work.try_take(units).map_err(|_| NoPlan::WorkExhausted)?;
++            if branches
++                .iter()
++                .any(|candidate| candidate.own_endpoint != branch.own_endpoint)
++            {
++                return Ok(None);
++            }
++            geometry = corridor_geometry(observation, scene, root, branch);
++            if !geometry {
++                return Ok(None);
++            }
++            bind_plant_continuation(
++                observation,
++                branches,
++                scene,
++                execution_tick,
++                BendProgram {
++                    root,
++                    turn: root,
++                    switch_offset: STRAIGHT_PLANT_UPDATES,
++                    end_offset: STRAIGHT_PLANT_UPDATES,
++                },
++            )
++        });
++    let continuation = bound.as_ref().ok().copied().flatten();
++    let witness = StraightPlantEscapeWitness {
++        execution_tick,
++        root,
++        branch_count: branches.len(),
++        branch_endpoint: branch.own_endpoint,
++        rival_cell: scene.rival.position.cell(),
++        bomb_cell: branch.own_bomb_cell,
++        bomb_range: branch.own_bomb_range,
++        detonates_at: branch.own_bomb_detonation,
++        movement_updates: STRAIGHT_PLANT_UPDATES,
++        work_before: before,
++        work_after: work.spent(),
++        binding: bound.map(|candidate| candidate.is_some()),
++        structural_geometry: geometry,
++    };
++    update_summary(|summary| {
++        summary.geometry_matches = summary.geometry_matches.saturating_add(u64::from(geometry));
++        summary.bound_candidates = summary
++            .bound_candidates
++            .saturating_add(u64::from(continuation.is_some()));
++        summary.charged_work = summary
++            .charged_work
++            .saturating_add(u64::from(work.spent().saturating_sub(before)));
++        if geometry {
++            summary.first.get_or_insert(witness);
++        }
++    });
++    continuation
++}
++
++fn corridor_geometry(
++    observation: &Observation,
++    scene: &TacticalScene,
++    root: Direction,
++    branch: &BranchResult,
++) -> bool {
++    let (Some(bomb), Some(range), Some(rival), Some(refuge)) = (
++        branch.own_bomb_cell,
++        branch.own_bomb_range,
++        scene.rival.position.cell(),
++        branch.own_endpoint.cell(),
++    ) else {
++        return false;
++    };
++    let arena = &observation.parts().arena;
++    if [bomb, rival, refuge]
++        .into_iter()
++        .any(|cell| arena.index(cell).is_none())
++    {
++        return false;
++    }
++    let Some(rival_distance) = signed_axis_distance(bomb, rival, root) else {
++        return false;
++    };
++    let Some(refuge_distance) = signed_axis_distance(bomb, refuge, root) else {
++        return false;
++    };
++    corridor_cells_match(range, rival_distance, refuge_distance)
++}
++
++fn corridor_cells_match(range: u16, rival_distance: i32, refuge_distance: i32) -> bool {
++    let range = i32::from(range);
++    (-range..0).contains(&rival_distance) && refuge_distance > range
++}
++
++fn signed_axis_distance(origin: CellId, target: CellId, root: Direction) -> Option<i32> {
++    let (origin_axis, target_axis) = match root {
++        Direction::North | Direction::South if origin.column == target.column => {
++            (i32::from(origin.row), i32::from(target.row))
++        }
++        Direction::East | Direction::West if origin.row == target.row => {
++            (i32::from(origin.column), i32::from(target.column))
++        }
++        Direction::North | Direction::East | Direction::South | Direction::West => return None,
++    };
++    Some(match root {
++        Direction::North | Direction::West => origin_axis - target_axis,
++        Direction::East | Direction::South => target_axis - origin_axis,
++    })
++}
++
++fn update_summary(operation: impl FnOnce(&mut StraightPlantEscapeSummary)) {
++    SUMMARY.with(|summary| {
++        operation(
++            summary
++                .borrow_mut()
++                .as_mut()
++                .expect("active structural summary"),
++        );
++    });
+@@ -163,73 +365,2 @@
+-mod tests {
+-    use std::panic::{AssertUnwindSafe, catch_unwind};
+-
+-    use crate::cpu::ObservedActor;
+-
+-    use super::*;
+-    use crate::cpu::experimental::tests::{confirmed_history, observation, rebuild};
+-
+-    #[test]
+-    fn exact_scope_binds_the_agreed_straight_escape_and_charges_each_branch() {
+-        let mut parts = observation(EXECUTION.0 - 1).into_parts();
+-        let ObservedActor::Visible(own) = &mut parts.actors[1] else {
+-            panic!("expected visible own actor");
+-        };
+-        own.position = START;
+-        own.heading = Direction::North;
+-        let observed = rebuild(parts);
+-        let scene = TacticalScene::new(
+-            &observed,
+-            &confirmed_history(&observed),
+-            &mut WorkBudget::new(1_000),
+-        )
+-        .unwrap();
+-        let branch = BranchResult {
+-            win: false,
+-            own_demolition: 0,
+-            own_upgrade: 0,
+-            own_bomb_cell: Some(CellId::new(10, 1)),
+-            own_bomb_range: Some(2),
+-            own_bomb_detonation: Some(Tick(5_914)),
+-            own_speed_changed_during_escape: false,
+-            own_committed_endpoint: Position {
+-                x: 10_905,
+-                y: 1_536,
+-            },
+-            own_endpoint: EXPECTED_ENDPOINT,
+-            rival_endpoint: Position::center(CellId::new(7, 1)),
+-        };
+-        let mut work = WorkBudget::new(8);
+-
+-        let (continuation, witness) =
+-            with_straight_plant_escape(StraightPlantEscapeScope::Map31SeatTwo, || {
+-                bind(
+-                    &observed,
+-                    &scene,
+-                    EXECUTION,
+-                    Direction::East,
+-                    &[branch; 4],
+-                    &mut work,
+-                )
+-            });
+-
+-        let continuation = continuation.expect("straight escape binds");
+-        assert_eq!(continuation.bomb_cell, CellId::new(10, 1));
+-        assert_eq!(continuation.root, Direction::East);
+-        assert_eq!(continuation.end_at, Tick(5_794));
+-        assert_eq!(work.spent(), 8);
+-        assert_eq!(witness.unwrap().binding, Ok(true));
+-    }
+-
+-    #[test]
+-    fn scope_resets_after_unwind() {
+-        let panic = catch_unwind(AssertUnwindSafe(|| {
+-            with_straight_plant_escape(StraightPlantEscapeScope::Map31SeatTwo, || {
+-                panic!("expected test panic");
+-            });
+-        }));
+-        assert!(panic.is_err());
+-        let (_, witness) =
+-            with_straight_plant_escape(StraightPlantEscapeScope::Map31SeatTwo, || ());
+-        assert_eq!(witness, None);
+-    }
+-}
++#[path = "straight_plant_escape_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/experimental/straight_plant_escape_tests.rs
+@@ -0,0 +1,153 @@
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use crate::cpu::ObservedActor;
++
++use super::*;
++use crate::cpu::experimental::tests::{confirmed_history, observation, rebuild};
++
++#[test]
++fn exact_scope_binds_the_agreed_straight_escape_and_charges_each_branch() {
++    let (observed, scene, branch) = exact_fixture();
++    let mut disabled_work = WorkBudget::new(0);
++    assert_eq!(
++        bind(
++            &observed,
++            &scene,
++            EXECUTION,
++            Direction::East,
++            Objective::Rival,
++            &[branch; 4],
++            &mut disabled_work,
++        ),
++        None
++    );
++    assert_eq!(disabled_work.spent(), 0);
++    let mut work = WorkBudget::new(8);
++    let (continuation, witness) =
++        with_straight_plant_escape(StraightPlantEscapeScope::Map31SeatTwo, || {
++            bind(
++                &observed,
++                &scene,
++                EXECUTION,
++                Direction::East,
++                Objective::Rival,
++                &[branch; 4],
++                &mut work,
++            )
++        });
++
++    let continuation = continuation.expect("straight escape binds");
++    assert_eq!(continuation.bomb_cell, CellId::new(10, 1));
++    assert_eq!(continuation.root, Direction::East);
++    assert_eq!(continuation.end_at, Tick(5_794));
++    assert_eq!(work.spent(), 8);
++    assert_eq!(witness.unwrap().binding, Ok(true));
++}
++
++#[test]
++fn directional_corridor_geometry_requires_a_near_rival_behind_and_refuge_beyond_blast() {
++    let bomb = CellId::new(7, 7);
++    let cases = [
++        (Direction::North, CellId::new(7, 8), CellId::new(7, 4)),
++        (Direction::East, CellId::new(6, 7), CellId::new(10, 7)),
++        (Direction::South, CellId::new(7, 6), CellId::new(7, 10)),
++        (Direction::West, CellId::new(8, 7), CellId::new(4, 7)),
++    ];
++    for (root, rival, refuge) in cases {
++        let rival = signed_axis_distance(bomb, rival, root).unwrap();
++        let refuge = signed_axis_distance(bomb, refuge, root).unwrap();
++        assert!(corridor_cells_match(2, rival, refuge));
++    }
++    assert!(!corridor_cells_match(2, -3, 3));
++    assert!(!corridor_cells_match(2, -1, 2));
++    assert_eq!(
++        signed_axis_distance(bomb, CellId::new(6, 6), Direction::East),
++        None
++    );
++}
++
++#[test]
++fn structural_scope_counts_only_rival_geometry_and_records_bound_work() {
++    let (observed, scene, branch) = exact_fixture();
++    let mut work = WorkBudget::new(8);
++    let (continuation, summary) = with_structural_straight_plant_escape(|| {
++        assert_eq!(
++            bind(
++                &observed,
++                &scene,
++                EXECUTION,
++                Direction::East,
++                Objective::Frontier,
++                &[branch; 4],
++                &mut work,
++            ),
++            None
++        );
++        bind(
++            &observed,
++            &scene,
++            EXECUTION,
++            Direction::East,
++            Objective::Rival,
++            &[branch; 4],
++            &mut work,
++        )
++    });
++
++    assert!(continuation.is_some());
++    assert_eq!(summary.attempted_candidates, 1);
++    assert_eq!(summary.geometry_matches, 1);
++    assert_eq!(summary.bound_candidates, 1);
++    assert_eq!(summary.charged_work, 8);
++    let first = summary.first.expect("first structural match");
++    assert_eq!(first.rival_cell, Some(CellId::new(8, 1)));
++    assert!(first.structural_geometry);
++}
++
++#[test]
++fn scope_resets_after_unwind() {
++    let panic = catch_unwind(AssertUnwindSafe(|| {
++        with_structural_straight_plant_escape(|| panic!("expected test panic"));
++    }));
++    assert!(panic.is_err());
++    let (_, summary) = with_structural_straight_plant_escape(|| ());
++    assert_eq!(summary, StraightPlantEscapeSummary::default());
++    let (_, witness) = with_straight_plant_escape(StraightPlantEscapeScope::Map31SeatTwo, || ());
++    assert_eq!(witness, None);
++}
++
++fn exact_fixture() -> (Observation, TacticalScene, BranchResult) {
++    let mut parts = observation(EXECUTION.0 - 1).into_parts();
++    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
++        panic!("expected visible own actor");
++    };
++    own.position = START;
++    own.heading = Direction::North;
++    let ObservedActor::Visible(rival) = &mut parts.actors[0] else {
++        panic!("expected visible rival actor");
++    };
++    rival.position = Position::center(CellId::new(8, 1));
++    let observed = rebuild(parts);
++    let scene = TacticalScene::new(
++        &observed,
++        &confirmed_history(&observed),
++        &mut WorkBudget::new(1_000),
++    )
++    .unwrap();
++    let branch = BranchResult {
++        win: false,
++        own_demolition: 0,
++        own_upgrade: 0,
++        own_bomb_cell: Some(CellId::new(10, 1)),
++        own_bomb_range: Some(2),
++        own_bomb_detonation: Some(Tick(5_914)),
++        own_speed_changed_during_escape: false,
++        own_committed_endpoint: Position {
++            x: 10_905,
++            y: 1_536,
++        },
++        own_endpoint: EXPECTED_ENDPOINT,
++        rival_endpoint: Position::center(CellId::new(7, 1)),
++    };
++    (observed, scene, branch)
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
+@@ -0,0 +1,110 @@
++use grenadiers_core::cpu::experimental::{
++    BreachAdvanceArm, BreachAdvanceSummary, JunctionRecoverySummary, StraightPlantEscapeSummary,
++    with_breach_advance, with_junction_recovery, with_structural_straight_plant_escape,
++};
++use serde_json::json;
++
++use super::super::super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport, move_progress_development_tests, run,
++};
++use super::super::with_strongest;
++
++struct Captured {
++    report: LeagueReport,
++    route: BreachAdvanceSummary,
++    junction: JunctionRecoverySummary,
++    escape: StraightPlantEscapeSummary,
++}
++
++macro_rules! development_map_test {
++    ($name:ident, $map:literal) => {
++        #[test]
++        #[ignore = "opt-in structural corridor-escape 96-case development shard"]
++        fn $name() {
++            screen_map($map);
++        }
++    };
++}
++
++development_map_test!(selected_corridor_escape_development_map11, 11);
++development_map_test!(selected_corridor_escape_development_map17, 17);
++development_map_test!(selected_corridor_escape_development_map23, 23);
++development_map_test!(selected_corridor_escape_development_map29, 29);
++development_map_test!(selected_corridor_escape_development_map31, 31);
++development_map_test!(selected_corridor_escape_development_map37, 37);
++development_map_test!(selected_corridor_escape_development_map41, 41);
++development_map_test!(selected_corridor_escape_development_map43, 43);
++
++fn screen_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, |case| {
++        let (((result, route), junction), escape) = with_structural_straight_plant_escape(|| {
++            with_junction_recovery(|| {
++                with_breach_advance(BreachAdvanceArm::QualifiedOpening, || {
++                    with_strongest(|| run(case, LEAGUE_UPDATE_CAP)).0
++                })
++            })
++        });
++        let captured = Captured {
++            report: result.expect("fixed corridor-escape development replay"),
++            route,
++            junction,
++            escape,
++        };
++        emit(&captured);
++        assert_ordinary(&captured);
++    });
++}
++
++fn assert_ordinary(captured: &Captured) {
++    let report = &captured.report;
++    move_progress_development_tests::assert_ordinary(report);
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert!(report.running_updates <= LEAGUE_UPDATE_CAP);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_eq!(report.queue.failed, 0);
++    assert_eq!(report.queue.dropped, 0);
++    assert!(captured.escape.bound_candidates <= captured.escape.geometry_matches);
++    assert!(captured.escape.geometry_matches <= captured.escape.attempted_candidates);
++    let focal = usize::from(report.focal_seat == "two");
++    let controller = report.sides[focal]
++        .controller_work
++        .expect("Search controller work");
++    assert!(
++        captured.route.work + captured.junction.work + captured.escape.charged_work <= controller
++    );
++}
++
++fn emit(captured: &Captured) {
++    let report = &captured.report;
++    let focal = usize::from(report.focal_seat == "two");
++    println!(
++        "GRENADIERS_CPU_CORRIDOR_ESCAPE_DEVELOPMENT={}",
++        json!({
++            "identity": {"map": report.arena_seed, "seat": report.focal_seat,
++                "simulationSeed": report.simulation_seed, "reference": report.reference_identity},
++            "result": report.round_result,
++            "runningUpdates": report.running_updates,
++            "fingerprint": report.physical_subset_fingerprint,
++            "escape": {"attempted": captured.escape.attempted_candidates,
++                "geometryMatches": captured.escape.geometry_matches,
++                "bound": captured.escape.bound_candidates,
++                "chargedWork": captured.escape.charged_work,
++                "first": captured.escape.first.map(|first| format!("{first:?}"))},
++            "route": {"selected": captured.route.selected, "work": captured.route.work},
++            "junction": {"selected": captured.junction.selected,
++                "protectedRenewals": captured.junction.protected_renewals,
++                "work": captured.junction.work},
++            "work": {"controller": report.sides[focal].controller_work,
++                "queue": report.queue.work},
++            "nonExemptWait": report.sides[focal].finite_wait_metrics,
++            "ordinary": {"cap": LEAGUE_UPDATE_CAP,
++                "shadowExact": report.shadow_exact, "replayExact": report.replay_exact,
++                "pending": report.pending_queue_after_drain,
++                "outstanding": report.outstanding_controllers,
++                "queueFailed": report.queue.failed, "queueDropped": report.queue.dropped,
++                "rejected": report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++        })
++    );
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_tests.rs
+@@ -0,0 +1,211 @@
++use grenadiers_core::{
++    cpu::experimental::{StraightPlantEscapeSummary, with_structural_straight_plant_escape},
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_corridor_escape_screen_development.rs"]
++mod development;
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    name: &'static str,
++    map: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    fingerprint: &'static str,
++    result: &'static str,
++    updates: u64,
++}
++
++const CASES: [FrozenCase; 5] = [
++    FrozenCase {
++        name: "map31-seat-two-standard-loss",
++        map: 31,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        fingerprint: "a8c6c0f4312cce90",
++        result: "Winner(One)",
++        updates: 5_734,
++    },
++    FrozenCase {
++        name: "map29-seat-one-reactive-win",
++        map: 29,
++        seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        fingerprint: "413fecd6f0132214",
++        result: "Winner(One)",
++        updates: 8_950,
++    },
++    FrozenCase {
++        name: "map31-seat-one-reactive-win",
++        map: 31,
++        seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        fingerprint: "1a3c24a0d1e07dca",
++        result: "Winner(One)",
++        updates: 7_594,
++    },
++    FrozenCase {
++        name: "map43-seat-two-standard-win",
++        map: 43,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        fingerprint: "f918693b110a71bd",
++        result: "Winner(Two)",
++        updates: 6_205,
++    },
++    FrozenCase {
++        name: "map43-seat-two-hard70-loss",
++        map: 43,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++        fingerprint: "f6772ec8301fe6a1",
++        result: "Winner(One)",
++        updates: 4_060,
++    },
++];
++
++#[test]
++#[ignore = "opt-in focused structural corridor-escape native comparison"]
++fn selected_structural_corridor_escape_focused_native() {
++    for frozen in CASES {
++        for seed in [101, 211] {
++            compare(frozen, seed);
++        }
++    }
++}
++
++fn compare(frozen: FrozenCase, simulation_seed: u8) {
++    let case = league_case(frozen, simulation_seed);
++    let control = capture_league_case(case, Arm::Guarded);
++    let (trial, summary) =
++        with_structural_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++    emit(frozen, simulation_seed, "CONTROL", &control, None, None);
++    emit(
++        frozen,
++        simulation_seed,
++        "STRUCTURAL",
++        &trial,
++        Some(&control),
++        Some(&summary),
++    );
++    assert_frozen_control(frozen, &control);
++    assert_ordinary(&trial);
++    assert!(summary.charged_work <= controller_work(&trial));
++    assert!(summary.bound_candidates <= summary.geometry_matches);
++    assert!(summary.geometry_matches <= summary.attempted_candidates);
++    if frozen.map == 31 && frozen.seat == SeatId::Two {
++        assert_map31_escape(&control, &trial, &summary);
++    } else {
++        assert_eq!(summary.bound_candidates, 0);
++        assert_unchanged(&control, &trial);
++    }
++}
++
++fn assert_map31_escape(control: &Captured, trial: &Captured, summary: &StraightPlantEscapeSummary) {
++    assert_eq!(summary.geometry_matches, 1);
++    assert_eq!(summary.bound_candidates, 1);
++    let first = summary.first.expect("geometry-derived East escape");
++    assert_eq!(first.execution_tick.0, 5_734);
++    assert_eq!(first.binding, Ok(true));
++    assert!(first.structural_geometry);
++    let divergence = projection::divergence(control, trial);
++    assert_eq!(divergence["firstAdmittedInput"], 5_736);
++    assert_eq!(divergence["firstPhysicalStep"], 5_737);
++    assert_eq!(divergence["trialCommand"]["selected"]["kind"], "retained");
++    assert_eq!(divergence["trialCommand"]["movement"], "Direction(East)");
++    let refuge = trial
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == 5_793)
++        .unwrap()
++        .actors[1];
++    assert_eq!((refuge.x, refuge.y), (13_812, 1_536));
++    assert!(refuge.alive);
++    assert_eq!(trial.report.physical_subset_fingerprint, "6b6a6e96b91adb6e");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.report.running_updates, 10_800);
++}
++
++fn league_case(frozen: FrozenCase, simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "structural-corridor-escape-focused",
++        arena_seed: frozen.map,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: frozen.seat,
++        reference: frozen.reference,
++    }
++}
++
++fn assert_frozen_control(frozen: FrozenCase, captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(
++        captured.report.physical_subset_fingerprint,
++        frozen.fingerprint
++    );
++    assert_eq!(captured.report.round_result.as_deref(), Some(frozen.result));
++    assert_eq!(captured.report.running_updates, frozen.updates);
++}
++
++fn assert_unchanged(control: &Captured, trial: &Captured) {
++    assert_eq!(
++        trial.report.physical_subset_fingerprint,
++        control.report.physical_subset_fingerprint
++    );
++    assert_eq!(trial.report.round_result, control.report.round_result);
++    assert_eq!(trial.report.running_updates, control.report.running_updates);
++    assert_eq!(trial.native.steps, control.native.steps);
++    assert_eq!(trial.native.inputs, control.native.inputs);
++}
++
++fn controller_work(captured: &Captured) -> u64 {
++    let focal = usize::from(captured.report.focal_seat == "two");
++    captured.report.sides[focal]
++        .controller_work
++        .expect("Search controller work")
++}
++
++fn emit(
++    frozen: FrozenCase,
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    control: Option<&Captured>,
++    summary: Option<&StraightPlantEscapeSummary>,
++) {
++    let focal = usize::from(captured.report.focal_seat == "two");
++    println!(
++        "GRENADIERS_CPU_{}_SEED{seed}_CORRIDOR_ESCAPE_{label}={}",
++        frozen.name.to_ascii_uppercase().replace('-', "_"),
++        json!({
++            "identity": {"map": frozen.map, "seat": captured.report.focal_seat,
++                "simulationSeed": seed, "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "escape": summary.map(|value| json!({
++                "attempted": value.attempted_candidates,
++                "geometryMatches": value.geometry_matches,
++                "bound": value.bound_candidates,
++                "chargedWork": value.charged_work,
++                "first": value.first.map(|first| format!("{first:?}")),
++            })),
++            "divergence": control.map(|control| projection::divergence(control, captured)),
++            "terminal": projection::terminal(captured),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": captured.report.sides[focal].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[focal].finite_wait_metrics,
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -15,0 +16,2 @@
++#[path = "cpu_challenger_league_corridor_escape_screen_tests.rs"]
++mod corridor_escape_screen_tests;

@@ -73,8 +73,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     traces Map 31 Seat Two to a reversal after a straight plant and Map 43
     Seat Two to a failed North renewal after Hard70 enters the same lane.
     The [fixed East trial](docs/history/cpu-straight-plant-escape-2026-12-14.md)
-    retains the original Map 31 escape and reproduces a draw. Test the
-    same geometry rule across the development maps. On Map 43, [both
+    retains the original Map 31 escape and reproduces a draw. Its
+    [structural screen](docs/history/cpu-corridor-escape-screen-2026-12-14.md)
+    reaches 56 of 96 and keeps the qualified-route wins. Investigate
+    the additional Map 41 work. On Map 43, [both
     plant omissions](docs/history/cpu-map43-plant-hold-2026-12-14.md)
     delay the self-bomb death by six or nine updates. Check whether a
     plausible rival turn can block the refuge before subsequent plants

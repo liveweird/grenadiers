@@ -1,0 +1,533 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -1,3 +0,0 @@
+-use crate::cpu::{BombKnowledge, Intent, Observation, ObservedBombTrigger, WorkBudget};
+-use crate::game::{Direction, Tick};
+-
+@@ -13,0 +11,2 @@
++use crate::cpu::{BombKnowledge, Intent, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{Direction, Tick};
+@@ -115,0 +115 @@
++                super::lateral_recovery::remember(execution_tick, direction, completed);
+@@ -157,3 +157 @@
+-    super::lateral_candidates::finish_search(
+-        best.and_then(|completed| completed.selected.root.map(|root| (root, completed.score))),
+-    );
++    best = super::lateral_recovery::select_and_finish(execution_tick, exhausted, best);
+--- /dev/null
++++ b/core/src/cpu/experimental/lateral_recovery.rs
+@@ -0,0 +1,131 @@
++use std::cell::RefCell;
++
++use serde::Serialize;
++
++use crate::game::{Direction, Tick};
++
++use super::evaluation::Completed;
++use super::scoring::{lateral_recovery_preserves, score_diagnostic};
++
++const EXECUTION_TICK: Tick = Tick(1_273);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LateralRecoveryRoot {
++    East,
++    West,
++}
++
++#[derive(Clone, Copy, Debug, Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralRecoveryWitness {
++    pub reached: bool,
++    pub candidate_available: bool,
++    pub selected: bool,
++    pub ordinary_score: Option<[i64; 6]>,
++    pub selected_score: Option<[i64; 6]>,
++    pub continuation_end_at: Option<u64>,
++    pub continuation_retire_at: Option<u64>,
++}
++
++struct State {
++    target: Direction,
++    candidate: Option<Completed>,
++    witness: LateralRecoveryWitness,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_lateral_recovery<T>(
++    root: LateralRecoveryRoot,
++    operation: impl FnOnce() -> T,
++) -> (T, LateralRecoveryWitness) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "lateral recovery cannot be nested"
++        );
++        *state.borrow_mut() = Some(State {
++            target: match root {
++                LateralRecoveryRoot::East => Direction::East,
++                LateralRecoveryRoot::West => Direction::West,
++            },
++            candidate: None,
++            witness: LateralRecoveryWitness::default(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().expect("active recovery").witness);
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn remember(execution_tick: Tick, root: Direction, completed: Completed) {
++    if execution_tick != EXECUTION_TICK {
++        return;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else { return };
++        state.witness.reached = true;
++        if !state.witness.selected && root == state.target && state.candidate.is_none() {
++            state.candidate = Some(completed);
++            state.witness.candidate_available = true;
++        }
++    });
++}
++
++pub(super) fn select_and_finish(
++    execution_tick: Tick,
++    exhausted: bool,
++    ordinary: Option<Completed>,
++) -> Option<Completed> {
++    if execution_tick != EXECUTION_TICK || exhausted {
++        finish_capture(ordinary);
++        return ordinary;
++    }
++    let selected = STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return ordinary;
++        };
++        state.witness.reached = true;
++        state.witness.ordinary_score = ordinary.map(|completed| score_diagnostic(completed.score));
++        let Some(candidate) = state.candidate.take() else {
++            return ordinary;
++        };
++        let Some(original) = ordinary else {
++            return ordinary;
++        };
++        if !lateral_recovery_preserves(candidate.score, original.score)
++            || candidate.continuation.is_none()
++            || candidate.proposal.intent.manual.is_some()
++        {
++            return ordinary;
++        }
++        state.witness.selected = true;
++        state.witness.selected_score = Some(score_diagnostic(candidate.score));
++        state.witness.continuation_end_at = candidate.continuation.map(|value| value.end_at.0);
++        state.witness.continuation_retire_at =
++            candidate.continuation.map(|value| value.retire_at.0);
++        Some(candidate)
++    });
++    finish_capture(selected);
++    selected
++}
++
++fn finish_capture(completed: Option<Completed>) {
++    super::lateral_candidates::finish_search(
++        completed.and_then(|value| value.selected.root.map(|root| (root, value.score))),
++    );
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -25,0 +26 @@
++mod lateral_recovery;
+@@ -84,0 +86,2 @@
++#[doc(hidden)]
++pub use lateral_recovery::{LateralRecoveryRoot, LateralRecoveryWitness, with_lateral_recovery};
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -56,0 +57,8 @@
++}
++
++pub(super) fn lateral_recovery_preserves(candidate: Score, original: Score) -> bool {
++    candidate.worst_terminal == original.worst_terminal
++        && candidate.winning_hypotheses == original.winning_hypotheses
++        && candidate.own_demolition == original.own_demolition
++        && candidate.own_upgrade == original.own_upgrade
++        && candidate.worst_committed_progress == original.worst_committed_progress
+@@ -200 +208,17 @@
+-}
++
++    #[test]
++    fn lateral_recovery_changes_only_safe_approach() {
++        let candidate = Score {
++            safe_approach: ORIGINAL.safe_approach - 2_048,
++            ..ORIGINAL
++        };
++        assert!(lateral_recovery_preserves(candidate, ORIGINAL));
++        assert!(!lateral_recovery_preserves(
++            Score {
++                worst_committed_progress: ORIGINAL.worst_committed_progress - 1,
++                ..candidate
++            },
++            ORIGINAL
++        ));
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -72,0 +73,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_lateral_recovery_tests.rs"]
++mod lateral_recovery_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_tests.rs
+@@ -0,0 +1,337 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, LateralRecoveryRoot, MoveProgressExperiment,
++        RivalStopPlantExperiment, with_chain_recovery_development,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_lateral_recovery, with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
++    map23_stall_tests::capture_waits, map41_survival_capture,
++    map41_survival_tests::capture_commands, move_progress_development_tests, run,
++};
++
++const EXECUTION: u64 = 1_273;
++const ANCHOR: u64 = 1_480;
++
++#[test]
++#[ignore = "opt-in exact map-17 certified lateral recovery replay"]
++fn selected_map_17_east_lateral_recovery() {
++    replay(
++        "standard62",
++        ReferenceProfile::Standard62,
++        "8cffdcfe512ee110",
++    );
++    replay("hard70", ReferenceProfile::Hard70, "77976103425d73bd");
++}
++
++fn replay(label: &'static str, reference: ReferenceProfile, fingerprint: &str) {
++    let (((baseline, baseline_native), baseline_commands), _) =
++        treatment(|| capture(fixed_case(reference)));
++    let ((((treated, treated_native), treated_commands), _), witness) =
++        with_lateral_recovery(LateralRecoveryRoot::East, || {
++            treatment(|| capture(fixed_case(reference)))
++        });
++    let baseline = baseline.expect("map-17 ordinary replay");
++    let treated = treated.expect("map-17 east replay");
++    assert_eq!(treated.physical_subset_fingerprint, fingerprint);
++    assert_eq!(treated.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(treated.running_updates, 10_800);
++    assert_prefixes(
++        &baseline,
++        &treated,
++        &baseline_native,
++        &treated_native,
++        &baseline_commands,
++        &treated_commands,
++    );
++    move_progress_development_tests::assert_ordinary(&treated);
++    assert!(witness.reached && witness.candidate_available && witness.selected);
++    assert_eq!(witness.ordinary_score, Some([1, 2, 0, 0, -157, -192]));
++    assert_eq!(witness.selected_score, Some([1, 2, 0, 0, -157, -2240]));
++    assert_eq!(
++        (witness.continuation_end_at, witness.continuation_retire_at),
++        (Some(1481), Some(1480))
++    );
++    let command_json = serde_json::to_value(&treated_commands).unwrap();
++    let intervention = command_json
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["selected"]["executionTick"].as_u64() == Some(EXECUTION))
++        .expect("selected execution-1273 recovery command");
++    let baseline_json = serde_json::to_value(&baseline_commands).unwrap();
++    let ordinary = baseline_json
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["selected"]["executionTick"].as_u64() == Some(EXECUTION))
++        .expect("ordinary execution-1273 recovery command");
++    for metric in ["workSpent", "modelUpdates", "completedCandidates"] {
++        assert_eq!(intervention["core"][metric], ordinary["core"][metric]);
++    }
++    assert_eq!(intervention["movement"], "Direction(East)");
++    assert!(intervention["manual"].is_null());
++    assert!(intervention["selected"]["manual"].is_null());
++    let drained = treated_native
++        .inputs
++        .iter()
++        .filter(|row| row.drained_at_tick == EXECUTION - 1)
++        .collect::<Vec<_>>();
++    assert!(
++        drained
++            .iter()
++            .any(|row| row.kind == "movement" && row.movement.as_deref() == Some("East"))
++    );
++    assert!(drained.iter().all(|row| row.kind != "bomb"));
++    let anchor = treated_native
++        .steps
++        .iter()
++        .find(|step| step.tick == ANCHOR)
++        .unwrap();
++    assert!(anchor.actors[0].alive);
++    let first_east = treated_native
++        .steps
++        .iter()
++        .filter(|step| (EXECUTION..=ANCHOR).contains(&step.tick))
++        .find(|step| step.actors[0].x > 3_584)
++        .map(|step| (step.tick, step.actors[0]));
++    assert!(
++        first_east.is_some(),
++        "east command never produced an eastward departure"
++    );
++    let baseline_trace = usefulness(&baseline_native, &baseline_commands);
++    let trace = usefulness(&treated_native, &treated_commands);
++    let baseline_cells = cells_after_anchor(&baseline_native);
++    let new_access = cells_after_anchor(&treated_native)
++        .difference(&baseline_cells)
++        .copied()
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP17_LATERAL_RECOVERY={}",
++        serde_json::json!({
++            "label": label, "root": "east", "witness": witness,
++            "baseline": baseline, "treatment": treated,
++            "firstEastDeparture": first_east, "anchorActor": anchor.actors[0],
++            "preAnchorLandmarks": landmarks(&treated_native, &treated_commands),
++            "newPostAnchorCellsAgainstBaseline": new_access,
++            "baselineUsefulness": baseline_trace, "usefulness": trace,
++        })
++    );
++}
++
++fn usefulness(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++    commands: &[super::map41_survival_tests::CommandWitness],
++) -> serde_json::Value {
++    let mut cells = BTreeSet::new();
++    let mut first_new_cell = None;
++    let mut pickups = Vec::new();
++    let mut plants = Vec::new();
++    for step in native.steps.iter().filter(|step| step.tick >= ANCHOR) {
++        if step.actors[0].alive
++            && let Some(cell) = step.actors[0].cell
++        {
++            cells.insert(cell);
++            if cell != [3, 1] && cell != [5, 1] && first_new_cell.is_none() {
++                first_new_cell = Some((step.tick, cell));
++            }
++        }
++        for event in &step.events {
++            if event.seat == Some("one") && event.kind == "pickupCollected" {
++                pickups.push((step.tick, event.cell, event.pickup.clone()));
++            }
++            if event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.owner == step.actors[0].id)
++            {
++                plants.push((step.tick, event.bomb.as_ref().unwrap().cell));
++            }
++        }
++    }
++    let command_json = serde_json::to_value(commands).unwrap();
++    let post_anchor_commands = command_json
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| tick >= ANCHOR)
++        })
++        .take(80)
++        .cloned()
++        .collect::<Vec<_>>();
++    serde_json::json!({
++        "anchorCell": native.steps.iter().find(|step| step.tick == ANCHOR)
++            .and_then(|step| step.actors[0].cell),
++        "visitedCellsAfterAnchor": cells,
++        "firstDifferentFromOriginalAndAnchor": first_new_cell,
++        "ownPickupsAfterAnchor": pickups, "ownPlantsAfterAnchor": plants,
++        "first80CommandsAfterAnchor": post_anchor_commands,
++    })
++}
++
++fn cells_after_anchor(native: &map41_survival_capture::Map41SurvivalCapture) -> BTreeSet<[u16; 2]> {
++    native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= ANCHOR && step.actors[0].alive)
++        .filter_map(|step| step.actors[0].cell)
++        .collect()
++}
++
++fn landmarks(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++    commands: &[super::map41_survival_tests::CommandWitness],
++) -> serde_json::Value {
++    let mut cells = Vec::new();
++    let mut previous = None;
++    for step in native
++        .steps
++        .iter()
++        .filter(|step| (EXECUTION..=ANCHOR).contains(&step.tick))
++    {
++        if step.actors[0].cell != previous {
++            cells.push((
++                step.tick,
++                step.actors[0].cell,
++                step.actors[0].x,
++                step.actors[0].y,
++            ));
++            previous = step.actors[0].cell;
++        }
++    }
++    let rows = serde_json::to_value(commands).unwrap();
++    let mut prior = None;
++    let commands = rows
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| (EXECUTION - 1..ANCHOR).contains(&tick))
++        })
++        .filter(|row| {
++            let current = (row["movement"].clone(), row["refusal"].clone());
++            let changed = prior.as_ref() != Some(&current);
++            prior = Some(current);
++            changed
++        })
++        .cloned()
++        .collect::<Vec<_>>();
++    serde_json::json!({"cellChanges": cells, "commandChanges": commands})
++}
++
++fn assert_prefixes(
++    baseline: &LeagueReport,
++    treated: &LeagueReport,
++    baseline_native: &map41_survival_capture::Map41SurvivalCapture,
++    treated_native: &map41_survival_capture::Map41SurvivalCapture,
++    baseline_commands: &[super::map41_survival_tests::CommandWitness],
++    treated_commands: &[super::map41_survival_tests::CommandWitness],
++) {
++    assert_eq!(
++        baseline_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < EXECUTION)
++            .collect::<Vec<_>>(),
++        treated_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < EXECUTION)
++            .collect::<Vec<_>>()
++    );
++    let inputs = |capture: &map41_survival_capture::Map41SurvivalCapture| {
++        serde_json::to_value(
++            capture
++                .inputs
++                .iter()
++                .filter(|row| row.drained_at_tick + 1 < EXECUTION)
++                .collect::<Vec<_>>(),
++        )
++        .unwrap()
++    };
++    assert_eq!(inputs(baseline_native), inputs(treated_native));
++    let commands = |rows: &[super::map41_survival_tests::CommandWitness]| {
++        serde_json::to_value(rows)
++            .unwrap()
++            .as_array()
++            .unwrap()
++            .iter()
++            .take_while(|row| row["observedTick"].as_u64().unwrap() + 1 < EXECUTION)
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(commands(baseline_commands), commands(treated_commands));
++    assert_eq!(
++        baseline
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < EXECUTION)
++            .collect::<Vec<_>>(),
++        treated
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < EXECUTION)
++            .collect::<Vec<_>>()
++    );
++}
++
++fn capture(
++    case: LeagueCase,
++) -> (
++    (
++        (
++            Result<LeagueReport, String>,
++            map41_survival_capture::Map41SurvivalCapture,
++        ),
++        Vec<super::map41_survival_tests::CommandWitness>,
++    ),
++    Vec<super::map23_stall_tests::WaitWitnessRow>,
++) {
++    capture_waits(SeatId::One, || {
++        capture_commands(SeatId::One, true, || {
++            map41_survival_capture::capture(SeatId::One, || run(case, super::LEAGUE_UPDATE_CAP))
++        })
++    })
++}
++
++fn treatment<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_chain_recovery_development(operation).0
++                })
++                .0
++            })
++            .0
++        })
++        .0
++    })
++}
++
++fn fixed_case(reference: ReferenceProfile) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 17
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.reference == reference
++                && case.simulation_seed == 101
++        })
++        .unwrap();
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}

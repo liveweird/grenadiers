@@ -35,9 +35,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     as the safer development control. The [optimized structural candidate](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     scores 59 out of 96 versus 52 for retained Search. Its map-clustered interval includes
     zero and it inherits material stationary regressions. Keep both in the lab.
-  - Replay one certified sideways recovery at the [map-17 seat-One stall](docs/history/cpu-map17-structural-stalls-2026-12-13.md#the-sideways-candidates-already-pass-the-forecast).
-    Check actual access, natural outcomes, intentional waits and survival through the
-    forecasted bomb. Preserve the [map-29 protected win](docs/history/cpu-map29-protected-2026-12-13.md),
+  - The [exact sideways replay](docs/history/cpu-map17-structural-stalls-2026-12-13.md#native-replay-with-the-certified-east-recovery)
+    reduces the map-17 seat-One stall against both opponents and enables earlier bombing.
+    Test a bounded ranking rule over the frozen development cases. Preserve the
+    [map-29 protected win](docs/history/cpu-map29-protected-2026-12-13.md),
     both map-41 recoveries ([Standard62](docs/history/cpu-map41-rival-stop-2026-12-12.md)
     and [Reactive](docs/history/cpu-map41-late-chain-2026-12-13.md)),
     and the map-17 and map-31 later-turn gains. Keep the existing allowance, fair observations,

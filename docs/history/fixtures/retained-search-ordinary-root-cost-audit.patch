@@ -1,0 +1,364 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -33,0 +34 @@
++mod ordinary_root_cost_audit;
+@@ -100,0 +102,2 @@
++#[doc(hidden)]
++pub use ordinary_root_cost_audit::{OrdinaryRootCostRecord, with_ordinary_root_cost_audit};
+--- /dev/null
++++ b/core/src/cpu/experimental/ordinary_root_cost_audit.rs
+@@ -0,0 +1,83 @@
++use std::cell::RefCell;
++
++use serde::Serialize;
++
++use crate::cpu::WorkBudget;
++
++const MAX_RECORDS: usize = 4_096;
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct OrdinaryRootCostRecord {
++    pub execution_tick: u64,
++    pub root: &'static str,
++    pub cache_hit: bool,
++    pub required_units: u32,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub remaining_before: u32,
++    pub remaining_after: u32,
++    pub outcome: &'static str,
++}
++
++thread_local! {
++    static RECORDS: RefCell<Option<Vec<OrdinaryRootCostRecord>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        RECORDS.with(|records| *records.borrow_mut() = None);
++    }
++}
++
++pub fn with_ordinary_root_cost_audit<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<OrdinaryRootCostRecord>) {
++    RECORDS.with(|records| {
++        let mut records = records.borrow_mut();
++        assert!(
++            records.is_none(),
++            "ordinary-root cost audit cannot be nested"
++        );
++        *records = Some(Vec::new());
++    });
++    let guard = Guard;
++    let result = operation();
++    let records = RECORDS.with(|records| records.borrow_mut().take().expect("active cost audit"));
++    drop(guard);
++    (result, records)
++}
++
++pub(super) fn geometry(
++    execution_tick: u64,
++    root: &'static str,
++    cache_hit: bool,
++    required_units: u32,
++    before: WorkBudget,
++    after: WorkBudget,
++    outcome: &'static str,
++) {
++    RECORDS.with(|records| {
++        let mut records = records.borrow_mut();
++        let Some(records) = records.as_mut() else {
++            return;
++        };
++        assert!(
++            records.len() < MAX_RECORDS,
++            "ordinary-root cost audit overflow"
++        );
++        records.push(OrdinaryRootCostRecord {
++            execution_tick,
++            root,
++            cache_hit,
++            required_units,
++            work_before: before.spent(),
++            work_after: after.spent(),
++            remaining_before: before.remaining(),
++            remaining_after: after.remaining(),
++            outcome,
++        });
++    });
++}
+--- a/core/src/cpu/experimental/ordinary_root_development.rs
++++ b/core/src/cpu/experimental/ordinary_root_development.rs
+@@ -178,0 +179,3 @@
++    let required_units = u32::try_from(observation.parts().arena.blocks.len())
++        .map_err(|_| NoPlan::WorkExhausted)?
++        .saturating_add(16);
+@@ -180 +183,16 @@
+-        Some(geometry) => geometry,
++        Some(geometry) => {
++            super::ordinary_root_cost_audit::geometry(
++                execution_tick.0,
++                direction_name(root),
++                true,
++                required_units,
++                *work,
++                *work,
++                if geometry.is_some() {
++                    "cachedGeometry"
++                } else {
++                    "cachedNone"
++                },
++            );
++            geometry
++        }
+@@ -181,0 +200 @@
++            let before_geometry = *work;
+@@ -188,0 +208,9 @@
++                    super::ordinary_root_cost_audit::geometry(
++                        execution_tick.0,
++                        direction_name(root),
++                        false,
++                        required_units,
++                        before_geometry,
++                        *work,
++                        "workExhausted",
++                    );
+@@ -192 +220,12 @@
+-                Err(_) => return Ok(None),
++                Err(_) => {
++                    super::ordinary_root_cost_audit::geometry(
++                        execution_tick.0,
++                        direction_name(root),
++                        false,
++                        required_units,
++                        before_geometry,
++                        *work,
++                        "unsupported",
++                    );
++                    return Ok(None);
++                }
+@@ -193,0 +233,13 @@
++            super::ordinary_root_cost_audit::geometry(
++                execution_tick.0,
++                direction_name(root),
++                false,
++                required_units,
++                before_geometry,
++                *work,
++                if geometry.is_some() {
++                    "geometry"
++                } else {
++                    "notGeometry"
++                },
++            );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -18 +18 @@
+-#[derive(Serialize)]
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_cost_audit_tests.rs
+@@ -0,0 +1,185 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{Observation, experimental::with_ordinary_root_cost_audit},
++    game::SeatId,
++};
++
++use super::super::super::AcceptedHistory;
++use super::{FrozenCase, ReferenceProfile, capture, fixed_case, strongest};
++
++const MAX_INPUTS: usize = 4_000;
++
++#[derive(Clone)]
++struct DecisionInput {
++    observation: Observation,
++    history: AcceptedHistory,
++}
++
++thread_local! {
++    static INPUTS: RefCell<Option<Vec<DecisionInput>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        INPUTS.with(|inputs| *inputs.borrow_mut() = None);
++    }
++}
++
++pub(crate) fn observe(observation: &Observation, history: &AcceptedHistory) {
++    INPUTS.with(|inputs| {
++        let mut inputs = inputs.borrow_mut();
++        let Some(inputs) = inputs.as_mut() else {
++            return;
++        };
++        assert!(
++            inputs.len() < MAX_INPUTS,
++            "ordinary-root input audit overflow"
++        );
++        inputs.push(DecisionInput {
++            observation: observation.clone(),
++            history: history.clone(),
++        });
++    });
++}
++
++fn capture_inputs<T>(operation: impl FnOnce() -> T) -> (T, Vec<DecisionInput>) {
++    INPUTS.with(|inputs| {
++        let mut inputs = inputs.borrow_mut();
++        assert!(
++            inputs.is_none(),
++            "ordinary-root input audit cannot be nested"
++        );
++        *inputs = Some(Vec::new());
++    });
++    let guard = Guard;
++    let result = operation();
++    let inputs = INPUTS.with(|inputs| inputs.borrow_mut().take().expect("active input audit"));
++    drop(guard);
++    (result, inputs)
++}
++
++#[test]
++#[ignore = "opt-in map23 ordinary-root hidden-cost audit"]
++fn selected_ordinary_root_cost_audit_map_23_two_standard_62() {
++    let frozen = FrozenCase {
++        label: "MAP23_TWO_STANDARD62_COST_AUDIT",
++        arena: 23,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        expected_control: Some("f939210d11f8cf0d"),
++    };
++    let (control, control_inputs) = capture_inputs(|| strongest(|| capture(fixed_case(frozen))));
++    let (((treatment, summary), costs), treatment_inputs) = capture_inputs(|| {
++        with_ordinary_root_cost_audit(|| {
++            strongest(|| {
++                grenadiers_core::cpu::experimental::with_ordinary_root_development(|| {
++                    capture(fixed_case(frozen))
++                })
++            })
++        })
++    });
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "f939210d11f8cf0d"
++    );
++    assert_eq!(
++        treatment.report.physical_subset_fingerprint,
++        "291242fe6de9d2f3"
++    );
++    assert!(control.report.shadow_exact && control.report.replay_exact);
++    assert!(treatment.report.shadow_exact && treatment.report.replay_exact);
++    assert_eq!((summary.attempts, summary.selected), (0, 0));
++
++    let decision = first_decision_difference(&control_inputs, &treatment_inputs);
++    let admitted = first_difference(&control.native.inputs, &treatment.native.inputs);
++    let physical = first_difference(&control.native.steps, &treatment.native.steps);
++    let command = first_serialized_difference(&control.commands, &treatment.commands);
++    let decision_tick = decision.map(|index| control_inputs[index].observation.parts().tick.0);
++    let nearby_costs = costs
++        .iter()
++        .filter(|record| {
++            decision_tick.is_some_and(|tick| record.execution_tick.abs_diff(tick) <= 9)
++        })
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_ORDINARY_ROOT_COST_AUDIT={}",
++        serde_json::json!({
++            "controlReport": control.report,
++            "treatmentReport": treatment.report,
++            "development": summary,
++            "geometryCosts": costs,
++            "firstDecisionInputDifference": decision.map(|index| decision_witness(
++                index, &control_inputs[index], &treatment_inputs[index])),
++            "firstCommandDifference": command.map(|index| serde_json::json!({
++                "index":index,"control":control.commands[index],"treatment":treatment.commands[index]})),
++            "firstAdmittedInputDifference": admitted.map(|index| serde_json::json!({
++                "index":index,"control":control.native.inputs[index],"treatment":treatment.native.inputs[index]})),
++            "firstPhysicalDifference": physical.map(|index| serde_json::json!({
++                "index":index,"control":control.native.steps[index],"treatment":treatment.native.steps[index]})),
++            "nearbyGeometryCosts": nearby_costs,
++        })
++    );
++}
++
++fn first_decision_difference(left: &[DecisionInput], right: &[DecisionInput]) -> Option<usize> {
++    (0..left.len().min(right.len()))
++        .find(|&index| {
++            left[index].observation != right[index].observation
++                || left[index].history != right[index].history
++        })
++        .or_else(|| (left.len() != right.len()).then_some(left.len().min(right.len())))
++}
++
++fn first_difference<T: PartialEq>(left: &[T], right: &[T]) -> Option<usize> {
++    (0..left.len().min(right.len()))
++        .find(|&index| left[index] != right[index])
++        .or_else(|| (left.len() != right.len()).then_some(left.len().min(right.len())))
++}
++
++fn first_serialized_difference<T: serde::Serialize>(left: &[T], right: &[T]) -> Option<usize> {
++    (0..left.len().min(right.len()))
++        .find(|&index| {
++            serde_json::to_value(&left[index]).unwrap()
++                != serde_json::to_value(&right[index]).unwrap()
++        })
++        .or_else(|| (left.len() != right.len()).then_some(left.len().min(right.len())))
++}
++
++fn decision_witness(
++    index: usize,
++    left: &DecisionInput,
++    right: &DecisionInput,
++) -> serde_json::Value {
++    serde_json::json!({
++        "index":index,"controlTick":left.observation.parts().tick.0,
++        "treatmentTick":right.observation.parts().tick.0,
++        "observationFields":fields(&left.observation,&right.observation),
++        "historyExact":left.history==right.history,
++        "controlHistory":format!("{:?}",left.history.admissions()),
++        "treatmentHistory":format!("{:?}",right.history.admissions()),
++    })
++}
++
++fn fields(a: &Observation, b: &Observation) -> Vec<&'static str> {
++    let (left, right) = (a.parts(), b.parts());
++    [
++        ("world", left.world != right.world),
++        ("tick", left.tick != right.tick),
++        ("arena", left.arena != right.arena),
++        ("actors", left.actors != right.actors),
++        ("bombs", left.bombs != right.bombs),
++        ("flames", left.flames != right.flames),
++        ("oil", left.oil != right.oil),
++        ("pickups", left.pickups != right.pickups),
++        ("environment", a.environment() != b.environment()),
++        ("lairs", a.lairs() != b.lairs()),
++        ("respawnLairs", a.respawn_lairs() != b.respawn_lairs()),
++        ("spikePits", a.spike_pits() != b.spike_pits()),
++    ]
++    .into_iter()
++    .filter_map(|(name, differs)| differs.then_some(name))
++    .collect()
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_development_tests.rs
+@@ -19,0 +20,3 @@
++
++#[path = "cpu_challenger_league_ordinary_root_cost_audit_tests.rs"]
++pub(super) mod cost_audit;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -39,0 +40,5 @@
++        #[cfg(test)]
++        super::ordinary_root_development_tests::cost_audit::observe(
++            observation,
++            self.boundary.history(),
++        );

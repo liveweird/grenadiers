@@ -168,3 +168,51 @@ debug seven-case markers agree. Local evidence is in `target/cpu-ordinary-root-d
 | Release seven-case log | `6a190f6e4d88cdc186a8da5119af5ee0eb49a6c4fc21d6b5db99b248fb7a6597` |
 | Development assessment | `b5e38c731c67ff24aa1dc30719c7bcf85037c562f9bc62da66686d11fe460fe5` |
 | Map-23 divergence audit | `2211d1f7633846eb2e60822e5af4ddf11819f2b128d4476be3af6702642db97a` |
+
+## A geometry charge suppresses an ordinary plant
+
+The paired audit follows map 23, seat Two against Standard62, using
+simulation seed 101 and controller seeds 47 and 31. It compares the
+sideways development control and the rejected reusable fallback with
+identical recipient observations, accepted history and both seats'
+admitted input through the first different decision.
+
+At observed tick 4551, the control chooses the ordinary East plant.
+The variant enters the geometry check on the North root. With a cold
+per-decision cache, it spends 56 units, moving the shared counter from
+16,126 to 16,182 and leaving 49,354. The check returns `notGeometry`
+and evaluates no new candidate. The existing retained North decision
+wins instead and the variant supplies no bomb input.
+
+The first different admitted movement is East versus North. At
+execution 4552, the control reaches `(9770,7680)` and places bomb 36
+at column 9, row 7. The variant reaches `(9728,7620)` with no bomb.
+At the next observation, tick 4554, the actors, bombs and accepted
+history already differ. The later reference-route change follows
+that divergence. The geometry charge succeeds. The audit establishes
+an ordinary decision change within one planning allowance.
+
+Across the match, 33 cache misses charge 2,355 units. The other 56
+checks reuse a cached negative result. No geometry charge fails and
+no candidate branch runs. The first charge, 86 units at execution
+880, leaves the admitted inputs unchanged there. Both native reports
+match the previously saved control and variant outside four elapsed
+fields and the added decision diagnostics. Both have exact shadow
+and Replay43.
+
+Materialize the [reusable fallback fixture](#reproduction-1) and apply
+the [geometry audit delta](fixtures/retained-search-ordinary-root-cost-audit.patch).
+It changes or adds seven files and preserves 2,842 byte for byte.
+Build the release server library tests with Rust 1.99.1 and
+`cpu-experiments`. Resolve `selected_ordinary_root_cost_audit_map_23_two_standard_62`
+with `--list`, then run it with `--exact --ignored --nocapture`.
+Evidence is recorded in `target/cpu-ordinary-root-cost-audit/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release server executable | `e2817bf9d900eaa85c1af3454e1a5eab7c394b168a5a7a02a736b7e37eb2bdd4` |
+| Source proof | `eb1ca144825e63c6a31c7a1e963d70e9ced45ef97b95d3d44b8ef2a04f168430` |
+| Cargo build | `89dd74ca61969b6c06623ec37c8f8844d63bf028a8f31d8d0b2995beba772e1a` |
+| Native audit log | `71a2959a1a2c8d90f04aaefcc5b9ecbbeca398188b682b432615ed5e8028eddf` |
+| First divergence summary | `7c3b29f894b3a0749668bad3c915fde5ad528ddf3a50ec08a4ff008301585137` |
+| Saved report comparison | `e423dedb16916e4cc549a4e5582940a5410b3c4149d330911c0b11b7672d24a9` |

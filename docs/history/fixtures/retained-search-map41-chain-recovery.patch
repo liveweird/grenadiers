@@ -1,0 +1,467 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/chain_recovery_probe.rs
+@@ -0,0 +1,258 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan};
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum ChainRecoveryStage {
++    #[default]
++    NotReached,
++    Ineligible,
++    ScenarioRejected,
++    SearchRejected,
++    Selected,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ChainRecoveryWitness {
++    pub execution_tick: Tick,
++    pub stage: ChainRecoveryStage,
++    pub original_error: Option<NoPlan>,
++    pub failure: Option<NoPlan>,
++    pub visible_bombs: usize,
++    pub scenario_built: bool,
++    pub movement: Option<Direction>,
++    pub retire_at: Option<Tick>,
++    pub model_updates: u32,
++    pub work_spent: u32,
++}
++
++struct State {
++    witness: ChainRecoveryWitness,
++    attempted: bool,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_chain_recovery_probe<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, ChainRecoveryWitness) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "chain recovery probe cannot be nested"
++        );
++        *state.borrow_mut() = Some(State {
++            witness: ChainRecoveryWitness {
++                execution_tick,
++                stage: ChainRecoveryStage::NotReached,
++                original_error: None,
++                failure: None,
++                visible_bombs: 0,
++                scenario_built: false,
++                movement: None,
++                retire_at: None,
++                model_updates: 0,
++                work_spent: 0,
++            },
++            attempted: false,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow().as_ref().unwrap().witness);
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace_refusal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    original: Result<Completed, NoPlan>,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<Completed, NoPlan> {
++    if !begin(execution_tick) {
++        return original;
++    }
++    let before = work.spent();
++    let updates = diagnostics.model_updates;
++    let Err(original_error) = original else {
++        finish(
++            ChainRecoveryStage::Ineligible,
++            None,
++            before,
++            work,
++            updates,
++            diagnostics,
++        );
++        return original;
++    };
++    update(|witness| witness.original_error = Some(original_error));
++    if !matches!(
++        original_error,
++        NoPlan::UnsupportedScene | NoPlan::NoCompletedCandidate
++    ) || !eligible(observation, scene)
++    {
++        finish(
++            ChainRecoveryStage::Ineligible,
++            None,
++            before,
++            work,
++            updates,
++            diagnostics,
++        );
++        return Err(original_error);
++    }
++    let goal = match StrategicGoal::select(observation, scene, work) {
++        Ok(goal) => goal,
++        Err(error) => {
++            finish(
++                ChainRecoveryStage::SearchRejected,
++                Some(error),
++                before,
++                work,
++                updates,
++                diagnostics,
++            );
++            return Err(original_error);
++        }
++    };
++    let scenario = match super::renewal_scenario::continuation_scenario(observation, scene, work) {
++        Ok(scenario) => scenario,
++        Err(error) => {
++            finish(
++                ChainRecoveryStage::ScenarioRejected,
++                Some(error),
++                before,
++                work,
++                updates,
++                diagnostics,
++            );
++            return Err(original_error);
++        }
++    };
++    update(|witness| witness.scenario_built = true);
++    let completed = match super::foreign_recovery::search_scenario(
++        observation,
++        scene,
++        &scenario,
++        execution_tick,
++        goal,
++        work,
++        diagnostics,
++    ) {
++        Ok(completed) => completed,
++        Err(error) => {
++            finish(
++                ChainRecoveryStage::SearchRejected,
++                Some(error),
++                before,
++                work,
++                updates,
++                diagnostics,
++            );
++            return Err(original_error);
++        }
++    };
++    let MovementIntent::Direction(direction) = completed.proposal.intent.movement else {
++        finish(
++            ChainRecoveryStage::SearchRejected,
++            Some(NoPlan::NoCompletedCandidate),
++            before,
++            work,
++            updates,
++            diagnostics,
++        );
++        return Err(original_error);
++    };
++    if completed.proposal.intent.manual.is_some() {
++        finish(
++            ChainRecoveryStage::SearchRejected,
++            Some(NoPlan::NoCompletedCandidate),
++            before,
++            work,
++            updates,
++            diagnostics,
++        );
++        return Err(original_error);
++    }
++    update(|witness| {
++        witness.movement = Some(direction);
++        witness.retire_at = completed
++            .continuation
++            .map(|continuation| continuation.retire_at);
++    });
++    finish(
++        ChainRecoveryStage::Selected,
++        None,
++        before,
++        work,
++        updates,
++        diagnostics,
++    );
++    Ok(completed)
++}
++
++fn begin(execution_tick: Tick) -> bool {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return false;
++        };
++        if state.attempted || state.witness.execution_tick != execution_tick {
++            return false;
++        }
++        state.attempted = true;
++        true
++    })
++}
++
++fn eligible(observation: &Observation, scene: &TacticalScene) -> bool {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return false;
++    };
++    update(|witness| witness.visible_bombs = bombs.len());
++    (3..=4).contains(&bombs.len()) && scene.observed_owned_bomb
++}
++
++fn finish(
++    stage: ChainRecoveryStage,
++    failure: Option<NoPlan>,
++    before: u32,
++    work: &WorkBudget,
++    updates: u32,
++    diagnostics: &Diagnostics,
++) {
++    update(|witness| {
++        witness.stage = stage;
++        witness.failure = failure;
++        witness.work_spent = work.spent().saturating_sub(before);
++        witness.model_updates = diagnostics.model_updates.saturating_sub(updates);
++    });
++}
++
++fn update(operation: impl FnOnce(&mut ChainRecoveryWitness)) {
++    STATE.with(|state| operation(&mut state.borrow_mut().as_mut().unwrap().witness));
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -3,0 +4 @@
++mod chain_recovery_probe;
+@@ -44,0 +46,4 @@
++#[doc(hidden)]
++pub use chain_recovery_probe::{
++    ChainRecoveryStage, ChainRecoveryWitness, with_chain_recovery_probe,
++};
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -58,0 +59,14 @@
++        if let Err(error) = proposal
++            && let Ok(completed) = super::chain_recovery_probe::replace_refusal(
++                observation,
++                scene,
++                execution_tick,
++                Err(error),
++                work,
++                &mut diagnostics,
++            )
++        {
++            diagnostics.selected = Some(completed.selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(completed.proposal), completed.continuation, diagnostics);
++        }
+@@ -116,0 +131,8 @@
++        work,
++        &mut diagnostics,
++    );
++    let result = super::chain_recovery_probe::replace_refusal(
++        observation,
++        scene,
++        execution_tick,
++        result,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_late_chain_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_late_chain_tests.rs
+@@ -3 +3,2 @@
+-        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        ChainRecoveryStage, FrontierLateTurnFilterArm, MoveProgressExperiment,
++        RivalStopPlantExperiment, with_chain_recovery_probe,
+@@ -7 +8 @@
+-    game::SeatId,
++    game::{SeatId, Tick},
+@@ -86,0 +88,161 @@
++#[test]
++#[ignore = "opt-in exact map-41 chain recovery probe"]
++fn selected_map_41_chain_recovery_probe() {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 41
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::Two
++                && case.reference == ReferenceProfile::AggressiveReactive
++                && case.simulation_seed == 101
++        })
++        .expect("frozen map 41 chain recovery case");
++    let (((control_result, control_native), control_commands), _) = strongest(|| {
++        with_frontier_late_turn_filter(FrontierLateTurnFilterArm::Structural, || {
++            capture_commands(SeatId::Two, true, || {
++                map41_survival_capture::capture(SeatId::Two, || run(case, super::LEAGUE_UPDATE_CAP))
++            })
++        })
++    });
++    let control = control_result.expect("structural chain control");
++    assert_report(
++        &control,
++        "9c1cb7db150dd081",
++        "Draw(MutualElimination)",
++        7_345,
++    );
++    let ((((result, native), commands), witness), _) = strongest(|| {
++        with_frontier_late_turn_filter(FrontierLateTurnFilterArm::Structural, || {
++            with_chain_recovery_probe(Tick(7_459), || {
++                capture_commands(SeatId::Two, true, || {
++                    map41_survival_capture::capture(SeatId::Two, || {
++                        run(case, super::LEAGUE_UPDATE_CAP)
++                    })
++                })
++            })
++        })
++    });
++    let report = result.expect("chain recovery replay");
++    println!("GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_WITNESS={witness:?}");
++    println!(
++        "GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_CONTROL={}",
++        serde_json::to_string(&control).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_TREATMENT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_STEPS={}",
++        serde_json::to_string(&native.steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_HAZARDS={}",
++        serde_json::to_string(&native.hazard_tail).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_INPUTS={}",
++        serde_json::to_string(&native.inputs).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_CHAIN_RECOVERY_COMMANDS={}",
++        serde_json::to_string(&commands).unwrap()
++    );
++    assert_eq!(witness.stage, ChainRecoveryStage::Selected, "{witness:?}");
++    assert_eq!(
++        witness.original_error,
++        Some(grenadiers_core::cpu::experimental::NoPlan::NoCompletedCandidate)
++    );
++    assert!(witness.scenario_built && witness.movement.is_some());
++    assert!(witness.model_updates > 0 && witness.work_spent > 0);
++    assert_report(&report, "4bb37a0d724d89b7", "Winner(Two)", 7_345);
++    assert_prefixes(&control, &control_native, &report, &native, 7_459);
++    assert_eq!(control_commands.len() as u64, control.sides[1].decisions);
++    assert_eq!(commands.len() as u64, report.sides[1].decisions);
++    assert!(commands.iter().all(|command| command.admission_recorded()));
++    let retire = witness
++        .retire_at
++        .expect("selected retained recovery")
++        .0
++        .max(7_555);
++    let terminal = native.steps.last().expect("native terminal step");
++    if let Some(retired) = native.steps.iter().find(|step| step.tick == retire) {
++        assert!(retired.actors[1].alive);
++    } else {
++        assert!(terminal.tick < retire);
++        assert_eq!(terminal.tick, 7_525);
++        assert!(terminal.actors[1].alive);
++        assert!(terminal.events.iter().any(|event| {
++            event.kind == "roundEnded" && event.result.as_deref() == Some("Winner(Two)")
++        }));
++    }
++    assert!(terminal.events.iter().any(|event| {
++        event.kind == "bombDetonated"
++            && event
++                .bomb
++                .as_ref()
++                .is_some_and(|bomb| bomb.id == 66 && bomb.owner == 2 && bomb.placed_at == 7_345)
++    }));
++    assert!(native.steps.iter().any(|step| {
++        step.tick >= 7_459 && step.tick <= retire && step.actors[1].cell != Some([9, 3])
++    }));
++    assert!(native.inputs.iter().any(|input| {
++        input.drained_at_tick + 1 == 7_459
++            && input.kind == "movement"
++            && input.movement.as_deref() != Some("Stop")
++    }));
++    assert!(
++        native
++            .inputs
++            .iter()
++            .filter(|input| input.drained_at_tick + 1 == 7_459)
++            .all(|input| input.kind != "bomb")
++    );
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++}
++
++fn assert_prefixes(
++    control: &LeagueReport,
++    control_native: &map41_survival_capture::Map41SurvivalCapture,
++    treatment: &LeagueReport,
++    treatment_native: &map41_survival_capture::Map41SurvivalCapture,
++    tick: u64,
++) {
++    assert_eq!(
++        control_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < tick)
++            .collect::<Vec<_>>(),
++        treatment_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < tick)
++            .collect::<Vec<_>>()
++    );
++    let inputs = |native: &map41_survival_capture::Map41SurvivalCapture| {
++        serde_json::to_value(
++            native
++                .inputs
++                .iter()
++                .filter(|input| input.drained_at_tick + 1 < tick)
++                .collect::<Vec<_>>(),
++        )
++        .unwrap()
++    };
++    assert_eq!(inputs(control_native), inputs(treatment_native));
++    assert_eq!(
++        control
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < tick)
++            .collect::<Vec<_>>(),
++        treatment
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < tick)
++            .collect::<Vec<_>>()
++    );
++}
++

@@ -82,3 +82,47 @@ Local evidence is in `target/cpu-frontier-reversal-candidates/`.
 | Candidate traces | `06330a9648413c30babc1d2a82c1c82eaa6e31098c4202704c349945034da295` |
 | Assessment | `7970fdaf80e5d99294e1ebd864bc1376d2b6b957ad331128465693c17cacdc27` |
 | Source proof | `aeecc658a8c05c5bcd23799dd244179ff0121567e8b272b1f8a87b58df6b494f` |
+
+## Closed-loop replays with a later turn
+
+At one decision in each match, the experiment evaluates a plant that
+uses the second tile of a visible corridor to turn into a refuge. It
+keeps the existing movement choice as a fallback and uses the same
+65,536-unit allowance. Both plants complete all four fresh-board
+rollouts, with at least two marginal soft-block destructions in each.
+Each preserves the original terminal and winning-branch scores, binds
+a continuation and improves the overall score through demolition.
+
+| Case | Plant | Turn | Stop and refuge | Native outcome |
+| --- | ---: | --- | --- | --- |
+| Map 17 vs Standard62 | 418 at `(13, 9)` | South then west at 457 | 481 at `(12, 11)` | Search wins at 10771, fingerprint `16872d1df559b8bd` |
+| Map 31 vs Hard70 | 868 at `(3, 1)` | West then south at 907 | 931 at `(1, 2)` | Search wins at 4753, fingerprint `111cd7d8b0010cbf` |
+
+Physical steps, admitted Search inputs and publication schedules match
+their respective timeouts before the intervention. Search executes the
+turns and Stops, survives each tested bomb's detonation and remains alive
+through the continuation retirement at ticks 640 and 1090. In both
+matches it later collects an upgrade from a tile that was blocked at the
+intervention. The replay establishes useful progression. The per-branch
+demolition counts come from the model. The probe adds 8,552 units on
+map 17 and 9,418 on map 31.
+
+Materialize the archive through the
+[96-case side-exit screen](cpu-connectivity-development-2026-12-13.md#reproduction)
+and apply the [later-turn delta](fixtures/retained-search-frontier-late-turn.patch).
+The delta reproduces nine changes or additions and 2,819 unchanged files.
+Use the same offline release build and run
+`game::rooms::roster_owner::cpu_challenger::league::frontier_late_turn_tests::selected_frontier_late_turn_probe`
+with `--exact --ignored --nocapture --test-threads=1`.
+Both native results pass exact shadow, Replay43 and ordinary input checks.
+The map-29 side-exit probe also passes in this executable. All 187
+experimental Core tests pass in release. Local records are in
+`target/cpu-frontier-late-turn/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Frozen comparison scope | `fbf800aef7836f770c9b1c5ce1bd1bdb97cafafc087ad5c9d7327dbbff1aa218` |
+| Server executable | `e534e40071fd6f266688e6f9e221d257d8999f761862d62c32f036b91b952e4e` |
+| Native traces | `7761a2ad4adceea337c4d720c69613cd440a4c0854fe9bb30a0bd5cbf87ec780` |
+| Assessment | `5249f88bf4f7af7f4f7145704d80230f9eb22a5ebb204738d141cc8e0a8559d6` |
+| Source proof | `e91f0ffbd8bb1f7f145e0428f504d7e21932e8fad810dfd4bd8aa20052e9ae08` |

@@ -38,7 +38,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     selection nor a positive movement prefix establishes stronger play. Preserve winning
     candidates, admitted escapes and safety/work limits. Compare future variants with the retained
     best, and require more than collection counts before selecting a candidate.
-  - Keep the retained best's map-29 loss unresolved: movement-only probes at ticks 8940 and
+  - Use the retained v1.3.55 map-29 loss as a frozen regression case. Movement-only probes at ticks 8940 and
     [8760](docs/history/cpu-earlier-movement-2026-12-06.md) found no rescue in their tested families.
     The earlier trace exposes twelve alternating movements, then 65 strategic refusals beginning
     before the rival bomb appears. [Exact native candidate inspection](docs/history/cpu-candidate-coverage-2026-12-06.md)
@@ -111,7 +111,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     trace two more draws to within-tile motion at the reached frontier. At
     both frontiers, the center-distance score favors reversing, all sampled
     straight plant rollouts fail at their own blast, and the planner tries no turn.
-    Test one bounded later turn after a fresh plant through the open corridor.
+    The [bounded later turn](docs/history/cpu-frontier-reversals-2026-12-13.md#closed-loop-replays-with-a-later-turn)
+    lets Search place the bomb, survive the blast and win both exact
+    replays. Screen the same rule across the development cohort and
+    preserve the known wins and survival cases.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker
@@ -149,7 +152,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     continuation counters cannot establish Search behavior. Use the
     [retained map-37 corridor replay](docs/history/cpu-map37-retained-2026-12-12.md)
     as a regression case for the existing escape. Its 12 retained Search cases draw,
-    with stall diagnosis still open. Focus loss diagnosis on the map-29 trajectory.
+    with stall diagnosis still open. Preserve the map-29 rescue while
+    examining the remaining reached-frontier stalls.
     Preserve exact replay, input/privacy boundaries and honest hypothesis/support coverage.
   - The [bounded one-seed task pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)
     completed. Collection hit its exposure stop after two rollouts. Only the south prelude

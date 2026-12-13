@@ -1,0 +1,210 @@
+--- a/core/src/cpu/experimental/frontier_lane_preference.rs
++++ b/core/src/cpu/experimental/frontier_lane_preference.rs
+@@ -4 +4 @@
+-use crate::game::{CellId, Direction, Position, Terrain};
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
+@@ -21,0 +22,55 @@
++    static OMISSION: RefCell<Option<Omission>> = const { RefCell::new(None) };
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierLaneOmission {
++    pub execution: Tick,
++    pub origin: CellId,
++    pub lane: CellId,
++    pub direction: Direction,
++}
++
++struct Omission {
++    remaining: u32,
++    skipped: Option<FrontierLaneOmission>,
++}
++
++#[doc(hidden)]
++pub fn with_frontier_lane_omission<T>(
++    selection: u32,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<FrontierLaneOmission>) {
++    assert!(selection > 0);
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            OMISSION.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++    OMISSION.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        assert!(slot.is_none(), "frontier lane omission cannot nest");
++        *slot = Some(Omission {
++            remaining: selection,
++            skipped: None,
++        });
++    });
++    let guard = Reset;
++    let result = operation();
++    let skipped = OMISSION.with(|slot| slot.borrow().as_ref().unwrap().skipped);
++    drop(guard);
++    (result, skipped)
++}
++
++fn omit_selection(witness: FrontierLaneOmission) -> bool {
++    OMISSION.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(omission) = slot.as_mut().filter(|omission| omission.remaining > 0) else {
++            return false;
++        };
++        omission.remaining -= 1;
++        if omission.remaining == 0 {
++            omission.skipped = Some(witness);
++        }
++        omission.remaining == 0
++    })
+@@ -132 +187,8 @@
+-        if qualifies {
++        if qualifies
++            && !omit_selection(FrontierLaneOmission {
++                execution: original.proposal.execution_tick,
++                origin,
++                lane,
++                direction,
++            })
++        {
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -86 +86,4 @@
+-pub use frontier_lane_preference::{FrontierLanePreferenceSummary, with_frontier_lane_preference};
++pub use frontier_lane_preference::{
++    FrontierLaneOmission, FrontierLanePreferenceSummary, with_frontier_lane_omission,
++    with_frontier_lane_preference,
++};
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
+@@ -9,0 +10,3 @@
++
++#[path = "cpu_challenger_league_return_lane_isolation_tests.rs"]
++mod return_lane_isolation_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_return_lane_isolation_tests.rs
+@@ -0,0 +1,122 @@
++use grenadiers_core::cpu::experimental::{FrontierLaneOmission, with_frontier_lane_omission};
++
++use super::*;
++
++struct Replay {
++    report: LeagueReport,
++    trace: Map41SurvivalCapture,
++    lane_choices: u32,
++    bend_selected: bool,
++    guard: RecoveryReturnGuardSummary,
++}
++
++const EXPECTED: [(u64, u64, u64, &str, u32); 7] = [
++    (1_594, 13, 10_800, "d175b1af2ad5fa6f", 13),
++    (1_597, 13, 10_800, "b11580656b60ffd0", 14),
++    (1_600, 13, 10_800, "86711b3c48375007", 15),
++    (1_603, 13, 10_800, "5189f296bb70c45e", 16),
++    (2_290, 16, 10_800, "af4bde6b1541d7b1", 4),
++    (2_293, 16, 10_800, "28ac73909933001f", 5),
++    (2_296, 6, 6_625, "eac068d8c095e020", 10),
++];
++
++fn replay() -> Replay {
++    let (((result, lane), bend), guard) = with_recovery_return_guard(|| {
++        with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41_ONE)))
++    });
++    Replay {
++        report: result.0,
++        trace: result.1,
++        lane_choices: lane.selected,
++        bend_selected: bend.is_some_and(|bend| bend.selected.is_some()),
++        guard,
++    }
++}
++
++fn stationary(replay: &Replay) -> u64 {
++    replay.report.sides[0]
++        .finite_wait_metrics
++        .as_ref()
++        .expect("finite wait metrics")
++        .non_exempt_stationary_updates
++}
++
++fn compare(control: &Replay, selection: u32, trial: &Replay, skipped: FrontierLaneOmission) {
++    let first_step = control
++        .trace
++        .steps
++        .iter()
++        .zip(&trial.trace.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick));
++    let first_input = control
++        .trace
++        .inputs
++        .iter()
++        .zip(&trial.trace.inputs)
++        .find_map(|(left, right)| {
++            (left != right).then_some(left.drained_at_tick.min(right.drained_at_tick))
++        });
++    let spans = directional_spans(&trial.trace, SeatId::One);
++    println!(
++        "GRENADIERS_CPU_RETURN_LANE_ISOLATION={}",
++        json!({
++            "skippedSelection": selection, "execution": skipped.execution.0,
++            "origin": [skipped.origin.column, skipped.origin.row],
++            "lane": [skipped.lane.column, skipped.lane.row],
++            "direction": format!("{:?}", skipped.direction),
++            "firstStepDifference": first_step, "firstInputDifference": first_input,
++            "stalls": stationary(trial), "spans": spans,
++            "fingerprint": trial.report.physical_subset_fingerprint,
++            "outcome": trial.report.round_result, "updates": trial.report.running_updates,
++            "exact": trial.report.shadow_exact && trial.report.replay_exact,
++            "laneChoices": trial.lane_choices, "bendSelected": trial.bend_selected,
++            "guardKeeps": trial.guard.kept_current,
++        })
++    );
++    let (execution, stalls, updates, fingerprint, lane_choices) = EXPECTED[selection as usize - 1];
++    let outcome = if updates == 10_800 {
++        "Draw(Timeout)"
++    } else {
++        "Winner(Two)"
++    };
++    assert_eq!(skipped.execution.0, execution);
++    assert_eq!(first_step, Some(execution));
++    assert_eq!(first_input, Some(skipped.execution.0 - 1));
++    assert_eq!(stationary(trial), stalls);
++    assert_eq!(trial.report.running_updates, updates);
++    assert_eq!(trial.report.round_result.as_deref(), Some(outcome));
++    assert_eq!(trial.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(trial.lane_choices, lane_choices);
++    assert!(!trial.bend_selected);
++    assert_eq!(trial.guard.kept_current, 0);
++    assert!(trial.report.shadow_exact && trial.report.replay_exact);
++    assert_eq!(trial.report.sides[0].rejected_actions, 0);
++    assert_eq!(
++        spans.iter().map(DirectionalSpan::updates).sum::<u64>(),
++        stationary(trial)
++    );
++    assert!(trial.guard.peak_work <= 65_536);
++}
++
++#[test]
++#[ignore = "causal screen of the seven observed Frontier omissions"]
++fn selected_return_reserve_frontier_lane_isolations() {
++    let control = replay();
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "6d97ea4bd4308577"
++    );
++    assert_eq!(stationary(&control), 18);
++    assert_eq!(control.lane_choices as usize, EXPECTED.len());
++    assert!(control.bend_selected);
++    assert_eq!(control.guard.kept_current, 4);
++    for selection in 1..=control.lane_choices {
++        let (trial, skipped) = with_frontier_lane_omission(selection, replay);
++        compare(
++            &control,
++            selection,
++            &trial,
++            skipped.expect("observed lane choice"),
++        );
++    }
++}

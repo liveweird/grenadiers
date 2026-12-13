@@ -1,0 +1,345 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/early_contact_native.rs
+@@ -0,0 +1,192 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation};
++
++const EXECUTION: Tick = Tick(3_040);
++const RETIRE_AT: Tick = Tick(3_205);
++const START: Position = Position { x: 5_824, y: 5_632 };
++
++#[derive(Clone, Debug)]
++pub struct EarlyContactWitness {
++    pub execution: Tick,
++    pub direction: Direction,
++    pub selected: bool,
++    pub predicted_endpoints: Option<[Position; 2]>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++struct State {
++    direction: Direction,
++    collecting: bool,
++    candidates: Vec<(Completed, [BranchResult; 2])>,
++    pending: Option<Completed>,
++    witness: Option<EarlyContactWitness>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_map41_early_contact_native<T>(
++    direction: Direction,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<EarlyContactWitness>) {
++    assert!(matches!(direction, Direction::North | Direction::South));
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        assert!(slot.is_none(), "early contact native scope cannot nest");
++        *slot = Some(State {
++            direction,
++            collecting: false,
++            candidates: Vec::new(),
++            pending: None,
++            witness: None,
++        });
++    });
++    let reset = Reset;
++    let result = operation();
++    let witness = STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().witness.take());
++    drop(reset);
++    (result, witness)
++}
++
++pub(super) fn retire_at(execution: Tick, ordinary: Tick) -> Tick {
++    if execution == EXECUTION
++        && STATE.with(|slot| slot.borrow().as_ref().is_some_and(|state| state.collecting))
++    {
++        ordinary.max(RETIRE_AT)
++    } else {
++        ordinary
++    }
++}
++
++pub(super) fn record(completed: Completed, branches: &[BranchResult]) {
++    let Ok(branches) = <[BranchResult; 2]>::try_from(branches) else {
++        return;
++    };
++    STATE.with(|slot| {
++        if let Some(state) = slot.borrow_mut().as_mut().filter(|state| state.collecting) {
++            state.candidates.push((completed, branches));
++        }
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn evaluate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    original: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    original_branches: [BranchResult; 2],
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    if execution != EXECUTION
++        || observation.parts().recipient != SeatId::One
++        || scene.own.position != START
++        || stationary != Some(START)
++        || original.movement_at(execution) != MovementIntent::Direction(Direction::East)
++        || original.owner != EntityId(1)
++        || scene.own.id != original.owner
++        || original.bomb_cell != CellId::new(3, 4)
++        || original.placed_at != Tick(2_983)
++        || original.end_at != Tick(3_043)
++        || original.retire_at != RETIRE_AT
++        || !original_branches
++            .iter()
++            .all(|branch| branch.own_committed_endpoint == START)
++    {
++        return;
++    }
++    if !STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut().filter(|state| state.witness.is_none()) else {
++            return false;
++        };
++        state.collecting = true;
++        true
++    }) {
++        return;
++    }
++    let before = work.spent();
++    let search = StrategicGoal::select(observation, scene, work).and_then(|goal| {
++        super::foreign_recovery::search_scenario(
++            observation,
++            scene,
++            scenario,
++            execution,
++            goal,
++            work,
++            diagnostics,
++        )
++    });
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut().unwrap();
++        state.collecting = false;
++        let scan = u32::try_from(state.candidates.len().saturating_mul(2)).unwrap_or(u32::MAX);
++        let selected = if search.is_ok() && work.try_take(scan).is_ok() {
++            state
++                .candidates
++                .iter()
++                .copied()
++                .find(|(candidate, branches)| {
++                    candidate.proposal.intent.movement == MovementIntent::Direction(state.direction)
++                        && candidate.continuation.is_some_and(|route| {
++                            route.owner == original.owner
++                                && route.placed_at == original.placed_at
++                                && route.bomb_cell == original.bomb_cell
++                                && route.retire_at >= RETIRE_AT
++                        })
++                        && branches.iter().zip(original_branches).all(|(new, old)| {
++                            new.own_committed_endpoint != START
++                                && new.own_endpoint.cell().is_some()
++                                && new.own_endpoint.cell() != START.cell()
++                                && (new.win || !old.win)
++                                && new.own_demolition >= old.own_demolition
++                                && new.own_upgrade >= old.own_upgrade
++                        })
++                })
++        } else {
++            None
++        };
++        state.pending = selected.map(|(candidate, _)| candidate);
++        state.witness = Some(EarlyContactWitness {
++            execution,
++            direction: state.direction,
++            selected: selected.is_some(),
++            predicted_endpoints: selected
++                .map(|(_, branches)| branches.map(|branch| branch.own_endpoint)),
++            work_before: before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++pub(super) fn take(execution: Tick) -> Option<Completed> {
++    if execution != EXECUTION {
++        return None;
++    }
++    STATE.with(|slot| {
++        slot.borrow_mut()
++            .as_mut()
++            .and_then(|state| state.pending.take())
++    })
++}
+--- a/core/src/cpu/experimental/map41_east_bend_native.rs
++++ b/core/src/cpu/experimental/map41_east_bend_native.rs
+@@ -105 +105 @@
+-        ordinary
++        super::early_contact_native::retire_at(execution, ordinary)
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -11,0 +12 @@
++mod early_contact_native;
+@@ -80,0 +82,2 @@
++pub use early_contact_native::{EarlyContactWitness, with_map41_early_contact_native};
++#[doc(hidden)]
+--- a/core/src/cpu/experimental/retained_contact_native.rs
++++ b/core/src/cpu/experimental/retained_contact_native.rs
+@@ -85,0 +86 @@
++    super::early_contact_native::record(completed, branches);
+@@ -116,0 +118,11 @@
++    super::early_contact_native::evaluate(
++        observation,
++        scene,
++        scenario,
++        original,
++        execution,
++        stationary,
++        original_branches,
++        work,
++        diagnostics,
++    );
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -77,0 +78,7 @@
++        if proposal.is_ok()
++            && let Some(completed) = super::early_contact_native::take(execution_tick)
++        {
++            diagnostics.selected = Some(completed.selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(completed.proposal), completed.continuation, diagnostics);
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
+@@ -9,0 +10,3 @@
++
++#[path = "cpu_challenger_league_return_early_contact_tests.rs"]
++mod return_early_contact_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_return_early_contact_tests.rs
+@@ -0,0 +1,103 @@
++use grenadiers_core::{
++    cpu::{ManualIntent, MovementIntent, experimental::with_map41_early_contact_native},
++    game::Direction,
++};
++
++use super::*;
++
++fn replay() -> (LeagueReport, Map41SurvivalCapture) {
++    let (((result, _), _), _) = with_recovery_return_guard(|| {
++        with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41_ONE)))
++    });
++    result
++}
++
++fn stalls(report: &LeagueReport) -> u64 {
++    report.sides[0]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates
++}
++
++#[test]
++#[ignore = "native admission of the two modeled exits at the first new blocked hold"]
++fn selected_return_reserve_early_contact_native() {
++    let (control, baseline) = replay();
++    assert_eq!(control.physical_subset_fingerprint, "6d97ea4bd4308577");
++    assert_eq!(stalls(&control), 18);
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(control.running_updates, 10_800);
++    for (direction, expected_endpoint) in [(Direction::North, [5, 1]), (Direction::South, [5, 7])] {
++        let (((trial, trace), witness), decisions) = capture_stall_candidates_at(
++            &[3_040, 3_043, 3_046, 3_049, 3_052, 3_055, 3_058, 3_061],
++            || with_map41_early_contact_native(direction, replay),
++        );
++        let witness = witness.expect("known retained movement must reach the native test");
++        let first = baseline
++            .steps
++            .iter()
++            .zip(&trace.steps)
++            .find_map(|(left, right)| (left != right).then_some(right.tick));
++        let exit = trace.steps.iter().find_map(|step| {
++            (step.tick >= 3_040 && step.actors[0].alive && step.actors[0].cell != Some([5, 5]))
++                .then_some((step.tick, step.actors[0].cell))
++        });
++        let refuge = trace.steps.iter().find_map(|step| {
++            (step.tick >= 3_040
++                && step.actors[0].alive
++                && step.actors[0].cell == Some(expected_endpoint))
++            .then_some(step.tick)
++        });
++        let admitted = trace.inputs.iter().any(|entry| {
++            entry.drained_at_tick == 3_039
++                && entry.movement.as_deref() == Some(&format!("{direction:?}"))
++        });
++        let endpoints = witness.predicted_endpoints.map(|positions| {
++            positions.map(|position| position.cell().map(|cell| [cell.column, cell.row]))
++        });
++        println!(
++            "GRENADIERS_CPU_RETURN_EARLY_CONTACT={}",
++            json!({
++                "execution": witness.execution.0, "direction": format!("{:?}", witness.direction),
++                "selected": witness.selected, "firstStepDifference": first, "firstTileExit": exit,
++                "refugeArrived": refuge, "predictedEndpoints": endpoints, "admitted": admitted,
++                "workBefore": witness.work_before, "workAfter": witness.work_after,
++                "stalls": stalls(&trial), "outcome": trial.round_result,
++                "updates": trial.running_updates, "fingerprint": trial.physical_subset_fingerprint,
++                "spans": directional_spans(&trace, SeatId::One),
++                "inputs": trace.inputs.iter().filter(|input| (3_039..=3_060).contains(&input.drained_at_tick)).collect::<Vec<_>>(),
++                "decisions": super::super::super::map37_frontier_ranking::candidate_evidence(decisions.clone()),
++                "exact": trial.shadow_exact && trial.replay_exact
++            })
++        );
++        assert!(witness.selected && admitted);
++        assert!(!decisions.overflowed);
++        assert_eq!(decisions.decisions.len(), 8);
++        let replacement = &decisions.decisions[1];
++        assert_eq!(replacement.execution_tick.0, 3_043);
++        let proposal = replacement.proposal.expect("ordinary plant takes over");
++        assert_eq!(proposal.intent.manual, Some(ManualIntent::Bomb));
++        assert_eq!(
++            proposal.intent.movement,
++            MovementIntent::Direction(Direction::North)
++        );
++        assert!(
++            trace
++                .inputs
++                .iter()
++                .any(|entry| entry.drained_at_tick == 3_042 && entry.kind == "bomb")
++        );
++        assert_eq!(refuge, (direction == Direction::North).then_some(3_599));
++        assert_eq!(endpoints, Some([Some(expected_endpoint); 2]));
++        assert_eq!(first, Some(3_040));
++        assert_eq!(exit, Some((3_053, Some([5, 4]))));
++        assert_eq!(stalls(&trial), 29);
++        assert_eq!(trial.physical_subset_fingerprint, "4c51502b5d2d5766");
++        assert_eq!(trial.running_updates, 10_800);
++        assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
++        assert!(witness.work_after <= 65_536);
++        assert!(trial.shadow_exact && trial.replay_exact);
++        assert_eq!(trial.sides[0].rejected_actions, 0);
++    }
++}

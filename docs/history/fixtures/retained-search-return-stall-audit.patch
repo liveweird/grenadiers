@@ -1,0 +1,277 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -16 +16 @@
+-mod pickup_move_tests;
++pub(super) mod pickup_move_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -283,0 +284,2 @@
++#[path = "cpu_challenger_league_return_stall_audit.rs"]
++pub(in super::super) mod return_stall_audit;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_return_stall_audit.rs
+@@ -0,0 +1,256 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{Observation, ObservedActor, experimental::*},
++    game::{CellId, SeatId},
++};
++use serde_json::{Value, json};
++
++use super::*;
++use crate::game::rooms::roster_owner::cpu_challenger::AcceptedHistory;
++
++const EXECUTIONS: [u64; 11] = [
++    250, 253, 385, 1_594, 1_597, 3_040, 3_253, 3_466, 4_120, 4_189, 4_951,
++];
++const MAP41: LeagueCase = LeagueCase {
++    label: "return-stall-audit-map41-one",
++    arena_seed: 41,
++    focal_seat: SeatId::One,
++    reference: ReferenceProfile::Hard70,
++    ..CASE
++};
++
++thread_local! {
++    static CONTEXT: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CONTEXT.with(|context| *context.borrow_mut() = None);
++    }
++}
++
++pub(in super::super::super) fn observe(observation: &Observation, history: &AcceptedHistory) {
++    if EXECUTIONS
++        .binary_search(&(observation.parts().tick.0 + 1))
++        .is_err()
++    {
++        return;
++    }
++    CONTEXT.with(|context| {
++        if let Some(context) = context.borrow_mut().as_mut() {
++            context.push(observation_context(observation, history));
++        }
++    });
++}
++
++fn capture_context<T>(operation: impl FnOnce() -> T) -> (T, Vec<Value>) {
++    CONTEXT.with(|context| {
++        assert!(
++            context.borrow().is_none(),
++            "return stall context cannot nest"
++        );
++        *context.borrow_mut() = Some(Vec::with_capacity(EXECUTIONS.len()));
++    });
++    let guard = Guard;
++    let result = operation();
++    let context = CONTEXT.with(|context| context.borrow_mut().take().unwrap());
++    drop(guard);
++    (result, context)
++}
++
++#[test]
++#[ignore = "passive fixed-East reserve directional-stall audit"]
++fn selected_return_stall_audit() {
++    let (
++        (((((fixed, fixed_trace), fixed_lane), fixed_native), guard), fixed_candidates),
++        fixed_context,
++    ) = capture_context(|| {
++        capture_stall_candidates_at(&EXECUTIONS, || {
++            with_recovery_return_guard(|| {
++                with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41)))
++            })
++        })
++    });
++    let ((((frontier, frontier_trace), frontier_lane), frontier_candidates), frontier_context) =
++        capture_context(|| {
++            capture_stall_candidates_at(&EXECUTIONS, || {
++                with_frontier_lane_preference(|| evaluate(MAP41))
++            })
++        });
++    let (((plant, plant_trace), plant_candidates), plant_context) =
++        capture_context(|| capture_stall_candidates_at(&EXECUTIONS, || evaluate(MAP41)));
++
++    check(&fixed, "6d97ea4bd4308577", 18);
++    check(&frontier, "ce3eebcb170a6181", 28);
++    check(&plant, "df2c3daf4e920190", 5);
++    let fixed_spans = directional_spans(&fixed_trace, MAP41.focal_seat);
++    assert_eq!(fixed_spans.len(), 8);
++    assert_eq!(fixed_context.len(), EXECUTIONS.len());
++    assert_eq!(frontier_context.len(), EXECUTIONS.len());
++    assert_eq!(plant_context.len(), EXECUTIONS.len());
++    let first_step = first_step_divergence(&fixed_trace, &plant_trace);
++    let first_input = first_input_divergence(&fixed_trace, &plant_trace);
++    let changed_focus = changed_focus(&fixed_trace, &plant_trace);
++    println!(
++        "GRENADIERS_CPU_RETURN_STALL_AUDIT={}",
++        json!({
++            "executions":EXECUTIONS,
++            "fixed":run_evidence(&fixed, &fixed_trace, fixed_lane, fixed_candidates, fixed_context),
++            "frontier":run_evidence(&frontier, &frontier_trace, frontier_lane, frontier_candidates,
++                frontier_context),
++            "plantFirst":run_evidence(&plant, &plant_trace, Value::Null, plant_candidates,
++                plant_context),
++            "fixedNative":format!("{fixed_native:#?}"),
++            "guard":format!("{guard:#?}"),
++            "firstStepDivergenceVsPlantFirst":first_step,
++            "firstInputDivergenceVsPlantFirst":first_input,
++            "firstChangedUpdatesVsPlantFirst":first_changed_updates(&fixed_trace, &plant_trace),
++            "changedFocusVsPlantFirst":changed_focus,
++            "passiveGates":{
++                "fixedFingerprint":fixed.physical_subset_fingerprint,
++                "fixedStalls":stationary(&fixed),
++                "fixedSpanCount":fixed_spans.len(),
++            },
++        })
++    );
++}
++
++fn check(report: &LeagueReport, fingerprint: &str, expected_stalls: u64) {
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(stationary(report), expected_stalls);
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert!(report.shadow_exact && report.replay_exact);
++    assert_eq!(report.sides[MAP41.focal_seat.index()].rejected_actions, 0);
++}
++
++fn stationary(report: &LeagueReport) -> u64 {
++    report.sides[MAP41.focal_seat.index()]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates
++}
++
++fn run_evidence(
++    report: &LeagueReport,
++    trace: &Map41SurvivalCapture,
++    scope: impl std::fmt::Debug,
++    candidates: grenadiers_core::cpu::experimental::StallCandidateCapture,
++    context: Vec<Value>,
++) -> Value {
++    json!({
++        "fingerprint":report.physical_subset_fingerprint,
++        "result":report.round_result,"updates":report.running_updates,
++        "stalls":stationary(report),"shadowExact":report.shadow_exact,
++        "replayExact":report.replay_exact,"scope":format!("{scope:#?}"),
++        "spans":directional_spans(trace, MAP41.focal_seat),
++        "decisions":super::super::map37_frontier_ranking::candidate_evidence(candidates),
++        "observations":context,"physical":physical_context(trace),
++    })
++}
++
++fn physical_context(trace: &Map41SurvivalCapture) -> Value {
++    let near = |tick: u64| {
++        EXECUTIONS
++            .iter()
++            .any(|execution| tick.abs_diff(*execution) <= 2)
++    };
++    json!({
++        "steps":trace.steps.iter().filter(|step|near(step.tick)).collect::<Vec<_>>(),
++        "inputs":trace.inputs.iter().filter(|input|near(input.drained_at_tick + 1))
++            .collect::<Vec<_>>(),
++        "bombEvents":trace.steps.iter().filter(|step|near(step.tick))
++            .flat_map(|step|step.events.iter())
++            .filter(|event|event.bomb.is_some()).collect::<Vec<_>>(),
++    })
++}
++
++fn first_step_divergence(a: &Map41SurvivalCapture, b: &Map41SurvivalCapture) -> Option<u64> {
++    a.steps
++        .iter()
++        .zip(&b.steps)
++        .find_map(|(a, b)| (a != b).then_some(a.tick))
++}
++
++fn first_input_divergence(
++    a: &Map41SurvivalCapture,
++    b: &Map41SurvivalCapture,
++) -> Option<(u64, u64)> {
++    a.inputs
++        .iter()
++        .zip(&b.inputs)
++        .find_map(|(a, b)| (a != b).then_some((a.drained_at_tick, b.drained_at_tick)))
++}
++
++fn changed_focus(a: &Map41SurvivalCapture, b: &Map41SurvivalCapture) -> Vec<Value> {
++    let index = MAP41.focal_seat.index();
++    a.steps
++        .iter()
++        .zip(&b.steps)
++        .filter_map(|(a, b)| {
++            let changed = a.actors[index] != b.actors[index] || a.events != b.events;
++            (changed && EXECUTIONS.iter().any(|tick| a.tick.abs_diff(*tick) <= 2)).then(|| {
++                json!({"tick":a.tick,"fixed":a.actors[index],"plantFirst":b.actors[index],
++                "fixedEvents":a.events,"plantFirstEvents":b.events})
++            })
++        })
++        .collect()
++}
++
++fn first_changed_updates(a: &Map41SurvivalCapture, b: &Map41SurvivalCapture) -> Vec<Value> {
++    let index = MAP41.focal_seat.index();
++    a.steps
++        .iter()
++        .zip(&b.steps)
++        .skip_while(|(a, b)| a == b)
++        .take(24)
++        .map(|(a, b)| {
++            json!({"tick":a.tick,"fixed":a.actors[index],"plantFirst":b.actors[index],
++                "fixedEvents":a.events,"plantFirstEvents":b.events})
++        })
++        .collect()
++}
++
++fn observation_context(observation: &Observation, history: &AcceptedHistory) -> Value {
++    let parts = observation.parts();
++    let own = parts.actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++        _ => None,
++    });
++    let cells = own
++        .and_then(|actor| actor.position.cell())
++        .map(|center| {
++            let mut cells = Vec::new();
++            for row in center.row.saturating_sub(1)..=center.row.saturating_add(1) {
++                for column in center.column.saturating_sub(1)..=center.column.saturating_add(1) {
++                    if column >= parts.arena.width || row >= parts.arena.height {
++                        continue;
++                    }
++                    let cell = CellId::new(column, row);
++                    let terrain = parts
++                        .arena
++                        .index(cell)
++                        .and_then(|i| parts.arena.terrain.get(i));
++                    cells.push(json!({"cell":[column,row],"terrain":format!("{terrain:?}"),
++                    "softBlock":parts.arena.blocks.contains(&cell)}));
++                }
++            }
++            cells
++        })
++        .unwrap_or_default();
++    json!({
++        "observedTick":parts.tick.0,"own":own.map(|actor|json!({
++            "id":actor.id.0,"position":[actor.position.x,actor.position.y],
++            "cell":actor.position.cell().map(|cell|[cell.column,cell.row]),
++            "heading":format!("{:?}",actor.heading),"liveBombs":actor.live_bomb_count,
++        })),"terrain":cells,"bombs":format!("{:?}",parts.bombs),
++        "flames":format!("{:?}",parts.flames),
++        "history":history.admissions().iter().rev().take(6).rev().map(|row|json!({
++            "execution":row.execution_tick.0,"movement":format!("{:?}",row.movement),
++            "bomb":row.bomb_accepted})).collect::<Vec<_>>(),
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -46,0 +47,5 @@
++            observation,
++            self.boundary.history(),
++        );
++        #[cfg(test)]
++        super::lateral_recovery_development_tests::pickup_move_tests::return_stall_audit::observe(

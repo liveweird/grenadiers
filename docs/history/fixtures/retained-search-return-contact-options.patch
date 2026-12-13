@@ -1,0 +1,51 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
+@@ -9,0 +10,3 @@
++
++#[path = "cpu_challenger_league_return_contact_options_tests.rs"]
++mod return_contact_options_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_return_contact_options_tests.rs
+@@ -0,0 +1,42 @@
++use grenadiers_core::{cpu::experimental::with_timed_west_contact_recovery_probe_at, game::Tick};
++
++use super::*;
++
++#[test]
++#[ignore = "passive alternative motion at retained contacts in the reserve trial"]
++fn selected_return_reserve_contact_options() {
++    let mut counted = 0;
++    for execution in [253, 3_040, 3_253, 3_466, 4_120, 4_189, 4_951] {
++        let (((((report, _), _), _), _), witness) =
++            with_timed_west_contact_recovery_probe_at(Tick(execution), || {
++                with_recovery_return_guard(|| {
++                    with_map41_east_bend_native(|| {
++                        with_frontier_lane_preference(|| evaluate(MAP41_ONE))
++                    })
++                })
++            });
++        assert_eq!(report.physical_subset_fingerprint, "6d97ea4bd4308577");
++        assert_eq!(report.running_updates, 10_800);
++        assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++        assert!(report.shadow_exact && report.replay_exact);
++        let candidate_exits = witness.as_ref().map(|witness| {
++            assert!(witness.original_work + witness.audit_work <= 65_536);
++            witness
++                .candidates
++                .iter()
++                .filter(|candidate| {
++                    candidate
++                        .branches
++                        .iter()
++                        .all(|branch| branch.different_tile)
++                })
++                .count()
++        });
++        counted += usize::from(witness.is_some());
++        println!(
++            "GRENADIERS_CPU_RETURN_CONTACT_OPTIONS={}",
++            json!({"execution": execution, "candidateExits": candidate_exits, "witness": witness})
++        );
++    }
++    assert!(counted >= 1);
++}

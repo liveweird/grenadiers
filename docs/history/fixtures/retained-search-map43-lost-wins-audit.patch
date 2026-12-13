@@ -1,0 +1,459 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_ranking_audit_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_ranking_audit_tests.rs
+@@ -0,0 +1 @@
++use super::super::super::super::roster_runtime::RosterAction;
+@@ -27,0 +29,7 @@
++}
++
++#[path = "cpu_challenger_league_map43_lost_wins_audit_tests.rs"]
++pub(super) mod map43_lost_wins;
++
++pub(super) fn observe_action(tick: u64, seat: SeatId, action: RosterAction) {
++    map43_lost_wins::observe_action(tick, seat, action);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -13,0 +14 @@
++    pub(super) hazards: Vec<Map41HazardStep>,
+@@ -15,0 +17,2 @@
++    pub(super) arena_width: u16,
++    pub(super) terrain: Vec<String>,
+@@ -42,0 +46,2 @@
++    pub(super) bomb_capacity: u16,
++    pub(super) bomb_range: u16,
+@@ -50,0 +56 @@
++    pub(super) blocks: Vec<[u16; 2]>,
+@@ -93,0 +100 @@
++    hazards: Vec<Map41HazardStep>,
+@@ -95,0 +103,2 @@
++    arena_width: Option<u16>,
++    terrain: Option<Vec<String>>,
+@@ -103,0 +113 @@
++            hazards: Vec::new(),
+@@ -105,0 +116,2 @@
++            arena_width: None,
++            terrain: None,
+@@ -143,0 +156 @@
++            hazards: capture.hazards,
+@@ -145,0 +159,2 @@
++            arena_width: capture.arena_width.expect("captured arena width"),
++            terrain: capture.terrain.expect("captured arena terrain"),
+@@ -202,4 +217,10 @@
+-        if capture.hazard_tail.len() == HAZARD_TAIL_STEPS {
+-            capture.hazard_tail.pop_front();
+-        }
+-        capture.hazard_tail.push_back(Map41HazardStep {
++        capture.arena_width.get_or_insert(public.arena.width);
++        capture.terrain.get_or_insert_with(|| {
++            public
++                .arena
++                .terrain
++                .iter()
++                .map(|terrain| format!("{terrain:?}"))
++                .collect()
++        });
++        let hazard = Map41HazardStep {
+@@ -216 +237,12 @@
+-        });
++            blocks: public
++                .arena
++                .blocks
++                .into_iter()
++                .map(|cell| [cell.column, cell.row])
++                .collect(),
++        };
++        capture.hazards.push(hazard.clone());
++        if capture.hazard_tail.len() == HAZARD_TAIL_STEPS {
++            capture.hazard_tail.pop_front();
++        }
++        capture.hazard_tail.push_back(hazard);
+@@ -229,0 +262,2 @@
++        bomb_capacity: actor.bomb_capacity(),
++        bomb_range: actor.bomb_range(),
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_lost_wins_audit_tests.rs
+@@ -0,0 +1,376 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{cpu::experimental::with_lateral_recovery_development, game::SeatId};
++use serde::Serialize;
++
++use super::{
++    AuditCase, ReferenceProfile, RosterAction, assert_report, capture, fixed_case, optimized,
++};
++
++const DIVERGENCE_TICK: u64 = 1_327;
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct AcceptedAction {
++    tick: u64,
++    seat: &'static str,
++    kind: &'static str,
++    value: Option<String>,
++}
++
++thread_local! {
++    static ACTIONS: RefCell<Option<Vec<AcceptedAction>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIONS.with(|actions| *actions.borrow_mut() = None);
++    }
++}
++
++pub(super) fn observe_action(tick: u64, seat: SeatId, action: RosterAction) {
++    ACTIONS.with(|actions| {
++        let mut actions = actions.borrow_mut();
++        let Some(actions) = actions.as_mut() else {
++            return;
++        };
++        assert!(actions.len() < 20_000, "map43 action capture overflow");
++        let (kind, value) = match action {
++            RosterAction::Movement(direction) => ("movement", Some(format!("{direction:?}"))),
++            RosterAction::Bomb(id) => ("bomb", Some(id.to_string())),
++            RosterAction::Equipment(id) => ("equipment", Some(id.to_string())),
++            _ => ("other", Some(format!("{action:?}"))),
++        };
++        actions.push(AcceptedAction {
++            tick,
++            seat: if seat == SeatId::One { "one" } else { "two" },
++            kind,
++            value,
++        });
++    });
++}
++
++fn capture_actions<T>(operation: impl FnOnce() -> T) -> (T, Vec<AcceptedAction>) {
++    ACTIONS.with(|actions| {
++        let mut actions = actions.borrow_mut();
++        assert!(actions.is_none(), "map43 action capture cannot be nested");
++        *actions = Some(Vec::new());
++    });
++    let guard = Guard;
++    let result = operation();
++    let actions = ACTIONS.with(|actions| actions.borrow_mut().take().expect("active actions"));
++    drop(guard);
++    (result, actions)
++}
++
++#[test]
++#[ignore = "opt-in map43 lost-win terminal chronology audit"]
++fn selected_map43_lost_wins_audit() {
++    for spec in [
++        AuditCase {
++            label: "map43-seat1-hard70-terminal",
++            arena: 43,
++            seat: SeatId::One,
++            reference: ReferenceProfile::Hard70,
++            execution: DIVERGENCE_TICK,
++            baseline_fingerprint: "f5e4c9a96f1f41bf",
++            treatment_fingerprint: "c634e26b3dc9b636",
++            baseline_result: "Winner(One)",
++            treatment_result: "Draw(Timeout)",
++        },
++        AuditCase {
++            label: "map43-seat1-standard62-terminal",
++            arena: 43,
++            seat: SeatId::One,
++            reference: ReferenceProfile::Standard62,
++            execution: DIVERGENCE_TICK,
++            baseline_fingerprint: "b5d419dce9b53e96",
++            treatment_fingerprint: "590bfbfb804b102f",
++            baseline_result: "Winner(One)",
++            treatment_result: "Draw(Timeout)",
++        },
++    ] {
++        audit(spec);
++    }
++}
++
++fn audit(spec: AuditCase) {
++    let case = fixed_case(&spec);
++    let (((baseline, baseline_native), _baseline_commands), baseline_actions) =
++        capture_actions(|| optimized(|| capture(case, spec.seat)));
++    let ((((treatment, treatment_native), _treatment_commands), development), treatment_actions) =
++        capture_actions(|| {
++            with_lateral_recovery_development(|| optimized(|| capture(case, spec.seat)))
++        });
++    let baseline = baseline.expect("map43 terminal baseline");
++    let treatment = treatment.expect("map43 terminal treatment");
++    assert_report(&baseline, spec.baseline_fingerprint, spec.baseline_result);
++    assert_report(
++        &treatment,
++        spec.treatment_fingerprint,
++        spec.treatment_result,
++    );
++    let rival = if spec.seat == SeatId::One {
++        SeatId::Two
++    } else {
++        SeatId::One
++    };
++    let death_tick = baseline_native
++        .steps
++        .iter()
++        .find(|step| !step.actors[rival.index()].alive)
++        .map(|step| step.tick)
++        .expect("control rival death");
++    assert!(
++        treatment_native
++            .steps
++            .iter()
++            .all(|step| step.actors[rival.index()].alive)
++    );
++    let killer = killer_bomb(&baseline_native, rival, death_tick);
++    let placed_at = killer
++        .as_ref()
++        .and_then(|bomb| placement_tick(&baseline_native, bomb.id));
++    println!(
++        "GRENADIERS_CPU_MAP43_LOST_WINS_AUDIT={}",
++        serde_json::json!({
++            "label":spec.label,"control":compact(&baseline),"treatment":compact(&treatment),
++            "controlReportDigest":report_digest(&baseline),
++            "treatmentReportDigest":report_digest(&treatment),
++            "development":{"selected":development.selected,
++                "firstSelectedTick":development.first_selected_tick.map(|tick|tick.0)},
++            "rivalDeathTick":death_tick,"killerBomb":killer,"killerPlacedAt":placed_at,
++            "controlDeathWindow":step_window(&baseline_native,death_tick),
++            "treatmentSameWindow":step_window(&treatment_native,death_tick),
++            "controlHazards":hazard_landmarks(&baseline_native,placed_at,death_tick),
++            "treatmentHazards":hazard_landmarks(&treatment_native,placed_at,death_tick),
++            "controlActions":action_window(&baseline_actions,placed_at,death_tick),
++            "treatmentActions":action_window(&treatment_actions,placed_at,death_tick),
++            "controlRivalRecentPath":recent_path(&baseline_native,rival,death_tick),
++            "treatmentRivalRecentPath":recent_path(&treatment_native,rival,death_tick),
++            "laterClearLinePlantEpisodes":clear_line_episodes(&treatment_native,spec.seat,rival,death_tick),
++            "laterFocalBlastExposures":blast_exposures(&treatment_native,spec.seat,rival,death_tick),
++        })
++    );
++}
++
++fn compact(report: &super::LeagueReport) -> serde_json::Value {
++    let focal = if report.focal_seat == "one" { 0 } else { 1 };
++    serde_json::json!({"fingerprint":report.physical_subset_fingerprint,
++        "result":report.round_result,"runningUpdates":report.running_updates,
++        "stationary":report.sides[focal].finite_wait_metrics.as_ref().unwrap().non_exempt_stationary_updates})
++}
++
++fn report_digest(report: &super::LeagueReport) -> String {
++    let mut value = serde_json::to_value(report).unwrap();
++    let object = value.as_object_mut().unwrap();
++    object.remove("waitMetricStartCaptureTimeNanos");
++    object
++        .get_mut("queue")
++        .unwrap()
++        .as_object_mut()
++        .unwrap()
++        .remove("timeNanos");
++    for side in object.get_mut("sides").unwrap().as_array_mut().unwrap() {
++        let side = side.as_object_mut().unwrap();
++        side.remove("controllerTimeNanos");
++        side.get_mut("finiteWaitMetrics")
++            .unwrap()
++            .as_object_mut()
++            .unwrap()
++            .remove("evaluatorTimeNanos");
++    }
++    let hash = serde_json::to_vec(&value)
++        .unwrap()
++        .into_iter()
++        .fold(0xcbf29ce484222325_u64, |hash, byte| {
++            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
++        });
++    format!("{hash:016x}")
++}
++
++fn killer_bomb(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    rival: SeatId,
++    death_tick: u64,
++) -> Option<super::map41_survival_capture::Map41Bomb> {
++    let step = native.steps.iter().find(|step| step.tick == death_tick)?;
++    let eliminated = step.events.iter().any(|event| {
++        event.kind == "actorEliminated" && event.seat == Some(super::super::seat_name(rival))
++    });
++    eliminated
++        .then(|| {
++            step.events
++                .iter()
++                .find_map(|event| event.bomb.clone().filter(|_| event.kind == "bombDetonated"))
++        })
++        .flatten()
++}
++
++fn placement_tick(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    bomb_id: u32,
++) -> Option<u64> {
++    native.steps.iter().find_map(|step| {
++        step.events.iter().find_map(|event| {
++            event
++                .bomb
++                .as_ref()
++                .filter(|bomb| event.kind == "bombPlaced" && bomb.id == bomb_id)
++                .map(|_| step.tick)
++        })
++    })
++}
++
++fn step_window(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    tick: u64,
++) -> Vec<&super::map41_survival_capture::Map41SurvivalStep> {
++    native
++        .steps
++        .iter()
++        .filter(|step| {
++            (tick.saturating_sub(9)..=tick + 2).contains(&step.tick)
++                && (step.tick % 3 == 0 || !step.events.is_empty())
++        })
++        .collect()
++}
++
++fn hazard_landmarks(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    placed: Option<u64>,
++    death: u64,
++) -> Vec<&super::map41_survival_capture::Map41HazardStep> {
++    let ticks = [placed, Some(death.saturating_sub(3)), Some(death)];
++    native
++        .hazards
++        .iter()
++        .filter(|row| ticks.contains(&Some(row.tick)))
++        .collect()
++}
++
++fn action_window(
++    actions: &[AcceptedAction],
++    placed: Option<u64>,
++    death: u64,
++) -> Vec<&AcceptedAction> {
++    let placed = placed.unwrap_or(death);
++    actions
++        .iter()
++        .filter(|row| {
++            (placed.saturating_sub(3)..=placed + 6).contains(&row.tick)
++                || (death.saturating_sub(6)..=death + 2).contains(&row.tick)
++        })
++        .collect()
++}
++
++fn recent_path(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    seat: SeatId,
++    end: u64,
++) -> Vec<(u64, Option<[u16; 2]>)> {
++    let mut previous = None;
++    let mut rows = native
++        .steps
++        .iter()
++        .filter(|step| (DIVERGENCE_TICK..=end).contains(&step.tick))
++        .filter_map(|step| {
++            let cell = step.actors[seat.index()].cell;
++            (cell != previous).then(|| {
++                previous = cell;
++                (step.tick, cell)
++            })
++        })
++        .collect::<Vec<_>>();
++    rows.drain(0..rows.len().saturating_sub(12));
++    rows
++}
++
++fn clear_line_episodes(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    focal: SeatId,
++    rival: SeatId,
++    after: u64,
++) -> Vec<serde_json::Value> {
++    let mut previous = None;
++    let mut rows = Vec::new();
++    for (step, hazard) in native.steps.iter().zip(&native.hazards) {
++        let (own, other) = (step.actors[focal.index()], step.actors[rival.index()]);
++        let candidate = if step.tick > after && own.alive && other.alive {
++            own.cell.zip(other.cell)
++        } else {
++            None
++        }
++        .filter(|(from, to)| clear_line(native, *from, *to, own.bomb_range, hazard))
++        .filter(|(from, _)| {
++            hazard
++                .bombs
++                .iter()
++                .filter(|bomb| bomb.owner == own.id)
++                .count()
++                < usize::from(own.bomb_capacity)
++                && !hazard.bombs.iter().any(|bomb| bomb.cell == *from)
++        });
++        if candidate != previous {
++            if let Some((from, to)) = candidate {
++                if rows.len() < 8 {
++                    rows.push(serde_json::json!({
++                "tick":step.tick,"focalCell":from,"rivalCell":to,"range":own.bomb_range}));
++                }
++            }
++            previous = candidate;
++        }
++    }
++    rows
++}
++
++fn clear_line(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    from: [u16; 2],
++    to: [u16; 2],
++    range: u16,
++    hazard: &super::map41_survival_capture::Map41HazardStep,
++) -> bool {
++    let (dc, dr) = (
++        i32::from(to[0]) - i32::from(from[0]),
++        i32::from(to[1]) - i32::from(from[1]),
++    );
++    if dc != 0 && dr != 0 {
++        return false;
++    }
++    let distance = dc.unsigned_abs() + dr.unsigned_abs();
++    if distance == 0 || distance > u32::from(range) {
++        return false;
++    }
++    let step = [dc.signum(), dr.signum()];
++    (1..=distance).all(|offset| {
++        let cell = [
++            (i32::from(from[0]) + step[0] * offset as i32) as u16,
++            (i32::from(from[1]) + step[1] * offset as i32) as u16,
++        ];
++        let index = usize::from(cell[1]) * usize::from(native.arena_width) + usize::from(cell[0]);
++        native
++            .terrain
++            .get(index)
++            .is_some_and(|terrain| terrain == "Floor")
++            && !hazard.blocks.contains(&cell)
++    })
++}
++
++fn blast_exposures(
++    native: &super::map41_survival_capture::Map41SurvivalCapture,
++    focal: SeatId,
++    rival: SeatId,
++    after: u64,
++) -> Vec<serde_json::Value> {
++    let focal_id = native.steps[0].actors[focal.index()].id;
++    native.steps.iter().zip(&native.hazards).filter(|(step,_)|step.tick>after)
++        .flat_map(|(step,hazard)| step.events.iter().filter_map(move |event| event.bomb.as_ref()
++            .filter(|bomb|event.kind=="bombDetonated"&&bomb.owner==focal_id).map(|bomb|{
++                let rival_cell=step.actors[rival.index()].cell;
++                serde_json::json!({"tick":step.tick,"bomb":bomb,"rivalCell":rival_cell,
++                    "rivalInFlame":rival_cell.is_some_and(|cell|hazard.flames.iter().any(|flame|flame.cell==cell)),
++                    "events":step.events})}))).take(12).collect()
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -35,0 +36,6 @@
++                #[cfg(test)]
++                super::lateral_ranking_audit_tests::observe_action(
++                    shadow.runtime().lifecycle().tick().0,
++                    seat,
++                    action,
++                );

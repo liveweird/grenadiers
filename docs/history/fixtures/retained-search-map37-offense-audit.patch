@@ -1,0 +1,104 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -9,0 +10,3 @@
++
++#[path = "cpu_challenger_league_map37_offense_audit.rs"]
++mod map37_offense_audit;
+@@ -103,0 +107,11 @@
++    with_strongest(|| {
++        run(case, super::LEAGUE_UPDATE_CAP).expect("fixed lateral recovery development case")
++    })
++}
++
++fn with_strongest<T>(
++    operation: impl FnOnce() -> T,
++) -> (
++    T,
++    grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary,
++) {
+@@ -110,4 +124 @@
+-                            with_lateral_recovery_development(|| {
+-                                run(case, super::LEAGUE_UPDATE_CAP)
+-                                    .expect("fixed lateral recovery development case")
+-                            })
++                            with_lateral_recovery_development(operation)
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
+@@ -0,0 +1,77 @@
++use grenadiers_core::{cpu::experimental::with_ordinary_root_development, game::SeatId};
++use serde_json::{Value, json};
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport,
++    map41_survival_capture::{Map41SurvivalCapture, capture},
++    run_with_diagnostics,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, run_strongest, with_strongest};
++
++const CASE: LeagueCase = LeagueCase {
++    label: "map37-reactive-offense-audit",
++    arena_seed: 37,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::Two,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[test]
++#[ignore = "bounded native audit of a map37 Search draw and Hard70 win"]
++fn selected_map37_seat_two_reactive_offense_audit() {
++    let ((hard, _), hard_trace) = capture(CASE.focal_seat, || {
++        run_strongest(LeagueCase {
++            focal: Focal::Hard70,
++            ..CASE
++        })
++    });
++    let (((search, _), _), search_trace) = capture(CASE.focal_seat, || {
++        with_ordinary_root_development(|| {
++            with_strongest(|| run_with_diagnostics(CASE, LEAGUE_UPDATE_CAP, 80).unwrap())
++        })
++    });
++    assert_eq!(hard.physical_subset_fingerprint, "6a8903371e686096");
++    assert_eq!(search.physical_subset_fingerprint, "339a128376c058e0");
++    assert_eq!(hard.spawns, search.spawns);
++    for report in [&hard, &search] {
++        assert!(report.terminal && !report.censored);
++        super::move_progress_development_tests::assert_ordinary(report);
++    }
++    let decisive = hard_trace
++        .steps
++        .iter()
++        .find(|step| step.events.iter().any(|event| event.kind == "roundEnded"))
++        .expect("Hard70 wins naturally")
++        .tick;
++    println!(
++        "GRENADIERS_CPU_MAP37_OFFENSE_AUDIT={}",
++        json!({
++            "hard70": audit(&hard, &hard_trace, decisive),
++            "search": audit(&search, &search_trace, decisive),
++            "hard70TerminalHazardTail": hard_trace.hazard_tail,
++            "hard70TerminalTick": decisive,
++        })
++    );
++}
++
++fn audit(report: &LeagueReport, native: &Map41SurvivalCapture, decisive: u64) -> Value {
++    let events = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .collect::<Vec<_>>();
++    let window = native
++        .steps
++        .iter()
++        .filter(|step| (decisive.saturating_sub(240)..=decisive).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let admitted = native
++        .inputs
++        .iter()
++        .filter(|input| (decisive.saturating_sub(241)..decisive).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    json!({"report": report, "events": events, "decisiveTimeWindow": window, "focalWindowInputs": admitted})
++}

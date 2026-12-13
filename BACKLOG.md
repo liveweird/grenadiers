@@ -141,8 +141,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     different Search decision at 1794. The [candidate trace](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#candidate-checks-around-the-map-17-divergence)
     attributes the later choice to a completed demolition plan against
     Hard70 and exhausted certification work against Standard62. Close
-    this map-specific branch. Compare the earlier map-23 choice and its
-    control's winning sequence with the established map-17 and map-31 gains.
+    this map-specific branch. The [map-23 score audit](docs/history/cpu-frontier-late-turn-filters-2026-12-13.md#the-lost-map-23-win-and-two-positive-controls)
+    confirms both first-plant openings are used and Search wins the
+    control with the later column-13 attack. Preserve the supported
+    opening choice under the established criteria.
     The [map-17 seat-One stall trace](docs/history/cpu-map17-structural-stalls-2026-12-13.md)
     finds repeated north and south recovery into blocked tiles at `(3, 1)`
     while both lateral neighbors are open. Inspect the completed sideways

@@ -1,0 +1,56 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_move_progress_development_tests.rs
+@@ -82,0 +83,53 @@
++
++const MATCHED_RESOURCE_UPDATE_CAP: u64 = 1_200;
++
++#[test]
++#[ignore = "opt-in fixed-case matched resource capture"]
++fn matched_resource_retained_control_map_11() {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedControl, || {
++        run_matched_resource(Focal::Search);
++    });
++}
++
++#[test]
++#[ignore = "opt-in fixed-case matched resource capture"]
++fn matched_resource_combined_candidate_map_11() {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        let _ = with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            run_matched_resource(Focal::Search)
++        });
++    });
++}
++
++#[test]
++#[ignore = "opt-in fixed-case matched resource capture"]
++fn matched_resource_authentic_hard70_map_11() {
++    run_matched_resource(Focal::Hard70);
++}
++
++fn run_matched_resource(focal: Focal) {
++    let report = run(
++        LeagueCase {
++            label: match focal {
++                Focal::Search => "development-search",
++                Focal::Hard70 => "development-hard70",
++            },
++            arena_seed: 11,
++            simulation_seed: 101,
++            focal_seed: 47,
++            reference_seed: 31,
++            focal,
++            focal_seat: SeatId::One,
++            reference: ReferenceProfile::Hard70,
++        },
++        MATCHED_RESOURCE_UPDATE_CAP,
++    )
++    .expect("fixed matched resource case");
++    assert_eq!(report.running_updates, MATCHED_RESOURCE_UPDATE_CAP);
++    assert!(!report.terminal && report.censored && report.round_result.is_none());
++    assert_ordinary(&report);
++    println!(
++        "GRENADIERS_CPU_RESOURCE_MATCHED={}",
++        serde_json::to_string(&report).unwrap()
++    );
++}

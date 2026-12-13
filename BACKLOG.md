@@ -129,8 +129,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [map-23 process sample](docs/history/cpu-rival-stop-resource-sample-2026-12-13.md)
     compares the incremental rival-stop check in the exact development binary
     across identical physical trajectories. Wall time varies more between
-    repetitions than between modes. The sample leaves per-seat and live
-    baseline resource parity unresolved.
+    repetitions than between modes. The [matched map-11 sample](docs/history/cpu-matched-resource-2026-12-13.md)
+    adds native Hard70 to the comparison. The three modes share the executable,
+    schedule conditions and update count. Production worker load and numerical
+    acceptance remain open.
     Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only

@@ -1,0 +1,390 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver.rs
+@@ -37,0 +38,2 @@
++#[path = "cpu_challenger_league_paced_driver_cohort.rs"]
++mod cohort;
+@@ -51,0 +54 @@
++    experienced_window: Duration,
+@@ -77 +80 @@
+-    let mut run = Run::new(&planner).unwrap();
++    let mut run = Run::new(&planner, 90_001).unwrap();
+@@ -144 +147 @@
+-    fn new(planner: &CpuPlanner) -> Result<Self, String> {
++    fn new(planner: &CpuPlanner, registry_serial: u64) -> Result<Self, String> {
+@@ -154,0 +158 @@
++        runtime.set_registry_serial_for_test(registry_serial);
+@@ -203,0 +208 @@
++        let pace_started = Instant::now();
+@@ -270,0 +276 @@
++        self.timing.experienced_window = pace_started.elapsed();
+@@ -319,53 +325,2 @@
+-    fn finish(mut self) -> Result<Value, String> {
+-        let (search, search_metrics) = self.search.finish();
+-        for cpu in &mut self.driver.cpus {
+-            cpu.cancel();
+-        }
+-        assert!(self.driver.cpus.iter().all(|cpu| !cpu.has_pending()));
+-        let operation_count = self.operations.len();
+-        let mut actions = trace::ActionCounts::default();
+-        trace::record_operations(
+-            &mut self.shadow,
+-            CASE,
+-            &mut self.sides,
+-            &mut actions,
+-            self.operations,
+-        )?;
+-        let actual = self.driver.runtime.replay_inspection();
+-        assert_eq!(self.shadow.runtime().replay_inspection(), actual);
+-        self.shadow.verify(&actual)?;
+-        assert_eq!(actions.cpu, 0);
+-        let state = &actual.simulation.as_ref().unwrap().state;
+-        assert!(
+-            actions.human > 0
+-                && search_metrics.movement_admitted > 0
+-                && self.sides[1].movement_admitted > 0
+-        );
+-        assert_eq!(
+-            self.timing.pre_step_lag.len() as u64,
+-            state.running_updates()
+-        );
+-        Ok(json!({
+-            "shadowExact": true,
+-            "replayExact": true,
+-            "runningUpdates": state.running_updates(),
+-            "roundResult": state.result().map(|result| format!("{result:?}")),
+-            "physicalSubsetFingerprint": format!("{:016x}", self.trajectory),
+-            "recordedOperations": operation_count,
+-            "typedHumanActions": actions.human,
+-            "typedCpuActions": actions.cpu,
+-            "movementAdmissions": [search_metrics.movement_admitted, self.sides[1].movement_admitted],
+-            "bombAdmissions": [search_metrics.bombs_admitted, self.sides[1].bombs_admitted],
+-            "bombsPlaced": self.sides.each_ref().map(|metrics| metrics.bombs_placed),
+-            "bombsDetonated": self.sides.each_ref().map(|metrics| metrics.bombs_detonated),
+-            "aliveAtOwnDetonation": self.sides.each_ref().map(|metrics| metrics.alive_at_detonation),
+-            "stationaryUpdates": self.sides.each_ref().map(|metrics| metrics.raw_stationary_updates),
+-            "preStepLag": measurement::summary_ns(&self.timing.pre_step_lag),
+-            "publicationSeenLag": measurement::summary_ns(&self.timing.publication_lag),
+-            "searchService": measurement::summary_ns(&self.timing.search_service),
+-            "driverTick": measurement::summary_ns(&self.timing.driver_tick),
+-            "traceAppend": measurement::summary_ns(&self.timing.trace_append),
+-            "searchPublicationPrepare": measurement::summary_ns(&self.timing.publication_prepare),
+-            "maxObservedFrameBytes": self.timing.max_frame_bytes,
+-            "search": search,
+-        }))
++    fn finish(self) -> Result<Value, String> {
++        cohort::finish_one(self)
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
+@@ -0,0 +1,296 @@
++use std::time::Duration;
++
++use serde_json::{Value, json};
++use tokio::{
++    task::JoinHandle,
++    time::{Instant, sleep_until, timeout},
++};
++
++use super::super::super::search_side::paced_worker::PacedSearchReport;
++use super::{
++    CASE, CLEANUP_WINDOW, EvaluationRecording, Pace, RUNNING_WINDOW, Run, SideMetrics, measurement,
++    replay_v43, tick_deadline, trace,
++};
++use crate::game::rooms::cpu::{CpuPlanner, PumpReport};
++
++const START_LEAD: Duration = Duration::from_millis(100);
++const REGISTRY_BASE: u64 = 92_000;
++
++struct StoppedRun {
++    driver: super::Driver,
++    shadow: replay_v43::RecordingRosterRuntime,
++    operations: Vec<super::EvaluationOperation>,
++    sides: [SideMetrics; 2],
++    trajectory: u64,
++    timing: Pace,
++    search: PacedSearchReport,
++    search_metrics: SideMetrics,
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "one paced Driver sharing exactly two native CPU workers"]
++async fn selected_native_load_one_room() {
++    selected_arm(1).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight paced Drivers sharing exactly two native CPU workers"]
++async fn selected_native_load_eight_rooms() {
++    selected_arm(8).await;
++}
++
++async fn selected_arm(rooms: usize) {
++    measurement::require_release();
++    let arm = measure_arm(rooms).await.unwrap();
++    measurement::emit(
++        "paced-applied-search-room-load",
++        json!({
++            "case": CASE.label,
++            "arenaSeed": CASE.arena_seed,
++            "simulationSeed": CASE.simulation_seed,
++            "controllerSeeds": [CASE.focal_seed, CASE.reference_seed],
++            "schedulerThreads": 2,
++            "nativeCpuWorkers": 2,
++            "runningWindowMs": RUNNING_WINDOW.as_millis(),
++            "arm": arm,
++        }),
++    );
++}
++
++async fn measure_arm(room_count: usize) -> Result<Value, String> {
++    let planner = CpuPlanner::new().map_err(|()| "start shared native planner".to_owned())?;
++    let mut runs = Vec::with_capacity(room_count);
++    for index in 0..room_count {
++        runs.push(Run::new(
++            &planner,
++            REGISTRY_BASE + u64::try_from(room_count * 100 + index).unwrap(),
++        )?);
++    }
++    let initial_tick = runs[0].driver.runtime.lifecycle().tick();
++    assert!(
++        runs.iter()
++            .all(|run| run.driver.runtime.lifecycle().tick() == initial_tick)
++    );
++    let synchronized_start = Instant::now() + START_LEAD;
++    let clock_offset = tick_deadline(synchronized_start, initial_tick.0) - synchronized_start;
++    let clock_epoch = synchronized_start - clock_offset;
++    let cutoff = synchronized_start + RUNNING_WINDOW;
++    let handles = runs
++        .into_iter()
++        .map(|mut run| {
++            tokio::spawn(async move {
++                sleep_until(synchronized_start).await;
++                run.pace(clock_epoch, cutoff).await?;
++                Ok::<Run, String>(run)
++            })
++        })
++        .collect::<Vec<_>>();
++    let paced_started = Instant::now();
++    let runs = join_all(handles).await?;
++    let paced_elapsed = paced_started.elapsed();
++
++    let close_started = Instant::now();
++    let stopped = runs.into_iter().map(stop).collect::<Vec<_>>();
++    let native = timeout(
++        CLEANUP_WINDOW,
++        tokio::task::spawn_blocking(move || planner.join_and_trace_for_test()),
++    )
++    .await
++    .map_err(|_| "shared workers exceeded cleanup window".to_owned())?
++    .map_err(|error| format!("shared worker join failed: {error}"))?;
++    let close_workers = close_started.elapsed();
++    reconcile_native(&native, &stopped);
++
++    let replay_started = Instant::now();
++    let room_reports = stopped
++        .into_iter()
++        .map(StoppedRun::verify)
++        .collect::<Result<Vec<_>, _>>()?;
++    let replay_verification = replay_started.elapsed();
++    Ok(arm_report(
++        room_count,
++        paced_elapsed,
++        close_workers,
++        replay_verification,
++        native,
++        room_reports,
++    ))
++}
++
++async fn join_all(handles: Vec<JoinHandle<Result<Run, String>>>) -> Result<Vec<Run>, String> {
++    let mut runs = Vec::with_capacity(handles.len());
++    let mut first_error = None;
++    for handle in handles {
++        match handle.await {
++            Ok(Ok(run)) => runs.push(run),
++            Ok(Err(error)) => {
++                first_error.get_or_insert(error);
++            }
++            Err(error) => {
++                first_error.get_or_insert(format!("paced room task failed: {error}"));
++            }
++        };
++    }
++    first_error.map_or(Ok(runs), Err)
++}
++
++fn stop(mut run: Run) -> StoppedRun {
++    let (search, search_metrics) = run.search.finish();
++    for cpu in &mut run.driver.cpus {
++        cpu.cancel();
++    }
++    assert!(run.driver.cpus.iter().all(|cpu| !cpu.has_pending()));
++    run.driver.cpus.clear();
++    StoppedRun {
++        driver: run.driver,
++        shadow: run.shadow,
++        operations: run.operations,
++        sides: run.sides,
++        trajectory: run.trajectory,
++        timing: run.timing,
++        search,
++        search_metrics,
++    }
++}
++
++pub(super) fn finish_one(run: Run) -> Result<Value, String> {
++    stop(run).verify()
++}
++
++impl StoppedRun {
++    fn verify(mut self) -> Result<Value, String> {
++        let registry_serial = self.driver.runtime.identity().registry_serial;
++        let operation_count = self.operations.len();
++        let mut actions = trace::ActionCounts::default();
++        trace::record_operations(
++            &mut self.shadow,
++            CASE,
++            &mut self.sides,
++            &mut actions,
++            self.operations,
++        )?;
++        let actual = self.driver.runtime.replay_inspection();
++        assert_eq!(self.shadow.runtime().replay_inspection(), actual);
++        self.shadow.verify(&actual)?;
++        assert_eq!(actions.cpu, 0);
++        let state = &actual.simulation.as_ref().unwrap().state;
++        assert!(
++            actions.human > 0
++                && self.search_metrics.movement_admitted > 0
++                && self.sides[1].movement_admitted > 0
++        );
++        assert_eq!(
++            self.timing.pre_step_lag.len() as u64,
++            state.running_updates()
++        );
++        Ok(json!({
++            "registrySerial": registry_serial,
++            "shadowExact": true,
++            "replayExact": true,
++            "experiencedWindowMs": self.timing.experienced_window.as_millis(),
++            "earlyTerminal": state.result().is_some(),
++            "runningUpdates": state.running_updates(),
++            "roundResult": state.result().map(|result| format!("{result:?}")),
++            "physicalSubsetFingerprint": format!("{:016x}", self.trajectory),
++            "recordedOperations": operation_count,
++            "typedHumanActions": actions.human,
++            "typedCpuActions": actions.cpu,
++            "movementAdmissions": [self.search_metrics.movement_admitted, self.sides[1].movement_admitted],
++            "bombAdmissions": [self.search_metrics.bombs_admitted, self.sides[1].bombs_admitted],
++            "bombsPlaced": self.sides.each_ref().map(|metrics| metrics.bombs_placed),
++            "bombsDetonated": self.sides.each_ref().map(|metrics| metrics.bombs_detonated),
++            "aliveAtOwnDetonation": self.sides.each_ref().map(|metrics| metrics.alive_at_detonation),
++            "stationaryUpdates": self.sides.each_ref().map(|metrics| metrics.raw_stationary_updates),
++            "preStepLag": measurement::summary_ns(&self.timing.pre_step_lag),
++            "publicationSeenLag": measurement::summary_ns(&self.timing.publication_lag),
++            "searchService": measurement::summary_ns(&self.timing.search_service),
++            "driverTick": measurement::summary_ns(&self.timing.driver_tick),
++            "traceAppend": measurement::summary_ns(&self.timing.trace_append),
++            "searchPublicationPrepare": measurement::summary_ns(&self.timing.publication_prepare),
++            "maxObservedFrameBytes": self.timing.max_frame_bytes,
++            "search": self.search,
++        }))
++    }
++}
++
++fn reconcile_native(native: &PumpReport, stopped: &[StoppedRun]) {
++    assert_eq!(
++        native.dequeued,
++        native.delivered + native.cancelled + native.failed + native.dropped
++    );
++    assert_eq!(
++        native.search_dequeued,
++        native.search_delivered
++            + native.search_cancelled
++            + native.search_failed
++            + native.search_dropped
++    );
++    let submitted = stopped.iter().map(|run| run.search.submitted).sum::<u64>();
++    assert_eq!(native.search_dequeued as u64, submitted);
++    assert_eq!(native.search_work.len(), native.search_dequeued);
++    assert!(native.search_work.iter().all(|work| *work <= 65_536));
++    for run in stopped {
++        assert_eq!(run.search.samples.len() as u64, run.search.timely);
++        assert!(run.search.committed <= run.search.timely);
++        assert!(run.search.retained_renewals <= run.search.committed);
++        assert_eq!(
++            run.search.submitted,
++            run.search.timely
++                + run.search.discarded_results
++                + run.search.cancelled_sender
++                + u64::from(run.search.mailbox_open_at_finish)
++        );
++    }
++}
++
++fn arm_report(
++    rooms: usize,
++    paced: Duration,
++    close: Duration,
++    replay: Duration,
++    native: PumpReport,
++    room_reports: Vec<Value>,
++) -> Value {
++    let search_work = native
++        .search_work
++        .iter()
++        .copied()
++        .map(u64::from)
++        .sum::<u64>();
++    let aggregate = |field: &str| {
++        room_reports
++            .iter()
++            .map(|room| room["search"][field].as_u64().unwrap_or(0))
++            .sum::<u64>()
++    };
++    json!({
++        "rooms": rooms,
++        "synchronizedStartLeadMs": START_LEAD.as_millis(),
++        "pacedElapsedMs": paced.as_millis(),
++        "closeWorkersMs": close.as_millis(),
++        "replayVerificationMs": replay.as_millis(),
++        "nativeJobs": {"dequeued": native.dequeued, "delivered": native.delivered,
++            "cancelled": native.cancelled, "failed": native.failed, "dropped": native.dropped},
++        "searchJobs": {"dequeued": native.search_dequeued, "delivered": native.search_delivered,
++            "cancelled": native.search_cancelled, "failed": native.search_failed,
++            "dropped": native.search_dropped, "chargedWorkAllDequeued": search_work,
++            "largestChargedWork": native.search_work.iter().max()},
++        "aggregate": {"submitted": aggregate("submitted"),
++            "queueDenied": aggregate("queueDenied"),
++            "blockedByMailbox": aggregate("blockedByMailbox"),
++            "timely": aggregate("timely"),
++            "committed": aggregate("committed"),
++            "retainedRenewals": aggregate("retainedRenewals"),
++            "partialPlants": aggregate("partialPlants"),
++            "resultChargedWork": aggregate("resultChargedWork"),
++            "missedPreStep": aggregate("missedPreStep"),
++            "discardedResults": aggregate("discardedResults"),
++            "cancelledSender": aggregate("cancelledSender"),
++            "shutdownCancelPending": aggregate("shutdownCancelPending"),
++            "mailboxesOpenAtFinish": room_reports.iter().filter(|room| room["search"]["mailboxOpenAtFinish"].as_bool() == Some(true)).count(),
++            "typedHumanActions": room_reports.iter().map(|room| room["typedHumanActions"].as_u64().unwrap()).sum::<u64>(),
++            "searchMovementAdmissions": room_reports.iter().map(|room| room["movementAdmissions"][0].as_u64().unwrap()).sum::<u64>(),
++            "searchBombAdmissions": room_reports.iter().map(|room| room["bombAdmissions"][0].as_u64().unwrap()).sum::<u64>()},
++        "roomReports": room_reports,
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_tests.rs
+@@ -13 +13 @@
+-    let mut run = Run::new(&planner).unwrap();
++    let mut run = Run::new(&planner, 91_001).unwrap();
+@@ -73 +73 @@
+-    let mut run = Run::new(&planner).unwrap();
++    let mut run = Run::new(&planner, 91_002).unwrap();
+--- a/server/src/game/rooms/roster_runtime/owner_helpers.rs
++++ b/server/src/game/rooms/roster_runtime/owner_helpers.rs
+@@ -20,0 +21,5 @@
++    }
++
++    #[cfg(test)]
++    pub(in crate::game::rooms) fn set_registry_serial_for_test(&mut self, registry_serial: u64) {
++        self.identity.registry_serial = registry_serial;

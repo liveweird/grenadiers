@@ -55,7 +55,9 @@ Search with a per-result barrier. The candidate's paced, applied workload
 remains the subject of the runtime acceptance decision. The [paced Driver experiment](../history/cpu-paced-search-worker-2026-12-13.md)
 samples ordinary Search and Hard70 application on one shared pool during one
 supported two-seat match. Its Driver timing excludes the production owner command
-loop, registry and sockets.
+loop, registry and sockets. The [paced room-load comparison](../history/cpu-paced-search-room-load-2026-12-13.md)
+runs one and eight such matches on a pair of shared workers in separate
+fresh processes from the same executable.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

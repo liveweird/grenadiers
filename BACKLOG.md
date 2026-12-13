@@ -104,7 +104,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [general guard screen](docs/history/cpu-recovery-return-screen-2026-12-13.md)
     preserves the legitimate map 17 plant and the four control traces. It
     reaches only 40 stalls in the map 41 East bend replay because the third
-    replacement exhausts the budget. Keep the control for broader comparisons.
+    replacement exhausts the budget. The [one-unit reserve replay](docs/history/cpu-recovery-return-reserve-2026-12-13.md)
+    keeps East through all four returns, reaches 18 stalls and preserves the
+    map 17 plant. Keep the control for broader comparisons until the candidate
+    meets the plant-first limit of six stalls.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

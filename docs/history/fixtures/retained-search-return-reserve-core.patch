@@ -1,0 +1,247 @@
+--- a/core/src/cpu/experimental/recovery_return_guard.rs
++++ b/core/src/cpu/experimental/recovery_return_guard.rs
+@@ -9 +9 @@
+-    RecoveryReturnGuardEvent, RecoveryReturnGuardReason, RecoveryReturnGuardSummary,
++    ContactProof, RecoveryReturnGuardEvent, RecoveryReturnGuardReason, RecoveryReturnGuardSummary,
+@@ -19,20 +19,10 @@
+-struct ContactProof {
+-    authority: MemoryKey,
+-    entity: EntityId,
+-    execution: Tick,
+-    contact: Position,
+-    old: EscapeContinuation,
+-    direction: Direction,
+-}
+-
+-#[derive(Clone, Copy)]
+-struct Active {
+-    authority: MemoryKey,
+-    entity: EntityId,
+-    admitted_at: Tick,
+-    contact: Position,
+-    blocked_cell: CellId,
+-    blocked_index: usize,
+-    continuation: EscapeContinuation,
+-    screen_cell: Option<CellId>,
+-    renewal_proven_at: Option<Tick>,
++pub(super) struct Active {
++    pub(super) authority: MemoryKey,
++    pub(super) entity: EntityId,
++    pub(super) admitted_at: Tick,
++    pub(super) contact: Position,
++    pub(super) blocked_cell: CellId,
++    pub(super) blocked_index: usize,
++    pub(super) continuation: EscapeContinuation,
++    pub(super) screen_cell: Option<CellId>,
++    pub(super) renewal_proven_at: Option<Tick>,
+@@ -55,0 +46 @@
++        super::recovery_return_reserve::clear();
+@@ -68,0 +60 @@
++    super::recovery_return_reserve::begin();
+@@ -71 +63,2 @@
+-    let summary = STATE.with(|state| state.borrow_mut().take().unwrap().summary);
++    let mut summary = STATE.with(|state| state.borrow_mut().take().unwrap().summary);
++    super::recovery_return_reserve::finish(&mut summary);
+@@ -89,0 +83 @@
++    super::recovery_return_reserve::begin_decision();
+@@ -101,0 +96,10 @@
++}
++
++pub(super) fn reservable_active() -> Option<Active> {
++    STATE.with(|state| {
++        let borrowed = state.borrow();
++        let state = borrowed.as_ref()?;
++        (state.summary.events.len() < EVENT_CAP)
++            .then_some(state.active)
++            .flatten()
++    })
+@@ -276,0 +281 @@
++    super::recovery_return_reserve::note_keep(renewed.execution_tick, kept);
+--- a/core/src/cpu/experimental/recovery_return_guard_types.rs
++++ b/core/src/cpu/experimental/recovery_return_guard_types.rs
+@@ -2,0 +3,12 @@
++
++use super::EscapeContinuation;
++
++#[derive(Clone, Copy)]
++pub(super) struct ContactProof {
++    pub(super) authority: MemoryKey,
++    pub(super) entity: EntityId,
++    pub(super) execution: Tick,
++    pub(super) contact: Position,
++    pub(super) old: EscapeContinuation,
++    pub(super) direction: Direction,
++}
+@@ -47,0 +60,6 @@
++    pub reservation_uses: u32,
++    pub reservation_unused: u32,
++    pub reservation_at_limit: u32,
++    pub reservation_keep_interactions: u32,
++    pub reservation_keeps: u32,
++    pub reservation_released: u32,
+--- /dev/null
++++ b/core/src/cpu/experimental/recovery_return_reserve.rs
+@@ -0,0 +1,163 @@
++use std::cell::RefCell;
++
++use crate::cpu::{MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::recovery_return_guard_types::RecoveryReturnGuardSummary;
++use super::scene::TacticalScene;
++use super::{EscapeContinuation, Proposal};
++
++#[derive(Clone, Copy)]
++struct Decision {
++    execution: Tick,
++    kept: bool,
++}
++
++#[derive(Default)]
++struct State {
++    uses: u32,
++    unused: u32,
++    at_limit: u32,
++    keep_interactions: u32,
++    keeps: u32,
++    released: u32,
++    decision: Option<Decision>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub(super) fn begin() {
++    STATE.with(|state| {
++        assert!(state.borrow().is_none(), "return reserve cannot nest");
++        *state.borrow_mut() = Some(State::default());
++    });
++}
++
++pub(super) fn clear() {
++    STATE.with(|state| *state.borrow_mut() = None);
++}
++
++pub(super) fn begin_decision() {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            release_current(state);
++        }
++    });
++}
++
++pub(super) fn finish(summary: &mut RecoveryReturnGuardSummary) {
++    let mut state = STATE
++        .with(|state| state.borrow_mut().take())
++        .unwrap_or_default();
++    release_current(&mut state);
++    summary.reservation_uses = state.uses;
++    summary.reservation_unused = state.unused;
++    summary.reservation_at_limit = state.at_limit;
++    summary.reservation_keep_interactions = state.keep_interactions;
++    summary.reservation_keeps = state.keeps;
++    summary.reservation_released = state.released;
++}
++
++pub(super) fn with_reserve<T>(
++    execution: Tick,
++    authorized: bool,
++    work: &mut WorkBudget,
++    operation: impl FnOnce(&mut WorkBudget) -> T,
++) -> T {
++    if !authorized || work.remaining() == 0 || !enabled() {
++        return operation(work);
++    }
++    let initial = work.spent();
++    let mut lent = WorkBudget::new(work.limit() - 1);
++    lent.try_take(initial)
++        .expect("one-unit reserve requires remaining allowance");
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            state.uses = state.uses.saturating_add(1);
++            state.decision = Some(Decision {
++                execution,
++                kept: false,
++            });
++        }
++    });
++    let result = operation(&mut lent);
++    let consumed = lent
++        .spent()
++        .checked_sub(initial)
++        .expect("reserved search preserves absolute spent work");
++    work.try_take(consumed)
++        .expect("reserved search cannot exceed original allowance");
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            if lent.exhausted() {
++                state.at_limit = state.at_limit.saturating_add(1);
++            } else {
++                state.unused = state.unused.saturating_add(1);
++            }
++        }
++    });
++    result
++}
++
++pub(super) fn authorized(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: EscapeContinuation,
++    renewed: Proposal,
++) -> bool {
++    let Some(active) = super::recovery_return_guard::reservable_active() else {
++        return false;
++    };
++    key(observation) == active.authority
++        && scene.own.id == active.entity
++        && original == active.continuation
++        && renewed.execution_tick.0 > active.admitted_at.0
++        && renewed.intent.manual.is_none()
++        && matches!(renewed.intent.movement, MovementIntent::Direction(_))
++        && active.renewal_proven_at == Some(renewed.execution_tick)
++        && scene.own.position != active.contact
++        && observation.parts().arena.blocks.get(active.blocked_index) == Some(&active.blocked_cell)
++        && !active
++            .screen_cell
++            .is_some_and(|cell| scene.own.position.cell() != Some(cell))
++}
++
++pub(super) fn note_keep(execution: Tick, kept: bool) {
++    STATE.with(|state| {
++        let mut borrowed = state.borrow_mut();
++        let Some(state) = borrowed.as_mut() else {
++            return;
++        };
++        let Some(mut decision) = state.decision else {
++            return;
++        };
++        if decision.execution != execution {
++            return;
++        }
++        decision.kept = kept;
++        state.decision = Some(decision);
++        state.keep_interactions = state.keep_interactions.saturating_add(1);
++        if kept {
++            state.keeps = state.keeps.saturating_add(1);
++        }
++    });
++}
++
++fn release_current(state: &mut State) {
++    if state.decision.take().is_some_and(|decision| !decision.kept) {
++        state.released = state.released.saturating_add(1);
++    }
++}
++
++fn enabled() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++fn key(observation: &Observation) -> MemoryKey {
++    MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    }
++}

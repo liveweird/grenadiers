@@ -1,0 +1,249 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -48,0 +49 @@
++mod recovery_return_reserve;
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -115,19 +115,31 @@
+-            && let Ok(completed) = super::ordinary_root_development::with_accepted_renewal(
+-                observation,
+-                scene,
+-                continuation,
+-                proposal.expect("accepted renewal was gated above"),
+-                || {
+-                    super::move_progress_experiment::without_move_progress_guard(|| {
+-                        super::ordinary_search::search_inner(
+-                            observation,
+-                            scene,
+-                            execution_tick,
+-                            false,
+-                            false,
+-                            &mut cache,
+-                            &mut terrain,
+-                            work,
+-                            &mut diagnostics,
+-                        )
+-                    })
++            && let Ok(completed) = super::recovery_return_reserve::with_reserve(
++                execution_tick,
++                super::recovery_return_reserve::authorized(
++                    observation,
++                    scene,
++                    continuation,
++                    proposal.expect("accepted renewal was gated above"),
++                ),
++                work,
++                |search_work| {
++                    super::ordinary_root_development::with_accepted_renewal(
++                        observation,
++                        scene,
++                        continuation,
++                        proposal.expect("accepted renewal was gated above"),
++                        || {
++                            super::move_progress_experiment::without_move_progress_guard(|| {
++                                super::ordinary_search::search_inner(
++                                    observation,
++                                    scene,
++                                    execution_tick,
++                                    false,
++                                    false,
++                                    &mut cache,
++                                    &mut terrain,
++                                    search_work,
++                                    &mut diagnostics,
++                                )
++                            })
++                        },
++                    )
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
+@@ -3 +3 @@
+-        RecoveryReturnGuardReason, RecoveryReturnGuardSummary, with_frontier_lane_preference,
++        RecoveryReturnGuardSummary, capture_stall_candidates_at, with_frontier_lane_preference,
+@@ -42,3 +42,7 @@
+-    let ((((trial, trial_trace), trial_lane), trial_scope), guard) =
+-        with_recovery_return_guard(|| {
+-            with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41_ONE)))
++    let (((((trial, trial_trace), trial_lane), trial_scope), guard), decisions) =
++        capture_stall_candidates_at(&[4_159, 4_162, 4_165], || {
++            with_recovery_return_guard(|| {
++                with_map41_east_bend_native(|| {
++                    with_frontier_lane_preference(|| evaluate(MAP41_ONE))
++                })
++            })
+@@ -55,0 +60 @@
++        super::super::map37_frontier_ranking::candidate_evidence(decisions),
+@@ -75,0 +81 @@
++        Value::Null,
+@@ -93,0 +100 @@
++        Value::Null,
+@@ -111,0 +119 @@
++        Value::Null,
+@@ -127,0 +136 @@
++        Value::Null,
+@@ -141,0 +151 @@
++    decisions: Value,
+@@ -192,0 +203,2 @@
++            "guardDecisions": decisions,
++            "fixedEastFocus": fixed_east_focus(label, &baseline_trace, &trial_trace, index),
+@@ -205,39 +217 @@
+-    if label == "map41-seat1-fixed-east" {
+-        assert_eq!(trial.physical_subset_fingerprint, "0079e24bb931bc23");
+-        assert_eq!(stationary(&trial), 40);
+-        assert!(stationary(&trial) > 28);
+-        assert_eq!(first_step_divergence, Some(4_159));
+-        assert_eq!(first_input_divergence, Some((4_158, 4_158)));
+-        assert_eq!(work_delta(&baseline, &trial, index), Some(116_847));
+-        assert_eq!(
+-            (
+-                guard.discoveries,
+-                guard.evaluated,
+-                guard.rejected,
+-                guard.kept_current,
+-                guard.extra_work,
+-                guard.peak_work,
+-                guard.work_cap_fallbacks,
+-            ),
+-            (1, 3, 1, 2, 23, 65_536, 1)
+-        );
+-        assert_eq!(guard.events.len(), 3);
+-        assert_eq!(
+-            guard
+-                .events
+-                .iter()
+-                .map(|event| (
+-                    event.execution.0,
+-                    event.charged_work,
+-                    event.proof_work_included,
+-                    event.extra_guard_work,
+-                    event.reason,
+-                ))
+-                .collect::<Vec<_>>(),
+-            vec![
+-                (4_159, 54_037, 6, 1, RecoveryReturnGuardReason::KeptCurrent),
+-                (4_162, 54_298, 6, 1, RecoveryReturnGuardReason::KeptCurrent),
+-                (4_165, 58_033, 6, 0, RecoveryReturnGuardReason::WorkCap),
+-            ]
+-        );
+-    } else {
++    if label != "map41-seat1-fixed-east" {
+@@ -252,0 +227,59 @@
++    } else {
++        assert_eq!(trial.physical_subset_fingerprint, "6d97ea4bd4308577");
++        assert_eq!(stationary(&trial), 18);
++        assert_eq!(first_step_divergence, Some(4_159));
++        assert_eq!(first_input_divergence, Some((4_158, 4_158)));
++        assert_eq!(work_delta(&baseline, &trial, index), Some(-4_985_269));
++        assert_eq!(guard.discoveries, 1);
++        assert_eq!(guard.evaluated, 4);
++        assert_eq!(guard.kept_current, 4);
++        assert_eq!(guard.extra_work, 25);
++        assert_eq!(guard.peak_work, 65_536);
++        assert_eq!(guard.work_cap_fallbacks, 0);
++        assert_eq!(guard.reservation_uses, 18);
++        assert_eq!(guard.reservation_unused, 14);
++        assert_eq!(guard.reservation_at_limit, 4);
++        assert_eq!(guard.reservation_keep_interactions, 4);
++        assert_eq!(guard.reservation_keeps, 4);
++        assert_eq!(guard.reservation_released, 14);
++        assert_eq!(
++            guard
++                .events
++                .iter()
++                .map(|event| (
++                    event.execution.0,
++                    event.work_before,
++                    event.work_after,
++                    event.charged_work,
++                    event.proof_work_included,
++                    event.extra_guard_work,
++                    format!("{:?}", event.reason),
++                ))
++                .collect::<Vec<_>>(),
++            vec![
++                (4_159, 7_689, 61_726, 54_037, 6, 1, "KeptCurrent".to_owned()),
++                (4_162, 7_596, 61_894, 54_298, 6, 1, "KeptCurrent".to_owned()),
++                (4_165, 7_503, 65_536, 58_033, 6, 1, "KeptCurrent".to_owned()),
++                (4_168, 7_410, 65_536, 58_126, 6, 1, "KeptCurrent".to_owned()),
++            ]
++        );
++        let first_exit = |capture: &Map41SurvivalCapture| {
++            capture.steps.iter().find_map(|step| {
++                (step.tick >= 4_123 && step.actors[index].cell != Some([11, 2]))
++                    .then_some((step.tick, step.actors[index].cell))
++            })
++        };
++        assert_eq!(first_exit(&baseline_trace), Some((4_136, Some([11, 1]))));
++        assert_eq!(first_exit(&trial_trace), Some((4_136, Some([11, 1]))));
++        assert!(
++            trial_trace
++                .steps
++                .iter()
++                .any(|step| { step.tick == 4_177 && step.actors[index].cell == Some([13, 1]) })
++        );
++        assert!(
++            trial_trace
++                .steps
++                .iter()
++                .all(|step| { !(4_159..=4_200).contains(&step.tick) || step.events.is_empty() })
++        );
+@@ -253,0 +287,2 @@
++    assert_eq!(trial.running_updates, 10_800);
++    assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
+@@ -256,0 +292,49 @@
++}
++
++fn fixed_east_focus(
++    label: &str,
++    baseline: &Map41SurvivalCapture,
++    trial: &Map41SurvivalCapture,
++    index: usize,
++) -> Value {
++    if label != "map41-seat1-fixed-east" {
++        return Value::Null;
++    }
++    let first_exit = |capture: &Map41SurvivalCapture| {
++        capture.steps.iter().find_map(|step| {
++            (step.tick >= 4_123
++                && step.actors[index].alive
++                && step.actors[index].cell.is_some_and(|cell| cell != [11, 2]))
++            .then_some((step.tick, step.actors[index]))
++        })
++    };
++    let inputs = |capture: &Map41SurvivalCapture| {
++        capture
++            .inputs
++            .iter()
++            .filter(|input| (4_119..=4_180).contains(&input.drained_at_tick))
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    let steps = |capture: &Map41SurvivalCapture| {
++        capture
++            .steps
++            .iter()
++            .filter(|step| (4_120..=4_200).contains(&step.tick))
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    let events = |capture: &Map41SurvivalCapture| {
++        capture
++            .steps
++            .iter()
++            .filter(|step| (4_120..=4_200).contains(&step.tick))
++            .flat_map(|step| step.events.iter().cloned())
++            .collect::<Vec<_>>()
++    };
++    json!({
++        "baselineFirstExit": first_exit(baseline), "trialFirstExit": first_exit(trial),
++        "baselineInputs": inputs(baseline), "trialInputs": inputs(trial),
++        "baselineSteps": steps(baseline), "trialSteps": steps(trial),
++        "baselineEvents": events(baseline), "trialEvents": events(trial),
++    })
+@@ -264,0 +349,6 @@
++        "reservationUses": summary.reservation_uses,
++        "reservationUnused": summary.reservation_unused,
++        "reservationAtLimit": summary.reservation_at_limit,
++        "reservationKeepInteractions": summary.reservation_keep_interactions,
++        "reservationKeeps": summary.reservation_keeps,
++        "reservationReleased": summary.reservation_released,

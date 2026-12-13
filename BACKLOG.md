@@ -103,7 +103,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     lateral exit beyond the corresponding winning route. The
     [one-decision connectivity probe](docs/history/cpu-map29-protected-2026-12-13.md#replay-with-a-preference-for-a-side-exit)
     turns the Hard70 loss into a timeout without affecting the Reactive win.
-    Screen the same rule across the development cohort before changing selection.
+    The [96-case connectivity screen](docs/history/cpu-connectivity-development-2026-12-13.md)
+    reproduces the rescue under both seed labels and preserves the other 94 cases.
+    Keep this combined candidate as the development comparison. Its 4.17-point
+    gain over retained Search and interval touching zero remain below the promotion criteria.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

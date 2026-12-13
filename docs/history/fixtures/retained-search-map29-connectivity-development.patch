@@ -1,0 +1,257 @@
+--- a/core/src/cpu/experimental/fresh_bomb_connectivity_probe.rs
++++ b/core/src/cpu/experimental/fresh_bomb_connectivity_probe.rs
+@@ -18,0 +19,10 @@
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct FreshBombConnectivityDevelopmentSummary {
++    pub geometry_inspected: u64,
++    pub geometry_eligible: u64,
++    pub alternates_completed: u64,
++    pub selected: u64,
++    pub extra_work: u64,
++}
++
+@@ -21,0 +32 @@
++    development: bool,
+@@ -23 +34,3 @@
+-    decision_seen: bool,
++    decision_seen_at: Option<Tick>,
++    geometry_at: Option<(Tick, bool)>,
++    summary: FreshBombConnectivityDevelopmentSummary,
+@@ -46 +59 @@
+-            probe.execution_tick.is_none(),
++            probe.execution_tick.is_none() && !probe.development,
+@@ -57,0 +71,19 @@
++#[doc(hidden)]
++pub fn with_fresh_bomb_connectivity_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FreshBombConnectivityDevelopmentSummary) {
++    PROBE.with(|probe| {
++        let mut probe = probe.borrow_mut();
++        assert!(
++            probe.execution_tick.is_none() && !probe.development,
++            "fresh-bomb connectivity experiment cannot be nested"
++        );
++        probe.development = true;
++    });
++    let guard = ProbeGuard;
++    let result = operation();
++    let summary = PROBE.with(|probe| probe.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
+@@ -59 +91,4 @@
+-    PROBE.with(|probe| probe.borrow().execution_tick == Some(execution_tick))
++    PROBE.with(|probe| {
++        let probe = probe.borrow();
++        probe.development || probe.execution_tick == Some(execution_tick)
++    })
+@@ -90,4 +125,9 @@
+-        if probe.execution_tick == Some(execution_tick)
+-            && let Some(witness) = probe.witness.as_mut()
+-        {
+-            witness.geometry_prefilter_passed = Some(passed);
++        if probe.development {
++            probe.summary.geometry_inspected += 1;
++            probe.summary.geometry_eligible += u64::from(passed);
++            probe.geometry_at = Some((execution_tick, passed));
++        } else if probe.execution_tick == Some(execution_tick) {
++            probe.geometry_at = Some((execution_tick, passed));
++            if let Some(witness) = probe.witness.as_mut() {
++                witness.geometry_prefilter_passed = Some(passed);
++            }
+@@ -105 +145 @@
+-        if probe.execution_tick != Some(execution_tick) || probe.decision_seen {
++        if !probe.development && probe.execution_tick != Some(execution_tick) {
+@@ -108,2 +148 @@
+-        probe.decision_seen = true;
+-        let Some(mut witness) = probe.witness else {
++        if probe.decision_seen_at == Some(execution_tick) {
+@@ -111,3 +150,3 @@
+-        };
+-        witness.alternate_completed = true;
+-        witness.score_guard_passed = witness.geometry_prefilter_passed == Some(true)
++        }
++        probe.decision_seen_at = Some(execution_tick);
++        let score_guard_passed = probe.geometry_at == Some((execution_tick, true))
+@@ -116,3 +155,7 @@
+-        witness.selected = witness.score_guard_passed;
+-        probe.witness = Some(witness);
+-        witness.selected
++        if let Some(mut witness) = probe.witness {
++            witness.alternate_completed = true;
++            witness.score_guard_passed = score_guard_passed;
++            witness.selected = score_guard_passed;
++            probe.witness = Some(witness);
++        }
++        score_guard_passed
+@@ -119,0 +163,22 @@
++}
++
++pub(super) fn finish_attempt(
++    execution_tick: Tick,
++    completed: bool,
++    selected: bool,
++    extra_work: u32,
++) {
++    PROBE.with(|probe| {
++        let mut probe = probe.borrow_mut();
++        if probe.development {
++            probe.summary.alternates_completed += u64::from(completed);
++            probe.summary.selected += u64::from(selected);
++            probe.summary.extra_work += u64::from(extra_work);
++            if probe
++                .geometry_at
++                .is_some_and(|(tick, _)| tick == execution_tick)
++            {
++                probe.geometry_at = None;
++            }
++        }
++    });
+@@ -184,0 +250,22 @@
++    fn development_counts_rejected_and_selected_attempt_work_without_tick_filtering() {
++        let (_, summary) = with_fresh_bomb_connectivity_development(|| {
++            record_geometry(Tick(41), false);
++            finish_attempt(Tick(41), false, false, 17);
++            record_geometry(Tick(44), true);
++            assert!(select(Tick(44), true, true));
++            finish_attempt(Tick(44), true, true, 29);
++        });
++        assert_eq!(
++            summary,
++            FreshBombConnectivityDevelopmentSummary {
++                geometry_inspected: 2,
++                geometry_eligible: 1,
++                alternates_completed: 1,
++                selected: 1,
++                extra_work: 46,
++            }
++        );
++        assert!(!enabled_at(Tick(41)));
++    }
++
++    #[test]
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -49 +49,2 @@
+-    FreshBombConnectivityWitness, with_fresh_bomb_connectivity_probe,
++    FreshBombConnectivityDevelopmentSummary, FreshBombConnectivityWitness,
++    with_fresh_bomb_connectivity_development, with_fresh_bomb_connectivity_probe,
+--- a/core/src/cpu/experimental/side_exit.rs
++++ b/core/src/cpu/experimental/side_exit.rs
+@@ -19 +18,0 @@
+-
+@@ -35,5 +34,13 @@
+-    let Ok(Some(program)) = alternate_program(observation, scene, execution_tick, original, work)
+-    else {
+-        return original;
+-    };
+-    let candidate = evaluate(
++    let program = match alternate_program(observation, scene, execution_tick, original, work) {
++        Ok(Some(program)) => program,
++        Ok(None) | Err(_) => {
++            super::fresh_bomb_connectivity_probe::finish_attempt(
++                execution_tick,
++                false,
++                false,
++                work.spent().saturating_sub(work_before),
++            );
++            return original;
++        }
++    };
++    let candidate = match evaluate(
+@@ -51,3 +58,11 @@
+-    );
+-    let Ok(Some(candidate)) = candidate else {
+-        return original;
++    ) {
++        Ok(Some(candidate)) => candidate,
++        Ok(None) | Err(_) => {
++            super::fresh_bomb_connectivity_probe::finish_attempt(
++                execution_tick,
++                false,
++                false,
++                work.spent().saturating_sub(work_before),
++            );
++            return original;
++        }
+@@ -95,0 +111,6 @@
++    super::fresh_bomb_connectivity_probe::finish_attempt(
++        execution_tick,
++        true,
++        selected,
++        work.spent().saturating_sub(work_before),
++    );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -21,0 +22,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_fresh_connectivity_development_tests.rs"]
++mod fresh_connectivity_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_fresh_connectivity_development_tests.rs
+@@ -0,0 +1,63 @@
++use grenadiers_core::cpu::experimental::{
++    MoveProgressExperiment, RivalStopPlantExperiment, with_fresh_bomb_connectivity_development,
++    with_move_progress_experiment, with_rival_stop_plant_experiment,
++};
++
++use super::{LeagueCase, move_progress_development_tests, run, seat_name};
++
++macro_rules! map_test {
++    ($name:ident, $arena_seed:literal) => {
++        #[test]
++        #[ignore = "opt-in fresh-connectivity development league partition"]
++        fn $name() {
++            run_map($arena_seed);
++        }
++    };
++}
++
++map_test!(selected_fresh_connectivity_development_map_11, 11);
++map_test!(selected_fresh_connectivity_development_map_17, 17);
++map_test!(selected_fresh_connectivity_development_map_23, 23);
++map_test!(selected_fresh_connectivity_development_map_29, 29);
++map_test!(selected_fresh_connectivity_development_map_31, 31);
++map_test!(selected_fresh_connectivity_development_map_37, 37);
++map_test!(selected_fresh_connectivity_development_map_41, 41);
++map_test!(selected_fresh_connectivity_development_map_43, 43);
++
++fn run_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, run_case);
++}
++
++fn run_case(case: LeagueCase) {
++    let ((report, summary), _rival_witness) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    run(case, super::LEAGUE_UPDATE_CAP)
++                        .expect("fixed fresh-connectivity development case")
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(summary.geometry_eligible <= summary.geometry_inspected);
++    assert!(summary.alternates_completed <= summary.geometry_eligible);
++    assert!(summary.selected <= summary.alternates_completed);
++    println!(
++        "GRENADIERS_CPU_FRESH_CONNECTIVITY_DEVELOPMENT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_FRESH_CONNECTIVITY_DEVELOPMENT_SUMMARY={}",
++        serde_json::json!({
++            "arenaSeed": case.arena_seed,
++            "focalSeat": seat_name(case.focal_seat),
++            "simulationSeed": case.simulation_seed,
++            "referenceIdentity": case.reference.identity(),
++            "geometryInspected": summary.geometry_inspected,
++            "geometryEligible": summary.geometry_eligible,
++            "alternatesCompleted": summary.alternates_completed,
++            "selected": summary.selected,
++            "extraChargedWork": summary.extra_work,
++        })
++    );
++}

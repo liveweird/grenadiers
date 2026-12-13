@@ -41,6 +41,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     progress and the scripted plant wins on its final approach score. The
     [move preference screen](docs/history/cpu-pickup-move-development-2026-12-13.md)
     gains a Reactive win and loses a Standard62 win on map 11, retaining 59 points.
+    The [matched movement audit](docs/history/cpu-pickup-approach-audit-2026-12-13.md)
+    reproduces the complete Plant score with no bomb at all four sampled decisions.
     The [terminal audit](docs/history/cpu-pickup-move-outcomes-2026-12-13.md) attributes
     the gained win to Search's chain and the lost win to Standard62's own bomb.
     Keep the plant-first control.

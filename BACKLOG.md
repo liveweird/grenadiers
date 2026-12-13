@@ -72,8 +72,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     as the control. The [terminal fuse audit](docs/history/cpu-remaining-route-losses-2026-12-14.md)
     traces Map 31 Seat Two to a reversal after a straight plant and Map 43
     Seat Two to a failed North renewal after Hard70 enters the same lane.
-    Test retaining the original Map 31 escape and whether Map 43 can find
-    a safe alternative before planting.
+    The [fixed East trial](docs/history/cpu-straight-plant-escape-2026-12-14.md)
+    retains the original Map 31 escape and reproduces a draw. Test the
+    same geometry rule across the development maps. On Map 43, [both
+    plant omissions](docs/history/cpu-map43-plant-hold-2026-12-14.md)
+    delay the self-bomb death by six or nine updates. Check whether a
+    plausible rival turn can block the refuge before subsequent plants
+    are approved.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

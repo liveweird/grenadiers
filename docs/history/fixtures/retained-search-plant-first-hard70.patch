@@ -1,0 +1,41 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -9 +9 @@
+-use super::{LeagueCase, move_progress_development_tests, run};
++use super::{Focal, LeagueCase, ReferenceProfile, move_progress_development_tests, run};
+@@ -51,0 +52,35 @@
++
++macro_rules! hard70_match_test {
++    ($(($name:ident, $seed:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "same-executable plant-first Search and authentic Hard70 pair"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, compare_hard70_case);
++        }
++    )+};
++}
++
++hard70_match_test!(
++    (selected_plant_first_hard70_match_map_11, 11),
++    (selected_plant_first_hard70_match_map_17, 17),
++    (selected_plant_first_hard70_match_map_23, 23),
++    (selected_plant_first_hard70_match_map_29, 29),
++    (selected_plant_first_hard70_match_map_31, 31),
++    (selected_plant_first_hard70_match_map_37, 37),
++    (selected_plant_first_hard70_match_map_41, 41),
++    (selected_plant_first_hard70_match_map_43, 43),
++);
++
++fn compare_hard70_case(case: LeagueCase) {
++    run_treatment_case(case);
++    let (report, lateral) = run_strongest(LeagueCase {
++        label: match case.reference {
++            ReferenceProfile::AggressiveReactive => "development-hard70-reactive",
++            ReferenceProfile::Hard70 | ReferenceProfile::Standard62 => "development-hard70",
++        },
++        focal: Focal::Hard70,
++        ..case
++    });
++    assert_eq!(lateral.selected, 0);
++    emit(report, lateral, None);
++}

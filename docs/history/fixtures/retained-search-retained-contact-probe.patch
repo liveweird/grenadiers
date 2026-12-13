@@ -1,0 +1,195 @@
+--- a/core/src/cpu/experimental/lateral_recovery_development.rs
++++ b/core/src/cpu/experimental/lateral_recovery_development.rs
+@@ -49,0 +50,13 @@
++
++pub(super) fn without_scope<T>(operation: impl FnOnce() -> T) -> T {
++    struct Restore(bool);
++    impl Drop for Restore {
++        fn drop(&mut self) {
++            ACTIVE.with(|active| active.set(self.0));
++        }
++    }
++    let restore = Restore(ACTIVE.with(|active| active.replace(false)));
++    let result = operation();
++    drop(restore);
++    result
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44,0 +45 @@
++mod retained_contact_probe;
+@@ -119,0 +121,2 @@
++#[doc(hidden)]
++pub use retained_contact_probe::{RetainedContactProbe, with_retained_contact_probe};
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -69,0 +70,9 @@
++    super::retained_contact_probe::observe(
++        observation,
++        scene,
++        &scenario,
++        continuation,
++        execution_tick,
++        stationary,
++        *work,
++    );
+--- /dev/null
++++ b/core/src/cpu/experimental/retained_contact_probe.rs
+@@ -0,0 +1,91 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
++use crate::game::{Position, Tick};
++
++use super::navigation::StrategicGoal;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan};
++
++const EXECUTION: Tick = Tick(1843);
++
++#[derive(Debug)]
++pub struct RetainedContactProbe {
++    pub original_work: u32,
++    pub audit_work: u32,
++    pub original: MovementIntent,
++    pub modeled: Result<(MovementIntent, Option<EscapeContinuation>), NoPlan>,
++    pub modeled_candidates: u32,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Option<RetainedContactProbe>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub fn with_retained_contact_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<RetainedContactProbe>) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(capture.is_none(), "retained contact probe cannot nest");
++        *capture = Some(None);
++    });
++    let guard = Guard;
++    let result = operation();
++    let probe = CAPTURE.with(|capture| capture.borrow_mut().take().unwrap());
++    drop(guard);
++    (result, probe)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn observe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    continuation: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    work: WorkBudget,
++) {
++    if execution != EXECUTION
++        || stationary != Some(scene.own.position)
++        || !CAPTURE.with(|capture| capture.borrow().as_ref().is_some_and(Option::is_none))
++    {
++        return;
++    }
++    let mut audit = work;
++    let mut diagnostics = Diagnostics::default();
++    let modeled = StrategicGoal::select(observation, scene, &mut audit)
++        .and_then(|goal| {
++            super::lateral_recovery_development::without_scope(|| {
++                super::foreign_recovery::search_scenario(
++                    observation,
++                    scene,
++                    scenario,
++                    execution,
++                    goal,
++                    &mut audit,
++                    &mut diagnostics,
++                )
++            })
++        })
++        .map(|completed| (completed.proposal.intent.movement, completed.continuation));
++    CAPTURE.with(|capture| {
++        *capture.borrow_mut() = Some(Some(RetainedContactProbe {
++            original_work: work.spent(),
++            audit_work: audit.spent() - work.spent(),
++            original: continuation.movement_at(execution),
++            modeled,
++            modeled_candidates: u32::from(diagnostics.completed_candidates),
++        }));
++    });
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -271,0 +272,3 @@
++#[path = "cpu_challenger_league_retained_contact_probe.rs"]
++mod retained_contact_probe;
++
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_retained_contact_probe.rs
+@@ -0,0 +1,57 @@
++use grenadiers_core::{cpu::MovementIntent, game::Direction};
++
++use super::*;
++
++#[test]
++#[ignore = "read-only residual-budget recovery at a fixed retained contact"]
++fn selected_retained_contact_recovery_probe() {
++    let case = LeagueCase {
++        label: "map17-retained-contact",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let ((control, control_trace), control_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let (((active, active_trace), active_preference), probe) =
++        grenadiers_core::cpu::experimental::with_retained_contact_probe(|| {
++            with_frontier_lane_preference(|| evaluate(case))
++        });
++    let probe = probe.expect("accepted immobile retained renewal");
++    assert_eq!(control.physical_subset_fingerprint, "feb05f019e19248b");
++    assert_eq!(
++        active.physical_subset_fingerprint,
++        control.physical_subset_fingerprint
++    );
++    assert_eq!(control_trace.steps, active_trace.steps);
++    assert_eq!(control_trace.inputs, active_trace.inputs);
++    assert_eq!(control_preference.selected, active_preference.selected);
++    assert_eq!(
++        control_preference.geometry_work,
++        active_preference.geometry_work
++    );
++    assert_eq!(
++        control.sides[0].controller_work,
++        active.sides[0].controller_work
++    );
++    assert!(probe.audit_work > 0 && probe.original_work + probe.audit_work <= 65_536);
++    assert!(matches!(
++        probe.modeled,
++        Ok((MovementIntent::Direction(Direction::North), Some(_)))
++    ));
++    assert_eq!(probe.modeled_candidates, 2);
++    println!(
++        "GRENADIERS_CPU_RETAINED_CONTACT_PROBE={}",
++        json!({
++            "original": format!("{:?}", probe.original),
++            "modeled": format!("{:?}", probe.modeled),
++            "modeledCandidates": probe.modeled_candidates,
++            "originalWork": probe.original_work,
++            "auditWork": probe.audit_work,
++            "physicalFingerprint": active.physical_subset_fingerprint,
++            "shadowExact": active.shadow_exact,
++            "replayExact": active.replay_exact,
++        })
++    );
++}

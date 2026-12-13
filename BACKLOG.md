@@ -100,8 +100,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     exact refuge replay and retain the prior combined candidate. The
     [map-29 native comparison](docs/history/cpu-map29-protected-2026-12-13.md)
     finds a blocked forward junction beyond the losing route and an open
-    lateral exit beyond the corresponding winning route. Test whether a
-    bounded connectivity check can distinguish these escapes before changing selection.
+    lateral exit beyond the corresponding winning route. The
+    [one-decision connectivity probe](docs/history/cpu-map29-protected-2026-12-13.md#replay-with-a-preference-for-a-side-exit)
+    turns the Hard70 loss into a timeout without affecting the Reactive win.
+    Screen the same rule across the development cohort before changing selection.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

@@ -1,0 +1,47 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_map17_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_map17_native_tests.rs
+@@ -166,0 +167,44 @@
++#[test]
++#[ignore = "opt-in native replay of low-bomb development stalls"]
++fn selected_low_bomb_development_stall_replays() {
++    let cases = [
++        (
++            "MAP17_STANDARD62",
++            17,
++            SeatId::Two,
++            ReferenceProfile::Standard62,
++            "e02bf7f8a3ea7efe",
++        ),
++        (
++            "MAP31_HARD70",
++            31,
++            SeatId::One,
++            ReferenceProfile::Hard70,
++            "5654de81ed118a95",
++        ),
++    ];
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            for (label, arena_seed, focal_seat, reference, fingerprint) in cases {
++                let expected = Expected {
++                    result: "Draw(Timeout)",
++                    fingerprint,
++                    running_updates: 10_800,
++                };
++                let frozen = FrozenCase {
++                    label,
++                    arena_seed,
++                    focal_seat,
++                    reference,
++                    control: expected,
++                    candidate: expected,
++                };
++                let case = fixed_case(frozen);
++                let captured = capture(case);
++                assert_capture(&captured, case, expected);
++                print_raw(&format!("GRENADIERS_CPU_LOW_BOMB_{label}"), &captured);
++            }
++        });
++    });
++}
++

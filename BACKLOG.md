@@ -108,8 +108,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     keeps that sender open across a normal resume and the next generated round, then
     verifies fresh admission after drainage and separate shutdown before drainage.
     The [repeated load comparison](docs/history/cpu-search-renewal-repeated-load-2026-12-13.md)
-    sees variable misses and no queue denials or occupied mailbox publications. Separate
-    missed-job timing from timely results and compare synchronized and independently phased rooms.
+    sees variable misses and no queue denials or occupied mailbox publications.
+    The [transport observer](docs/history/cpu-search-renewal-transport-observer-2026-12-13.md)
+    records 26 synchronized misses with dequeue after the owner poll and zero misses
+    in both staggered samples. Use that result to define the reference phase workload.
     Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.

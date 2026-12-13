@@ -1,0 +1,924 @@
+--- a/server/src/game/rooms/cpu/mod.rs
++++ b/server/src/game/rooms/cpu/mod.rs
+@@ -13,0 +14,5 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++pub(in crate::game::rooms) use worker::search_transport::{
++    SearchDequeuePollRelation, SearchOwnerDisposition, SearchTransportSample,
++    SearchWorkerDisposition,
++};
+--- a/server/src/game/rooms/cpu/worker.rs
++++ b/server/src/game/rooms/cpu/worker.rs
+@@ -95,0 +96,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    search_transport: search_transport::SharedObserver,
+@@ -123,0 +126,2 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        let search_transport = search_transport::SharedObserver::default();
+@@ -128,0 +133,2 @@
++            #[cfg(all(test, feature = "cpu-experiments"))]
++            let search_transport = search_transport.clone();
+@@ -133 +139 @@
+-                    worker_loop(&receiver, &trace);
++                    worker_loop(&receiver, &trace, &search_transport);
+@@ -146,0 +153,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                search_transport,
+@@ -189 +197,5 @@
+-fn worker_loop(receiver: &Arc<Mutex<Receiver<QueuedJob>>>, trace: &Arc<Mutex<PumpReport>>) {
++fn worker_loop(
++    receiver: &Arc<Mutex<Receiver<QueuedJob>>>,
++    trace: &Arc<Mutex<PumpReport>>,
++    #[cfg(feature = "cpu-experiments")] transport: &search_transport::SharedObserver,
++) {
+@@ -208 +220,4 @@
+-                let result = search_shadow::execute(*job, std::time::Instant::now());
++                let dequeued_at = std::time::Instant::now();
++                transport.dequeued(job.receipt(), dequeued_at);
++                let result = search_shadow::execute(*job, dequeued_at);
++                transport.exited(result.transport());
+@@ -339,0 +355,4 @@
++#[path = "worker_search_transport.rs"]
++pub(in crate::game::rooms) mod search_transport;
++
++#[cfg(all(test, feature = "cpu-experiments"))]
+--- a/server/src/game/rooms/cpu/worker_search_shadow.rs
++++ b/server/src/game/rooms/cpu/worker_search_shadow.rs
+@@ -28,0 +29,19 @@
++    pub(in crate::game::rooms) fn enable_search_transport_observer_for_test(
++        &self,
++    ) -> super::search_transport::SearchTransportObserver {
++        self.inner.search_transport.enable()
++    }
++
++    pub(in crate::game::rooms) fn observe_search_owner_service_for_test(
++        &self,
++        receipt: SearchShadowReceipt,
++        at: Instant,
++        scheduled_deadline: Option<Instant>,
++        status: super::search_transport::SearchOwnerDisposition,
++        poll: Option<(Instant, Instant)>,
++    ) {
++        self.inner
++            .search_transport
++            .owner_service(receipt, at, scheduled_deadline, status, poll);
++    }
++
+@@ -29,0 +49,6 @@
++        let submitted_at = Instant::now();
++        let receipt = job.receipt;
++        let reserved = self
++            .inner
++            .search_transport
++            .begin_submission(receipt, submitted_at);
+@@ -35,0 +61,3 @@
++            if reserved == Some(true) {
++                self.inner.search_transport.reject_submission(receipt);
++            }
+@@ -39 +67,8 @@
+-            Ok(()) => true,
++            Ok(()) => {
++                assert_ne!(
++                    reserved,
++                    Some(false),
++                    "accepted Search receipts must be unique"
++                );
++                true
++            }
+@@ -43 +78,6 @@
+-            ) => false,
++            ) => {
++                if reserved == Some(true) {
++                    self.inner.search_transport.reject_submission(receipt);
++                }
++                false
++            }
+@@ -78,0 +119,4 @@
++    pub(super) const fn receipt(&self) -> SearchShadowReceipt {
++        self.receipt
++    }
++
+@@ -149,0 +194,14 @@
++    transport: SearchTransportExit,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct SearchTransportExit {
++    pub(super) receipt: SearchShadowReceipt,
++    pub(super) at: Instant,
++    pub(super) status: super::search_transport::SearchWorkerDisposition,
++}
++
++impl SearchExecution {
++    pub(super) const fn transport(&self) -> SearchTransportExit {
++        self.transport
++    }
+@@ -152,0 +211 @@
++    let receipt = job.receipt;
+@@ -159 +218 @@
+-        return cancelled(prepared_work);
++        return cancelled(receipt, prepared_work);
+@@ -165 +224 @@
+-            return cancelled(prepared_work);
++            return cancelled(receipt, prepared_work);
+@@ -169 +228 @@
+-        return cancelled(prepared_work);
++        return cancelled(receipt, prepared_work);
+@@ -201 +260 @@
+-        return cancelled(work.spent());
++        return cancelled(receipt, work.spent());
+@@ -218,4 +277,9 @@
+-    }
+-}
+-
+-fn cancelled(work: u32) -> SearchExecution {
++        transport: SearchTransportExit {
++            receipt,
++            at: Instant::now(),
++            status: transport_status(status),
++        },
++    }
++}
++
++fn cancelled(receipt: SearchShadowReceipt, work: u32) -> SearchExecution {
+@@ -224,0 +289,15 @@
++        transport: SearchTransportExit {
++            receipt,
++            at: Instant::now(),
++            status: super::search_transport::SearchWorkerDisposition::Cancelled,
++        },
++    }
++}
++
++fn transport_status(status: JobStatus) -> super::search_transport::SearchWorkerDisposition {
++    use super::search_transport::SearchWorkerDisposition;
++    match status {
++        JobStatus::Delivered => SearchWorkerDisposition::Delivered,
++        JobStatus::Cancelled => SearchWorkerDisposition::Cancelled,
++        JobStatus::Failed => SearchWorkerDisposition::Failed,
++        JobStatus::Dropped => SearchWorkerDisposition::Dropped,
+--- a/server/src/game/rooms/cpu/worker_search_shadow_tests.rs
++++ b/server/src/game/rooms/cpu/worker_search_shadow_tests.rs
+@@ -23,0 +24,3 @@
++};
++use super::search_transport::{
++    SearchDequeuePollRelation, SearchOwnerDisposition, SearchWorkerDisposition,
+@@ -115,0 +119 @@
++    let observer = planner.enable_search_transport_observer_for_test();
+@@ -118,0 +123,9 @@
++    let poll_started = std::time::Instant::now();
++    let poll_finished = std::time::Instant::now();
++    planner.observe_search_owner_service_for_test(
++        receipt,
++        poll_started,
++        None,
++        SearchOwnerDisposition::Empty,
++        Some((poll_started, poll_finished)),
++    );
+@@ -124,0 +138,10 @@
++    let samples = observer.snapshot();
++    assert_eq!(samples.len(), 1);
++    assert_eq!(
++        samples[0].dequeue_poll_relation,
++        Some(SearchDequeuePollRelation::After)
++    );
++    assert_eq!(
++        samples[0].worker_status,
++        Some(SearchWorkerDisposition::Cancelled)
++    );
+@@ -130,0 +154 @@
++    let observer = planner.enable_search_transport_observer_for_test();
+@@ -147,0 +172,9 @@
++    let poll_started = std::time::Instant::now();
++    let poll_finished = std::time::Instant::now();
++    planner.observe_search_owner_service_for_test(
++        receipt,
++        poll_started,
++        None,
++        SearchOwnerDisposition::Empty,
++        Some((poll_started, poll_finished)),
++    );
+@@ -154,0 +188,10 @@
++    let samples = observer.snapshot();
++    assert_eq!(samples.len(), 1);
++    assert_eq!(
++        samples[0].dequeue_poll_relation,
++        Some(SearchDequeuePollRelation::Before)
++    );
++    assert_eq!(
++        samples[0].worker_status,
++        Some(SearchWorkerDisposition::Cancelled)
++    );
+@@ -229,0 +273 @@
++    let observer = planner.enable_search_transport_observer_for_test();
+@@ -247,0 +292 @@
++    assert_eq!(observer.snapshot().len(), QUEUE_CAPACITY);
+--- /dev/null
++++ b/server/src/game/rooms/cpu/worker_search_transport.rs
+@@ -0,0 +1,288 @@
++use std::{
++    collections::HashMap,
++    sync::{Arc, Mutex},
++    time::Instant,
++};
++
++use super::{SearchShadowReceipt, search_shadow::SearchTransportExit};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms) enum SearchOwnerDisposition {
++    Ready,
++    Empty,
++    Disconnected,
++    Stale,
++    Finished,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms) enum SearchWorkerDisposition {
++    Delivered,
++    Cancelled,
++    Failed,
++    Dropped,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms) enum SearchDequeuePollRelation {
++    Before,
++    During,
++    After,
++    NotDequeued,
++}
++
++#[derive(Clone, Debug)]
++pub(in crate::game::rooms) struct SearchTransportSample {
++    pub receipt: SearchShadowReceipt,
++    pub submitted_at: Instant,
++    pub dequeued_at: Option<Instant>,
++    pub worker_exit_at: Option<Instant>,
++    pub worker_status: Option<SearchWorkerDisposition>,
++    pub owner_service_at: Option<Instant>,
++    pub scheduled_deadline: Option<Instant>,
++    pub owner_status: Option<SearchOwnerDisposition>,
++    pub owner_poll_started_at: Option<Instant>,
++    pub owner_poll_finished_at: Option<Instant>,
++    pub dequeue_poll_relation: Option<SearchDequeuePollRelation>,
++}
++
++#[derive(Default)]
++struct State {
++    enabled: bool,
++    samples: Vec<SearchTransportSample>,
++    indices: HashMap<ReceiptKey, usize>,
++}
++
++type ReceiptKey = (u64, u64, usize, u64, u64, u64, u64);
++
++fn key(receipt: SearchShadowReceipt) -> ReceiptKey {
++    (
++        receipt.world.room_instance,
++        receipt.world.physical_round,
++        receipt.seat.index(),
++        receipt.epoch,
++        receipt.request_serial,
++        receipt.observation_tick.0,
++        receipt.receipt_generation,
++    )
++}
++
++#[derive(Clone, Default)]
++pub(super) struct SharedObserver(Arc<Mutex<State>>);
++
++impl SharedObserver {
++    pub(super) fn enable(&self) -> SearchTransportObserver {
++        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
++        assert!(!state.enabled, "Search transport observer enabled twice");
++        state.enabled = true;
++        state.samples.clear();
++        state.indices.clear();
++        SearchTransportObserver(self.clone())
++    }
++
++    pub(super) fn begin_submission(
++        &self,
++        receipt: SearchShadowReceipt,
++        submitted_at: Instant,
++    ) -> Option<bool> {
++        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
++        if !state.enabled {
++            return None;
++        }
++        let receipt_key = key(receipt);
++        if state.indices.contains_key(&receipt_key) {
++            return Some(false);
++        }
++        let index = state.samples.len();
++        state.indices.insert(receipt_key, index);
++        state.samples.push(SearchTransportSample {
++            receipt,
++            submitted_at,
++            dequeued_at: None,
++            worker_exit_at: None,
++            worker_status: None,
++            owner_service_at: None,
++            scheduled_deadline: None,
++            owner_status: None,
++            owner_poll_started_at: None,
++            owner_poll_finished_at: None,
++            dequeue_poll_relation: None,
++        });
++        Some(true)
++    }
++
++    pub(super) fn reject_submission(&self, receipt: SearchShadowReceipt) {
++        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
++        if !state.enabled {
++            return;
++        }
++        let index = state
++            .indices
++            .remove(&key(receipt))
++            .expect("reserved Search transport submission");
++        assert!(state.samples[index].dequeued_at.is_none());
++        state.samples.swap_remove(index);
++        if index < state.samples.len() {
++            let moved_key = key(state.samples[index].receipt);
++            state.indices.insert(moved_key, index);
++        }
++    }
++
++    pub(super) fn dequeued(&self, receipt: SearchShadowReceipt, at: Instant) {
++        if let Some(mut sample) = self.find(receipt) {
++            sample.dequeued_at = Some(at);
++        }
++    }
++
++    pub(super) fn exited(&self, exit: SearchTransportExit) {
++        if let Some(mut sample) = self.find(exit.receipt) {
++            sample.worker_exit_at = Some(exit.at);
++            sample.worker_status = Some(exit.status);
++        }
++    }
++
++    pub(super) fn owner_service(
++        &self,
++        receipt: SearchShadowReceipt,
++        at: Instant,
++        scheduled_deadline: Option<Instant>,
++        status: SearchOwnerDisposition,
++        poll: Option<(Instant, Instant)>,
++    ) {
++        if let Some(mut sample) = self.find(receipt) {
++            sample.owner_service_at = Some(at);
++            sample.scheduled_deadline = scheduled_deadline;
++            sample.owner_status = Some(status);
++            if let Some((started, finished)) = poll {
++                assert!(started <= finished);
++                sample.owner_poll_started_at = Some(started);
++                sample.owner_poll_finished_at = Some(finished);
++            }
++        }
++    }
++
++    fn find(&self, receipt: SearchShadowReceipt) -> Option<SearchTransportSampleGuard<'_>> {
++        let guard = self.0.lock().unwrap_or_else(|error| error.into_inner());
++        let index = *guard.indices.get(&key(receipt))?;
++        Some(SearchTransportSampleGuard { guard, index })
++    }
++}
++
++struct SearchTransportSampleGuard<'a> {
++    guard: std::sync::MutexGuard<'a, State>,
++    index: usize,
++}
++
++impl std::ops::Deref for SearchTransportSampleGuard<'_> {
++    type Target = SearchTransportSample;
++    fn deref(&self) -> &Self::Target {
++        &self.guard.samples[self.index]
++    }
++}
++
++impl std::ops::DerefMut for SearchTransportSampleGuard<'_> {
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        &mut self.guard.samples[self.index]
++    }
++}
++
++#[derive(Clone)]
++pub(in crate::game::rooms) struct SearchTransportObserver(SharedObserver);
++
++impl SearchTransportObserver {
++    pub(in crate::game::rooms) fn snapshot(&self) -> Vec<SearchTransportSample> {
++        let mut samples = self
++            .0
++            .0
++            .lock()
++            .unwrap_or_else(|error| error.into_inner())
++            .samples
++            .clone();
++        for sample in &mut samples {
++            sample.dequeue_poll_relation = classify_dequeue(sample);
++        }
++        samples
++    }
++}
++
++fn classify_dequeue(sample: &SearchTransportSample) -> Option<SearchDequeuePollRelation> {
++    let started = sample.owner_poll_started_at?;
++    let finished = sample.owner_poll_finished_at?;
++    Some(match sample.dequeued_at {
++        None => SearchDequeuePollRelation::NotDequeued,
++        Some(dequeued) if dequeued < started => SearchDequeuePollRelation::Before,
++        Some(dequeued) if dequeued <= finished => SearchDequeuePollRelation::During,
++        Some(_) => SearchDequeuePollRelation::After,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use grenadiers_core::{
++        cpu::WorldId,
++        game::{SeatId, Tick},
++    };
++
++    fn receipt(serial: u64) -> SearchShadowReceipt {
++        SearchShadowReceipt {
++            world: WorldId {
++                room_instance: 17,
++                physical_round: 2,
++            },
++            seat: SeatId::One,
++            epoch: 2,
++            request_serial: serial,
++            observation_tick: Tick(40),
++            expected_execution_tick: Tick(41),
++            receipt_generation: 3,
++        }
++    }
++
++    #[test]
++    fn delayed_dequeue_logging_uses_recorded_time_before_poll() {
++        let shared = SharedObserver::default();
++        let observer = shared.enable();
++        let submitted = Instant::now();
++        let receipt = receipt(1);
++        assert_eq!(shared.begin_submission(receipt, submitted), Some(true));
++        let poll_started = submitted + std::time::Duration::from_millis(3);
++        let poll_finished = poll_started + std::time::Duration::from_micros(1);
++        shared.owner_service(
++            receipt,
++            poll_started,
++            None,
++            SearchOwnerDisposition::Empty,
++            Some((poll_started, poll_finished)),
++        );
++        shared.dequeued(receipt, poll_started - std::time::Duration::from_micros(1));
++        assert_eq!(
++            observer.snapshot()[0].dequeue_poll_relation,
++            Some(SearchDequeuePollRelation::Before)
++        );
++    }
++
++    #[test]
++    fn dequeue_recorded_inside_poll_interval_is_overlap() {
++        let shared = SharedObserver::default();
++        let observer = shared.enable();
++        let submitted = Instant::now();
++        let receipt = receipt(2);
++        assert_eq!(shared.begin_submission(receipt, submitted), Some(true));
++        let poll_started = submitted + std::time::Duration::from_millis(3);
++        let dequeued = poll_started + std::time::Duration::from_micros(1);
++        let poll_finished = dequeued + std::time::Duration::from_micros(1);
++        shared.owner_service(
++            receipt,
++            poll_started,
++            None,
++            SearchOwnerDisposition::Empty,
++            Some((poll_started, poll_finished)),
++        );
++        shared.dequeued(receipt, dequeued);
++        assert_eq!(
++            observer.snapshot()[0].dequeue_poll_relation,
++            Some(SearchDequeuePollRelation::During)
++        );
++    }
++}
+--- a/server/src/game/rooms/cpu/worker_test_support.rs
++++ b/server/src/game/rooms/cpu/worker_test_support.rs
+@@ -57,4 +57,9 @@
+-                super::QueuedJob::Search(job) => super::search_shadow::record(
+-                    &mut report,
+-                    super::search_shadow::execute(*job, std::time::Instant::now()),
+-                ),
++                super::QueuedJob::Search(job) => {
++                    let dequeued_at = std::time::Instant::now();
++                    self.inner
++                        .search_transport
++                        .dequeued(job.receipt(), dequeued_at);
++                    let result = super::search_shadow::execute(*job, dequeued_at);
++                    self.inner.search_transport.exited(result.transport());
++                    super::search_shadow::record(&mut report, result);
++                }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
+@@ -12 +12 @@
+-    replay_v43, tick_deadline, trace,
++    OBSERVATION_INTERVAL_UPDATES, replay_v43, tick_deadline, trace,
+@@ -15,0 +16,5 @@
++#[path = "cpu_challenger_league_transport_selectors.rs"]
++mod selectors;
++#[path = "cpu_challenger_league_transport_report.rs"]
++mod transport_report;
++
+@@ -20 +25 @@
+-enum RenewalMode {
++pub(super) enum RenewalMode {
+@@ -57,37 +62,16 @@
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-#[ignore = "one paced Driver sharing exactly two native CPU workers"]
+-async fn selected_native_load_one_room() {
+-    selected_arm(1, RenewalMode::Disabled).await;
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-#[ignore = "eight paced Drivers sharing exactly two native CPU workers"]
+-async fn selected_native_load_eight_rooms() {
+-    selected_arm(8, RenewalMode::Disabled).await;
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-#[ignore = "one paced Driver with the optional renewal prefix"]
+-async fn selected_renewal_load_one_room() {
+-    selected_arm(1, RenewalMode::Single).await;
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-#[ignore = "eight paced Drivers with the optional renewal prefix"]
+-async fn selected_renewal_load_eight_rooms() {
+-    selected_arm(8, RenewalMode::Single).await;
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-#[ignore = "one paced Driver with consecutive and workerless renewal"]
+-async fn selected_combined_load_one_room() {
+-    selected_arm(1, RenewalMode::ConsecutiveWorkerless).await;
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-#[ignore = "eight paced Drivers with consecutive and workerless renewal"]
+-async fn selected_combined_load_eight_rooms() {
+-    selected_arm(8, RenewalMode::ConsecutiveWorkerless).await;
+-}
+-
+-async fn selected_arm(rooms: usize, mode: RenewalMode) {
++#[derive(Clone, Copy)]
++pub(super) enum EpochPattern {
++    Synchronized,
++    EvenlyStaggered,
++}
++
++impl EpochPattern {
++    const fn label(self) -> &'static str {
++        match self {
++            Self::Synchronized => "synchronized-burst-stress",
++            Self::EvenlyStaggered => "evenly-staggered-diagnostic",
++        }
++    }
++}
++
++pub(super) async fn selected_arm(rooms: usize, mode: RenewalMode, pattern: EpochPattern) {
+@@ -95 +79 @@
+-    let arm = measure_arm(rooms, mode).await.unwrap();
++    let arm = measure_arm(rooms, mode, pattern).await.unwrap();
+@@ -105,0 +90 @@
++            "clockEpochPattern": pattern.label(),
+@@ -112 +97,5 @@
+-async fn measure_arm(room_count: usize, mode: RenewalMode) -> Result<Value, String> {
++async fn measure_arm(
++    room_count: usize,
++    mode: RenewalMode,
++    pattern: EpochPattern,
++) -> Result<Value, String> {
+@@ -113,0 +103 @@
++    let transport = planner.enable_search_transport_observer_for_test();
+@@ -129,3 +119,4 @@
+-    let clock_offset = tick_deadline(synchronized_start, initial_tick.0) - synchronized_start;
+-    let clock_epoch = synchronized_start - clock_offset;
+-    let cutoff = synchronized_start + RUNNING_WINDOW;
++    let publication_span = tick_deadline(
++        synchronized_start,
++        u64::try_from(OBSERVATION_INTERVAL_UPDATES).unwrap(),
++    ) - synchronized_start;
+@@ -134 +125,13 @@
+-        .map(|mut run| {
++        .enumerate()
++        .map(|(index, mut run)| {
++            let offset = match pattern {
++                EpochPattern::Synchronized => Duration::ZERO,
++                EpochPattern::EvenlyStaggered => {
++                    publication_span * u32::try_from(index).unwrap()
++                        / u32::try_from(room_count).unwrap()
++                }
++            };
++            let room_start = synchronized_start + offset;
++            let clock_offset = tick_deadline(room_start, initial_tick.0) - room_start;
++            let clock_epoch = room_start - clock_offset;
++            let cutoff = room_start + RUNNING_WINDOW;
+@@ -136 +139 @@
+-                sleep_until(synchronized_start).await;
++                sleep_until(room_start).await;
+@@ -156,0 +160,2 @@
++    let submitted = stopped.iter().map(|run| run.search.submitted).sum::<u64>();
++    let transport = transport_report::report(&transport.snapshot(), submitted);
+@@ -165,0 +171,2 @@
++        pattern,
++        publication_span,
+@@ -169,0 +177 @@
++        transport,
+@@ -301,0 +310,2 @@
++    pattern: EpochPattern,
++    publication_span: Duration,
+@@ -305,0 +316 @@
++    transport: Value,
+@@ -322,0 +334,5 @@
++        "clockEpochPattern": pattern.label(),
++        "staggerSpanNanos": match pattern {
++            EpochPattern::Synchronized => 0,
++            EpochPattern::EvenlyStaggered => u64::try_from(publication_span.as_nanos()).unwrap(),
++        },
+@@ -331,0 +348 @@
++        "searchTransport": transport,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
+@@ -11 +11 @@
+-    CpuPlanner, SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
++    CpuPlanner, SearchOwnerDisposition, SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
+@@ -253,0 +254,7 @@
++            self.planner.observe_search_owner_service_for_test(
++                pending.receipt,
++                Instant::now(),
++                None,
++                SearchOwnerDisposition::Finished,
++                None,
++            );
+@@ -270,0 +278,2 @@
++        let service_at = Instant::now();
++        let deadline = Some(scheduled_deadline.into_std());
+@@ -271,0 +281,7 @@
++            self.planner.observe_search_owner_service_for_test(
++                pending.receipt,
++                service_at,
++                deadline,
++                SearchOwnerDisposition::Stale,
++                None,
++            );
+@@ -275,0 +292,7 @@
++            self.planner.observe_search_owner_service_for_test(
++                pending.receipt,
++                service_at,
++                deadline,
++                SearchOwnerDisposition::Stale,
++                None,
++            );
+@@ -279 +302,5 @@
+-        match pending.poll_worker() {
++        let poll_started = Instant::now();
++        let polled = pending.poll_worker();
++        let poll_finished = Instant::now();
++        let poll = Some((poll_started, poll_finished));
++        match polled {
+@@ -280,0 +308,7 @@
++                self.planner.observe_search_owner_service_for_test(
++                    pending.receipt,
++                    service_at,
++                    deadline,
++                    SearchOwnerDisposition::Ready,
++                    poll,
++                );
+@@ -283,0 +318,7 @@
++                self.planner.observe_search_owner_service_for_test(
++                    pending.receipt,
++                    service_at,
++                    deadline,
++                    SearchOwnerDisposition::Empty,
++                    poll,
++                );
+@@ -289,0 +331,7 @@
++                self.planner.observe_search_owner_service_for_test(
++                    pending.receipt,
++                    service_at,
++                    deadline,
++                    SearchOwnerDisposition::Disconnected,
++                    poll,
++                );
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_transport_report.rs
+@@ -0,0 +1,135 @@
++use std::time::Duration;
++
++use serde_json::{Value, json};
++
++use crate::game::rooms::{
++    cpu::{
++        SearchDequeuePollRelation, SearchOwnerDisposition, SearchTransportSample,
++        SearchWorkerDisposition,
++    },
++    measurement,
++};
++
++pub(super) fn report(samples: &[SearchTransportSample], submitted: u64) -> Value {
++    assert_eq!(
++        samples.len() as u64,
++        submitted,
++        "every accepted submission is observed"
++    );
++    let dequeued = samples
++        .iter()
++        .filter(|sample| sample.dequeued_at.is_some())
++        .count();
++    let exited = samples
++        .iter()
++        .filter(|sample| sample.worker_exit_at.is_some())
++        .count();
++    assert!(exited <= dequeued && dequeued <= samples.len());
++    json!({
++        "submitted": samples.len(),
++        "dequeued": dequeued,
++        "notDequeued": samples.len() - dequeued,
++        "workerExited": exited,
++        "workerOutstanding": dequeued - exited,
++        "queueIncludingSubmit": summary(samples.iter().filter_map(queue_time)),
++        "workerToExit": summary(samples.iter().filter_map(worker_time)),
++        "submitToOwnerService": summary(samples.iter().filter_map(service_time)),
++        "ownerPrestepLateness": summary(samples.iter().filter_map(prestep_lateness)),
++        "ownerService": owner_statuses(samples),
++        "workerStatus": worker_statuses(samples),
++    })
++}
++
++fn queue_time(sample: &SearchTransportSample) -> Option<Duration> {
++    Some(
++        sample
++            .dequeued_at?
++            .saturating_duration_since(sample.submitted_at),
++    )
++}
++
++fn worker_time(sample: &SearchTransportSample) -> Option<Duration> {
++    Some(
++        sample
++            .worker_exit_at?
++            .saturating_duration_since(sample.dequeued_at?),
++    )
++}
++
++fn service_time(sample: &SearchTransportSample) -> Option<Duration> {
++    Some(
++        sample
++            .owner_service_at?
++            .saturating_duration_since(sample.submitted_at),
++    )
++}
++
++fn prestep_lateness(sample: &SearchTransportSample) -> Option<Duration> {
++    Some(
++        sample
++            .owner_service_at?
++            .saturating_duration_since(sample.scheduled_deadline?),
++    )
++}
++
++fn summary(values: impl Iterator<Item = Duration>) -> Value {
++    let values = values.collect::<Vec<_>>();
++    if values.is_empty() {
++        json!({"count": 0})
++    } else {
++        measurement::summary_ns(&values)
++    }
++}
++
++fn owner_statuses(samples: &[SearchTransportSample]) -> Value {
++    let row = |status| {
++        let matching = samples
++            .iter()
++            .filter(|sample| sample.owner_status == Some(status));
++        let rows = matching.collect::<Vec<_>>();
++        json!({
++            "count": rows.len(),
++            "dequeuedBeforePoll": relation_count(&rows, SearchDequeuePollRelation::Before),
++            "dequeuedDuringPoll": relation_count(&rows, SearchDequeuePollRelation::During),
++            "dequeuedAfterPoll": relation_count(&rows, SearchDequeuePollRelation::After),
++            "notDequeuedAtWorkerJoin": relation_count(&rows, SearchDequeuePollRelation::NotDequeued),
++            "notPolled": rows.iter().filter(|sample| sample.dequeue_poll_relation.is_none()).count(),
++        })
++    };
++    json!({
++        "ready": row(SearchOwnerDisposition::Ready),
++        "empty": row(SearchOwnerDisposition::Empty),
++        "disconnected": row(SearchOwnerDisposition::Disconnected),
++        "stale": row(SearchOwnerDisposition::Stale),
++        "finished": row(SearchOwnerDisposition::Finished),
++        "unobserved": samples.iter().filter(|sample| sample.owner_status.is_none()).count(),
++    })
++}
++
++fn relation_count(rows: &[&SearchTransportSample], relation: SearchDequeuePollRelation) -> usize {
++    rows.iter()
++        .filter(|sample| sample.dequeue_poll_relation == Some(relation))
++        .count()
++}
++
++fn worker_statuses(samples: &[SearchTransportSample]) -> Value {
++    let row = |status| {
++        let rows = samples
++            .iter()
++            .filter(|sample| sample.worker_status == Some(status))
++            .collect::<Vec<_>>();
++        json!({
++            "count": rows.len(),
++            "queueIncludingSubmit": summary(rows.iter().filter_map(|sample| queue_time(sample))),
++            "workerToExit": summary(rows.iter().filter_map(|sample| worker_time(sample))),
++            "submitToOwnerService": summary(rows.iter().filter_map(|sample| service_time(sample))),
++        })
++    };
++    json!({
++        "delivered": row(SearchWorkerDisposition::Delivered),
++        "cancelled": row(SearchWorkerDisposition::Cancelled),
++        "failed": row(SearchWorkerDisposition::Failed),
++        "dropped": row(SearchWorkerDisposition::Dropped),
++        "notExited": samples.iter().filter(|sample| sample.worker_status.is_none()).count(),
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_transport_selectors.rs
+@@ -0,0 +1,70 @@
++use super::{EpochPattern, RenewalMode, selected_arm};
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "one paced Driver sharing exactly two native CPU workers"]
++async fn selected_native_load_one_room() {
++    selected_arm(1, RenewalMode::Disabled, EpochPattern::Synchronized).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight paced Drivers sharing exactly two native CPU workers"]
++async fn selected_native_load_eight_rooms() {
++    selected_arm(8, RenewalMode::Disabled, EpochPattern::Synchronized).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "one paced Driver with the optional renewal prefix"]
++async fn selected_renewal_load_one_room() {
++    selected_arm(1, RenewalMode::Single, EpochPattern::Synchronized).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight paced Drivers with the optional renewal prefix"]
++async fn selected_renewal_load_eight_rooms() {
++    selected_arm(8, RenewalMode::Single, EpochPattern::Synchronized).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "one paced Driver with consecutive and workerless renewal"]
++async fn selected_combined_load_one_room() {
++    selected_arm(
++        1,
++        RenewalMode::ConsecutiveWorkerless,
++        EpochPattern::Synchronized,
++    )
++    .await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight paced Drivers with consecutive and workerless renewal"]
++async fn selected_combined_load_eight_rooms() {
++    selected_arm(
++        8,
++        RenewalMode::ConsecutiveWorkerless,
++        EpochPattern::Synchronized,
++    )
++    .await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight evenly staggered paced Drivers, native Search"]
++async fn selected_transport_staggered_native_eight_rooms() {
++    selected_arm(8, RenewalMode::Disabled, EpochPattern::EvenlyStaggered).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight evenly staggered paced Drivers, single renewal"]
++async fn selected_transport_staggered_renewal_eight_rooms() {
++    selected_arm(8, RenewalMode::Single, EpochPattern::EvenlyStaggered).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight evenly staggered paced Drivers, combined renewal"]
++async fn selected_transport_staggered_combined_eight_rooms() {
++    selected_arm(
++        8,
++        RenewalMode::ConsecutiveWorkerless,
++        EpochPattern::EvenlyStaggered,
++    )
++    .await;
++}

@@ -72,6 +72,9 @@ resume, the next round and cleanup.
 The [repeated load comparison](../history/cpu-search-renewal-repeated-load-2026-12-13.md)
 samples three fresh eight-room processes per renewal mode. Queue and worker timing still
 describe timely results, and each cohort starts on one synchronized clock.
+The [transport observer](../history/cpu-search-renewal-transport-observer-2026-12-13.md)
+includes missed jobs and compares two synchronized samples with two evenly staggered
+samples. It attributes dequeue timing to the actual owner poll interval.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

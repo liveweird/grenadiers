@@ -1,0 +1,923 @@
+--- a/core/src/cpu/experimental/breach_advance.rs
++++ b/core/src/cpu/experimental/breach_advance.rs
+@@ -6 +6 @@
+-use super::frontier_breach_diagnosis::{Candidate, diagnose};
++use super::frontier_breach_diagnosis::{Candidate, compare_approaches, diagnose};
+@@ -10,0 +11 @@
++const MAX_TARGET_RECORDS: usize = 128;
+@@ -15,0 +17 @@
++    QualifiedOpening,
+@@ -25,0 +28,3 @@
++    pub approach_steps: u16,
++    pub own_position: Position,
++    pub rival_position: Position,
+@@ -34,0 +40,18 @@
++    pub targets: Vec<BreachAdvanceEvent>,
++    pub opening: Option<BreachOpeningWitness>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct BreachOpeningWitness {
++    pub observed: Tick,
++    pub ordinary_approach: CellId,
++    pub ordinary_barrier: Option<CellId>,
++    pub ordinary_breaches: Option<u16>,
++    pub ordinary_steps: Option<u32>,
++    pub ranked_approach: Option<CellId>,
++    pub ranked_barrier: Option<CellId>,
++    pub ranked_breaches: Option<u16>,
++    pub ranked_steps: Option<u32>,
++    pub admitted: bool,
++    pub scan_failed: bool,
++    pub scan_work: u32,
+@@ -105 +128,18 @@
+-        let target = active_target(state, observation, own, blocked, scene.rival.position, work);
++        let target = if state.arm == BreachAdvanceArm::QualifiedOpening {
++            match state.summary.opening {
++                None => qualify_opening(
++                    state,
++                    observation,
++                    own,
++                    scene.rival.position,
++                    original_target,
++                    work,
++                ),
++                Some(opening) if opening.admitted => {
++                    active_target(state, observation, own, blocked, scene.rival.position, work)
++                }
++                Some(_) => None,
++            }
++        } else {
++            active_target(state, observation, own, blocked, scene.rival.position, work)
++        };
+@@ -114,0 +155,3 @@
++            approach_steps: own.distance(target.approach).unwrap_or(u16::MAX),
++            own_position: scene.own.position,
++            rival_position: scene.rival.position,
+@@ -117,0 +161,7 @@
++        if state.summary.targets.len() < MAX_TARGET_RECORDS
++            && state.summary.targets.last().is_none_or(|previous| {
++                previous.approach != event.approach || previous.barrier != event.barrier
++            })
++        {
++            state.summary.targets.push(event);
++        }
+@@ -123,0 +174,36 @@
++}
++
++fn qualify_opening(
++    state: &mut State,
++    observation: &Observation,
++    own: &TerrainField,
++    rival: Position,
++    ordinary_approach: CellId,
++    work: &mut WorkBudget,
++) -> Option<Candidate> {
++    let mut scan = WorkBudget::new(ROUTE_WORK_LIMIT.min(work.remaining()));
++    let comparison =
++        compare_approaches(observation, own, rival, Some(ordinary_approach), &mut scan);
++    let scan_failed = comparison.is_err();
++    let (ranked, ordinary) = comparison.unwrap_or_default();
++    work.try_take(scan.spent()).ok()?;
++    let ranked_approach = ranked.map(|candidate| candidate.approach);
++    let admitted = ranked.zip(ordinary).is_some_and(|(best, ordinary)| {
++        best.approach != ordinary.approach && best.breaches() < ordinary.breaches()
++    });
++    state.summary.opening = Some(BreachOpeningWitness {
++        observed: observation.parts().tick,
++        ordinary_approach,
++        ordinary_barrier: ordinary.map(|candidate| candidate.barrier),
++        ordinary_breaches: ordinary.map(Candidate::breaches),
++        ordinary_steps: ordinary.map(|candidate| candidate.total_steps),
++        ranked_approach,
++        ranked_barrier: ranked.map(|candidate| candidate.barrier),
++        ranked_breaches: ranked.map(Candidate::breaches),
++        ranked_steps: ranked.map(|candidate| candidate.total_steps),
++        admitted,
++        scan_failed,
++        scan_work: scan.spent(),
++    });
++    state.target = ranked.filter(|_| admitted);
++    state.target
+--- a/core/src/cpu/experimental/frontier_breach_diagnosis.rs
++++ b/core/src/cpu/experimental/frontier_breach_diagnosis.rs
+@@ -231,0 +232,10 @@
++    Ok(compare_approaches(observation, own, rival, None, work)?.0)
++}
++
++pub(super) fn compare_approaches(
++    observation: &Observation,
++    own: &TerrainField,
++    rival: Position,
++    ordinary_approach: Option<CellId>,
++    work: &mut WorkBudget,
++) -> Result<(Option<Candidate>, Option<Candidate>), ()> {
+@@ -236,0 +247 @@
++    let mut ordinary = None;
+@@ -263,0 +275,7 @@
++            if ordinary_approach == Some(approach) {
++                take(work, 1)?;
++                if ordinary.is_none_or(|current| candidate_key(candidate) < candidate_key(current))
++                {
++                    ordinary = Some(candidate);
++                }
++            }
+@@ -266 +284 @@
+-    Ok(best)
++    Ok((best, ordinary))
+--- a/core/src/cpu/experimental/frontier_breach_diagnosis_tests.rs
++++ b/core/src/cpu/experimental/frontier_breach_diagnosis_tests.rs
+@@ -6 +6,51 @@
+-use super::{frontier_breach_diagnosis::diagnose_for_test, tests};
++use super::{
++    frontier_breach_diagnosis::{compare_approaches, diagnose_for_test},
++    navigation::TerrainField,
++    tests,
++};
++
++#[test]
++fn compares_the_ranked_breach_count_to_the_ordinary_approach() {
++    use crate::cpu::WorkBudget;
++
++    let own = CellId::new(5, 5);
++    let rival = CellId::new(9, 5);
++    let ordinary_approach = CellId::new(6, 5);
++    let ranked_approach = CellId::new(5, 6);
++    let observed = topology(
++        own,
++        rival,
++        &[
++            own,
++            ordinary_approach,
++            CellId::new(7, 5),
++            CellId::new(8, 5),
++            rival,
++            ranked_approach,
++            CellId::new(5, 7),
++            CellId::new(6, 7),
++            CellId::new(7, 7),
++            CellId::new(8, 7),
++            CellId::new(9, 7),
++            CellId::new(9, 6),
++        ],
++        &[CellId::new(7, 5), CellId::new(8, 5), CellId::new(5, 7)],
++    );
++    let mut work = WorkBudget::new(10_000);
++    let reachable = TerrainField::new(&observed, Position::center(own), &mut work).unwrap();
++    let (ranked, ordinary) = compare_approaches(
++        &observed,
++        &reachable,
++        Position::center(rival),
++        Some(ordinary_approach),
++        &mut work,
++    )
++    .unwrap();
++    let ranked = ranked.unwrap();
++    assert_eq!((ranked.approach, ranked.breaches()), (ranked_approach, 1));
++    let ordinary = ordinary.unwrap();
++    assert_eq!(
++        (ordinary.approach, ordinary.breaches()),
++        (ordinary_approach, 2)
++    );
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -66 +66,2 @@
+-    BreachAdvanceArm, BreachAdvanceEvent, BreachAdvanceSummary, with_breach_advance,
++    BreachAdvanceArm, BreachAdvanceEvent, BreachAdvanceSummary, BreachOpeningWitness,
++    with_breach_advance,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -18,0 +19,2 @@
++#[path = "cpu_challenger_league_map29_route_guard_tests.rs"]
++mod map29_route_guard_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_development.rs
+@@ -0,0 +1,92 @@
++use grenadiers_core::cpu::experimental::{
++    BreachAdvanceArm, BreachAdvanceSummary, JunctionRecoverySummary, with_breach_advance,
++    with_junction_recovery,
++};
++use serde_json::json;
++
++use super::super::super::{LEAGUE_UPDATE_CAP, LeagueReport, move_progress_development_tests, run};
++use super::super::with_strongest;
++use super::projection;
++
++struct Captured {
++    report: LeagueReport,
++    breach: BreachAdvanceSummary,
++    junction: JunctionRecoverySummary,
++}
++
++macro_rules! development_map_test {
++    ($name:ident, $map:literal) => {
++        #[test]
++        #[ignore = "opt-in qualified-opening candidate-only development shard"]
++        fn $name() {
++            screen_map($map);
++        }
++    };
++}
++
++development_map_test!(selected_route_guard_development_map11, 11);
++development_map_test!(selected_route_guard_development_map17, 17);
++development_map_test!(selected_route_guard_development_map23, 23);
++development_map_test!(selected_route_guard_development_map29, 29);
++development_map_test!(selected_route_guard_development_map31, 31);
++development_map_test!(selected_route_guard_development_map37, 37);
++development_map_test!(selected_route_guard_development_map41, 41);
++development_map_test!(selected_route_guard_development_map43, 43);
++
++fn screen_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, |case| {
++        let ((result, breach), junction) = with_junction_recovery(|| {
++            with_breach_advance(BreachAdvanceArm::QualifiedOpening, || {
++                with_strongest(|| run(case, LEAGUE_UPDATE_CAP)).0
++            })
++        });
++        let captured = Captured {
++            report: result.expect("fixed qualified-opening development replay"),
++            breach,
++            junction,
++        };
++        emit(&captured);
++        assert_ordinary(&captured);
++    });
++}
++
++fn assert_ordinary(captured: &Captured) {
++    let report = &captured.report;
++    move_progress_development_tests::assert_ordinary(report);
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert!(report.running_updates <= LEAGUE_UPDATE_CAP);
++    let focal = usize::from(report.focal_seat == "two");
++    let controller = report.sides[focal]
++        .controller_work
++        .expect("Search controller work");
++    assert!(captured.breach.work + captured.junction.work <= controller);
++}
++
++fn emit(captured: &Captured) {
++    let report = &captured.report;
++    let focal = usize::from(report.focal_seat == "two");
++    println!(
++        "GRENADIERS_CPU_ROUTE_GUARD_DEVELOPMENT={}",
++        json!({
++            "identity": {"map": report.arena_seed, "seat": report.focal_seat,
++                "simulationSeed": report.simulation_seed, "reference": report.reference_identity},
++            "result": report.round_result,
++            "runningUpdates": report.running_updates,
++            "fingerprint": report.physical_subset_fingerprint,
++            "opening": captured.breach.opening.map(projection::opening),
++            "route": {"selected": captured.breach.selected,
++                "targets": captured.breach.targets.len(), "work": captured.breach.work},
++            "junction": {"examined": captured.junction.examined,
++                "attempts": captured.junction.attempts, "selected": captured.junction.selected,
++                "refused": captured.junction.refused,
++                "protectedRenewals": captured.junction.protected_renewals,
++                "work": captured.junction.work},
++            "work": {"controller": report.sides[focal].controller_work,
++                "queue": report.queue.work},
++            "stalls": report.sides[focal].finite_wait_metrics,
++            "ordinary": {"shadowExact": report.shadow_exact, "replayExact": report.replay_exact,
++                "rejected": report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++        })
++    );
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_pins.rs
+@@ -0,0 +1,98 @@
++use serde_json::Value;
++
++use super::{Captured, projection};
++
++pub(super) fn assert_diagnostic_divergence(plant: &Captured, recompute: &Captured) {
++    let value = projection::divergence(plant, recompute);
++    assert_eq!(value["firstAdmittedInput"], 1509);
++    assert_eq!(value["firstPhysicalStep"], 1510);
++    assert_command(&value["controlCommand"], "Direction(West)", [1, 4]);
++    assert_command(&value["trialCommand"], "Direction(North)", [5, 2]);
++}
++
++pub(super) fn assert_guarded_success(
++    arena_seed: u8,
++    plant: &Captured,
++    prior: &Captured,
++    guarded: &Captured,
++) {
++    let summary = guarded.breach.as_ref().expect("guarded breach summary");
++    let opening = summary.opening.expect("early qualified-opening decision");
++    assert_eq!(opening.observed.0, 183);
++    assert!(!opening.scan_failed);
++    assert_eq!(
++        (opening.ordinary_steps, opening.ranked_steps),
++        (Some(22), Some(22))
++    );
++    if arena_seed == 29 {
++        assert_eq!(
++            guarded.report.physical_subset_fingerprint,
++            "413fecd6f0132214"
++        );
++        assert_eq!(guarded.report.round_result.as_deref(), Some("Winner(One)"));
++        assert_eq!(guarded.report.running_updates, 8950);
++        assert_eq!(guarded.native.steps, plant.native.steps);
++        assert_eq!(guarded.native.inputs, plant.native.inputs);
++        assert!(!opening.admitted);
++        assert_eq!(
++            (opening.ordinary_breaches, opening.ranked_breaches),
++            (Some(8), Some(8))
++        );
++        assert_eq!(cell(opening.ordinary_approach), [2, 1]);
++        assert_eq!(opening.ranked_approach.map(cell), Some([2, 1]));
++        assert_eq!(opening.ordinary_barrier.map(cell), Some([3, 1]));
++        assert_eq!(opening.ranked_barrier.map(cell), Some([3, 1]));
++        assert_eq!(summary.selected, 0);
++        assert!(summary.targets.is_empty());
++    } else {
++        assert_eq!(
++            guarded.report.physical_subset_fingerprint,
++            "1a3c24a0d1e07dca"
++        );
++        assert_eq!(guarded.report.round_result.as_deref(), Some("Winner(One)"));
++        assert_eq!(guarded.report.running_updates, 7594);
++        assert_eq!(guarded.native.steps, prior.native.steps);
++        assert_eq!(guarded.native.inputs, prior.native.inputs);
++        assert!(opening.admitted);
++        assert_eq!(
++            (opening.ordinary_breaches, opening.ranked_breaches),
++            (Some(11), Some(10))
++        );
++        assert_eq!(cell(opening.ordinary_approach), [2, 1]);
++        assert_eq!(opening.ranked_approach.map(cell), Some([1, 3]));
++        assert_eq!(summary.selected, 22);
++        assert_west_junction(guarded);
++    }
++}
++
++fn assert_west_junction(captured: &Captured) {
++    let summary = captured.junction.as_ref().expect("junction summary");
++    assert_eq!(
++        (summary.attempts, summary.selected, summary.refused),
++        (1, 1, 0)
++    );
++    assert_eq!(summary.protected_renewals, 6);
++    let first = summary.first.expect("junction witness");
++    assert_eq!(first.execution.0, 7558);
++    assert_eq!(cell(first.origin), [7, 5]);
++    assert_eq!(cell(first.refuge), [6, 5]);
++    assert_eq!(format!("{:?}", first.direction), "West");
++    assert_eq!((first.end_at.0, first.retire_at.0), (7579, 7591));
++    assert_eq!((first.proof_work, first.model_updates), (4524, 71));
++}
++
++fn assert_command(value: &Value, movement: &str, target: [u64; 2]) {
++    assert_eq!(value["observedTick"], 1509);
++    assert_eq!(value["position"], serde_json::json!([1575, 4608]));
++    assert_eq!(value["movement"], movement);
++    assert_eq!(value["movementAccepted"], true);
++    assert_eq!(value["bombAccepted"], false);
++    assert_eq!(
++        value["core"]["objectiveTarget"],
++        serde_json::json!({"column": target[0], "row": target[1]})
++    );
++}
++
++fn cell(value: grenadiers_core::game::CellId) -> [u16; 2] {
++    [value.column, value.row]
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_projection.rs
+@@ -0,0 +1,250 @@
++use grenadiers_core::cpu::experimental::{
++    BreachAdvanceEvent, BreachAdvanceSummary, BreachOpeningWitness,
++};
++use serde_json::{Value, json};
++
++use super::Captured;
++
++pub(super) fn breach(summary: &BreachAdvanceSummary) -> Value {
++    json!({
++        "selected": summary.selected,
++        "work": summary.work,
++        "first": summary.first.map(event),
++        "last": summary.last.map(event),
++        "opening": summary.opening.map(opening),
++        "targets": summary.targets.iter().copied().map(event).collect::<Vec<_>>(),
++        "targetTransitions": summary.targets.windows(2).map(|pair| json!({
++            "observed": pair[1].observed.0,
++            "from": {"approach": cell(pair[0].approach), "barrier": cell(pair[0].barrier)},
++            "to": {"approach": cell(pair[1].approach), "barrier": cell(pair[1].barrier)},
++        })).collect::<Vec<_>>(),
++        "barriersCleared": summary.barriers_cleared.iter().map(|(tick, barrier)|
++            json!({"tick": tick.0, "barrier": cell(*barrier)})).collect::<Vec<_>>(),
++    })
++}
++
++pub(super) fn opening(value: BreachOpeningWitness) -> Value {
++    json!({
++        "observed": value.observed.0,
++        "ordinaryApproach": cell(value.ordinary_approach),
++        "ordinaryBarrier": value.ordinary_barrier.map(cell),
++        "ordinaryBreaches": value.ordinary_breaches,
++        "ordinarySteps": value.ordinary_steps,
++        "rankedApproach": value.ranked_approach.map(cell),
++        "rankedBarrier": value.ranked_barrier.map(cell),
++        "rankedBreaches": value.ranked_breaches,
++        "rankedSteps": value.ranked_steps,
++        "admitted": value.admitted,
++        "scanFailed": value.scan_failed,
++        "scanWork": value.scan_work,
++    })
++}
++
++fn event(value: BreachAdvanceEvent) -> Value {
++    json!({
++        "observed": value.observed.0,
++        "originalTarget": cell(value.original_target),
++        "approach": cell(value.approach),
++        "barrier": cell(value.barrier),
++        "breaches": value.breaches,
++        "routeSteps": value.route_steps,
++        "approachSteps": value.approach_steps,
++        "ownPosition": [value.own_position.x, value.own_position.y],
++        "rivalPosition": [value.rival_position.x, value.rival_position.y],
++    })
++}
++
++pub(super) fn divergence(control: &Captured, trial: &Captured) -> Value {
++    let step = first_step(control, trial);
++    let input = first_input(control, trial);
++    json!({
++        "firstPhysicalStep": step,
++        "firstAdmittedInput": input,
++        "controlInput": input.and_then(|tick| input_at(control, tick)),
++        "trialInput": input.and_then(|tick| input_at(trial, tick)),
++        "controlCommand": input.and_then(|tick| command_at(control, tick + 1)),
++        "trialCommand": input.and_then(|tick| command_at(trial, tick + 1)),
++        "controlTerrain": input.and_then(|tick| terrain_at(control, tick + 1)),
++        "trialTerrain": input.and_then(|tick| terrain_at(trial, tick + 1)),
++        "controlTrajectory": step.map(|tick| trajectory(control, tick)),
++        "trialTrajectory": step.map(|tick| trajectory(trial, tick)),
++    })
++}
++
++fn first_step(control: &Captured, trial: &Captured) -> Option<u64> {
++    control
++        .native
++        .steps
++        .iter()
++        .zip(&trial.native.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick))
++        .or_else(|| tail_step(control, trial))
++}
++
++fn first_input(control: &Captured, trial: &Captured) -> Option<u64> {
++    control
++        .native
++        .inputs
++        .iter()
++        .zip(&trial.native.inputs)
++        .find_map(|(left, right)| (left != right).then_some(left.drained_at_tick))
++        .or_else(|| tail_input(control, trial))
++}
++
++fn input_at(captured: &Captured, tick: u64) -> Option<Value> {
++    captured
++        .native
++        .inputs
++        .iter()
++        .find(|row| row.drained_at_tick == tick)
++        .and_then(|row| serde_json::to_value(row).ok())
++}
++
++fn command_at(captured: &Captured, execution: u64) -> Option<Value> {
++    command_values(captured).into_iter().find(|row| {
++        row["selected"]["executionTick"]
++            .as_u64()
++            .or_else(|| row["observedTick"].as_u64()?.checked_add(1))
++            == Some(execution)
++    })
++}
++
++fn terrain_at(captured: &Captured, execution: u64) -> Option<Value> {
++    let row = command_at(captured, execution)?;
++    Some(json!({
++        "observed": row["observedTick"],
++        "position": row["position"],
++        "heading": row["heading"],
++        "scene": row["scene"],
++    }))
++}
++
++fn trajectory(captured: &Captured, divergence: u64) -> Vec<Value> {
++    let start = divergence.saturating_sub(12);
++    let end = divergence.saturating_add(24);
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++        .map(|step| {
++            json!({
++                "tick": step.tick,
++                "actors": step.actors,
++                "events": step.events,
++                "inputs": captured.native.inputs.iter()
++                    .filter(|input| input.drained_at_tick == step.tick).collect::<Vec<_>>(),
++            })
++        })
++        .collect()
++}
++
++pub(super) fn terminal(captured: &Captured) -> Value {
++    let focal_id = captured.native.steps.first().map(|step| step.actors[0].id);
++    let death = captured
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| step.events.iter())
++        .find(|event| event.kind == "actorEliminated" && event.actor_id == focal_id)
++        .map(|event| event.tick);
++    let causal_bombs = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| Some(step.tick) == death)
++        .flat_map(|step| step.events.iter())
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref().map(|bomb| bomb.id))
++        .collect::<Vec<_>>();
++    let causal_steps = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| {
++            step.events.iter().any(|event| {
++                event.kind == "actorEliminated"
++                    || event.kind == "roundEnded"
++                    || event.bomb.as_ref().is_some_and(|bomb| {
++                        causal_bombs.contains(&bomb.id)
++                            && matches!(event.kind, "bombPlaced" | "bombDetonated")
++                    })
++            })
++        })
++        .map(|step| event_step(captured, step))
++        .collect::<Vec<_>>();
++    let relevant = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| {
++            step.events.iter().any(|event| {
++                matches!(
++                    event.kind,
++                    "bombPlaced" | "bombDetonated" | "actorEliminated" | "roundEnded"
++                )
++            }) && death.is_none_or(|death| step.tick <= death)
++        })
++        .rev()
++        .take(12)
++        .collect::<Vec<_>>();
++    json!({
++        "deathTick": death,
++        "causalBombIds": causal_bombs,
++        "causalSteps": causal_steps,
++        "eventSteps": relevant.into_iter().rev()
++            .map(|step| event_step(captured, step)).collect::<Vec<_>>(),
++        "final": captured.native.steps.last(),
++        "hazards": captured.native.hazard_tail.iter().filter(|hazard|
++            death.is_some_and(|death| hazard.tick.abs_diff(death) <= 3)).collect::<Vec<_>>(),
++    })
++}
++
++fn event_step(
++    captured: &Captured,
++    step: &super::super::super::map41_survival_capture::Map41SurvivalStep,
++) -> Value {
++    json!({
++        "tick": step.tick,
++        "actors": step.actors,
++        "events": step.events,
++        "inputs": captured.native.inputs.iter()
++            .filter(|input| input.drained_at_tick.abs_diff(step.tick) <= 1).collect::<Vec<_>>(),
++    })
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .clone()
++}
++
++fn tail_step(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.steps.len() != trial.native.steps.len()).then(|| {
++        control
++            .native
++            .steps
++            .get(trial.native.steps.len())
++            .or_else(|| trial.native.steps.get(control.native.steps.len()))
++            .unwrap()
++            .tick
++    })
++}
++
++fn tail_input(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.inputs.len() != trial.native.inputs.len()).then(|| {
++        control
++            .native
++            .inputs
++            .get(trial.native.inputs.len())
++            .or_else(|| trial.native.inputs.get(control.native.inputs.len()))
++            .unwrap()
++            .drained_at_tick
++    })
++}
++
++fn cell(value: grenadiers_core::game::CellId) -> [u16; 2] {
++    [value.column, value.row]
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -0,0 +1,278 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        BreachAdvanceArm, BreachAdvanceSummary, JunctionRecoverySummary, with_breach_advance,
++        with_junction_recovery,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport, map41_survival_capture, map41_survival_tests,
++    move_progress_development_tests, runtime,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++#[path = "cpu_challenger_league_map29_route_guard_development.rs"]
++mod development;
++#[path = "cpu_challenger_league_map29_route_guard_pins.rs"]
++mod pins;
++#[path = "cpu_challenger_league_map29_route_guard_projection.rs"]
++mod projection;
++
++const PLANT_FINGERPRINT: &str = "413fecd6f0132214";
++const RECOMPUTE_FINGERPRINT: &str = "43c7276bc9186efc";
++const HAZARD_TAIL_STEPS: usize = 512;
++const DIAGNOSTIC_LIMIT: usize = 160;
++
++#[derive(Clone, Copy)]
++enum Arm {
++    PlantFirst,
++    Recompute,
++    RecomputeJunction,
++    Guarded,
++}
++
++struct Captured {
++    report: LeagueReport,
++    native: map41_survival_capture::Map41SurvivalCapture,
++    commands: Vec<map41_survival_tests::CommandWitness>,
++    breach: Option<BreachAdvanceSummary>,
++    junction: Option<JunctionRecoverySummary>,
++}
++
++#[test]
++#[ignore = "opt-in Map29 route-regression native diagnostic"]
++fn selected_map29_route_regression_native_diagnostic() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++#[test]
++#[ignore = "opt-in Map29/Map31 qualified-opening native comparison"]
++fn selected_map29_map31_qualified_opening_native_comparison() {
++    for seed in [101, 211] {
++        guard_compare(29, seed);
++        guard_compare(31, seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let plant = capture(simulation_seed, Arm::PlantFirst);
++    let recompute = capture(simulation_seed, Arm::Recompute);
++    emit(simulation_seed, "PLANT_FIRST", &plant, None);
++    emit(simulation_seed, "RECOMPUTE", &recompute, Some(&plant));
++    assert_capture(&plant, PLANT_FINGERPRINT, "Winner(One)", 8950);
++    assert_capture(&recompute, RECOMPUTE_FINGERPRINT, "Winner(Two)", 6679);
++    assert_prefix(&plant, &recompute);
++    pins::assert_diagnostic_divergence(&plant, &recompute);
++    let breach = recompute.breach.as_ref().expect("Recompute summary");
++    assert!(breach.selected > 0);
++    assert!(!breach.targets.is_empty());
++    assert!(breach.work <= controller_work(&recompute));
++}
++
++fn guard_compare(arena_seed: u8, simulation_seed: u8) {
++    let plant = capture_case(arena_seed, simulation_seed, Arm::PlantFirst);
++    let prior_arm = if arena_seed == 29 {
++        Arm::Recompute
++    } else {
++        Arm::RecomputeJunction
++    };
++    let prior = capture_case(arena_seed, simulation_seed, prior_arm);
++    let guarded = capture_case(arena_seed, simulation_seed, Arm::Guarded);
++    emit_guard(arena_seed, simulation_seed, "PLANT_FIRST", &plant, None);
++    emit_guard(arena_seed, simulation_seed, "PRIOR", &prior, Some(&plant));
++    emit_guard(
++        arena_seed,
++        simulation_seed,
++        "QUALIFIED_OPENING",
++        &guarded,
++        Some(&prior),
++    );
++    if arena_seed == 29 {
++        assert_capture(&plant, PLANT_FINGERPRINT, "Winner(One)", 8950);
++        assert_capture(&prior, RECOMPUTE_FINGERPRINT, "Winner(Two)", 6679);
++    } else {
++        assert_capture(&plant, "4d24da5592552420", "Draw(Timeout)", 10_800);
++        assert_capture(&prior, "1a3c24a0d1e07dca", "Winner(One)", 7594);
++    }
++    assert_ordinary(&guarded);
++    pins::assert_guarded_success(arena_seed, &plant, &prior, &guarded);
++}
++
++fn capture(simulation_seed: u8, arm: Arm) -> Captured {
++    capture_case(29, simulation_seed, arm)
++}
++
++fn capture_case(arena_seed: u8, simulation_seed: u8, arm: Arm) -> Captured {
++    let case = league_case(arena_seed, simulation_seed);
++    let operation = || {
++        map41_survival_tests::capture_commands(SeatId::One, true, || {
++            map41_survival_capture::capture_blocks_with_hazard_tail(
++                SeatId::One,
++                HAZARD_TAIL_STEPS,
++                || {
++                    with_strongest(|| {
++                        runtime::run(case, LEAGUE_UPDATE_CAP, Some(DIAGNOSTIC_LIMIT), true)
++                    })
++                    .0
++                },
++            )
++        })
++    };
++    let (base, breach, junction) = match arm {
++        Arm::PlantFirst => (operation(), None, None),
++        Arm::Recompute => {
++            let (base, breach) = with_breach_advance(BreachAdvanceArm::Recompute, operation);
++            (base, Some(breach), None)
++        }
++        Arm::RecomputeJunction => {
++            let ((base, breach), junction) = with_junction_recovery(|| {
++                with_breach_advance(BreachAdvanceArm::Recompute, operation)
++            });
++            (base, Some(breach), Some(junction))
++        }
++        Arm::Guarded => {
++            let ((base, breach), junction) = with_junction_recovery(|| {
++                with_breach_advance(BreachAdvanceArm::QualifiedOpening, operation)
++            });
++            (base, Some(breach), Some(junction))
++        }
++    };
++    let ((report, native), commands) = base;
++    Captured {
++        report: report.expect("fixed Map29 route-regression replay"),
++        native,
++        commands,
++        breach,
++        junction,
++    }
++}
++
++fn league_case(arena_seed: u8, simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: if arena_seed == 29 {
++            "map29-seat-one-reactive-route-guard"
++        } else {
++            "map31-seat-one-reactive-route-guard"
++        },
++        arena_seed,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++    }
++}
++
++fn assert_capture(captured: &Captured, fingerprint: &str, result: &str, updates: u64) {
++    assert_ordinary(captured);
++    let report = &captured.report;
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(report.round_result.as_deref(), Some(result));
++    assert_eq!(report.running_updates, updates);
++}
++
++fn assert_ordinary(captured: &Captured) {
++    let report = &captured.report;
++    move_progress_development_tests::assert_ordinary(report);
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(captured.native.steps.len() as u64, report.running_updates);
++    assert_eq!(captured.commands.len() as u64, report.sides[0].decisions);
++    assert!(captured.commands.iter().all(|row| row.admission_recorded()));
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "movement")
++            .count() as u64,
++        report.sides[0].movement_admitted,
++    );
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|row| row.kind == "bomb")
++            .count() as u64,
++        report.sides[0].bombs_admitted,
++    );
++}
++
++fn emit_guard(map: u8, seed: u8, label: &str, captured: &Captured, control: Option<&Captured>) {
++    println!(
++        "GRENADIERS_CPU_MAP{map}_SEED{seed}_ROUTE_GUARD_{label}={}",
++        json!({
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "breach": captured.breach.as_ref().map(projection::breach),
++            "junction": captured.junction.as_ref().map(|summary| format!("{summary:?}")),
++            "blockClears": captured.native.removed_soft_cells,
++            "counterpart": control.map(|control| projection::divergence(control, captured)),
++            "terminal": projection::terminal(captured),
++            "work": {"controller": controller_work(captured),
++                "breach": captured.breach.as_ref().map(|summary| summary.work)},
++        })
++    );
++}
++
++fn assert_prefix(plant: &Captured, recompute: &Captured) {
++    let divergence = projection::divergence(plant, recompute);
++    let step = divergence["firstPhysicalStep"]
++        .as_u64()
++        .expect("physical divergence");
++    let input = divergence["firstAdmittedInput"]
++        .as_u64()
++        .expect("input divergence");
++    assert!(
++        plant
++            .native
++            .steps
++            .iter()
++            .zip(&recompute.native.steps)
++            .all(|(left, right)| left.tick >= step || left == right)
++    );
++    assert!(
++        plant
++            .native
++            .inputs
++            .iter()
++            .zip(&recompute.native.inputs)
++            .all(|(left, right)| left.drained_at_tick >= input || left == right)
++    );
++}
++
++fn emit(seed: u8, label: &str, captured: &Captured, control: Option<&Captured>) {
++    println!(
++        "GRENADIERS_CPU_MAP29_SEED{seed}_ROUTE_{label}={}",
++        json!({
++            "identity": {"map": 29, "seat": "one", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "breach": captured.breach.as_ref().map(projection::breach),
++            "blockClears": captured.native.removed_soft_cells,
++            "divergence": control.map(|control| projection::divergence(control, captured)),
++            "terminal": projection::terminal(captured),
++            "work": {"controller": controller_work(captured),
++                "breach": captured.breach.as_ref().map(|summary| summary.work)},
++            "stalls": captured.report.sides[0].finite_wait_metrics,
++        })
++    );
++}
++
++fn controller_work(captured: &Captured) -> u64 {
++    captured.report.sides[0]
++        .controller_work
++        .expect("Search controller work")
++}

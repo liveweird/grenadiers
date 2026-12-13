@@ -55,7 +55,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Require a witnessed safe alternate before changing movement. Review strategic
     refusals with Search-specific diagnostics and preserve proven escapes.
   - Complete [resource acceptance](docs/game/cpu-resource-assessment.md) for the frozen
-    candidate before held-out selection. Existing [matched Hard70](docs/history/cpu-matched-resource-2026-12-13.md#full-map-17-match-with-the-side-exit-control)
+    candidate before held-out selection. Existing [matched Hard70](docs/history/cpu-matched-resource-2026-12-13.md#full-map-17-match-with-the-side-exit-control),
+    [active chain recovery](docs/history/cpu-matched-resource-2026-12-13.md#map-41-with-active-chain-recovery)
     and [optimized map-37](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#elapsed-time-in-the-map-37-hard70-match)
     samples cover limited workloads. Define the required subject, measurements and numerical
     limits. Production worker load, broader mechanics and human playtesting remain

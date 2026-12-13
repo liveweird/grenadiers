@@ -143,6 +143,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Hard70 and exhausted certification work against Standard62. Close
     this map-specific branch. Compare the earlier map-23 choice and its
     control's winning sequence with the established map-17 and map-31 gains.
+    The [map-17 seat-One stall trace](docs/history/cpu-map17-structural-stalls-2026-12-13.md)
+    finds repeated north and south recovery into blocked tiles at `(3, 1)`
+    while both lateral neighbors are open. Inspect the completed sideways
+    candidates and their tactical targets before changing recovery ranking.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

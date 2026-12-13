@@ -1,0 +1,176 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -118,0 +119,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_structural_stall_tests.rs"]
++mod structural_stall_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_structural_stall_tests.rs
+@@ -0,0 +1,167 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++        with_frontier_late_turn_filter, with_move_progress_experiment,
++        with_rival_stop_plant_experiment, FrontierLateTurnFilterArm, MoveProgressExperiment,
++        RivalStopPlantExperiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    cases::development_cases, map23_stall_tests::capture_waits, map41_survival_capture,
++    map41_survival_tests::capture_commands, move_progress_development_tests, run, Focal,
++    LeagueCase, LeagueReport, ReferenceProfile,
++};
++
++#[test]
++#[ignore = "opt-in map-17 seat-One structural stationary regression trace"]
++fn selected_map_17_seat_one_structural_stall() {
++    observe(
++        "control-standard62",
++        ReferenceProfile::Standard62,
++        false,
++        "b5160eada243d190",
++        440,
++    );
++    observe(
++        "structural-standard62",
++        ReferenceProfile::Standard62,
++        true,
++        "4dd5aaa2628b4d78",
++        751,
++    );
++    observe(
++        "control-hard70",
++        ReferenceProfile::Hard70,
++        false,
++        "5b4404466a834014",
++        464,
++    );
++    observe(
++        "structural-hard70",
++        ReferenceProfile::Hard70,
++        true,
++        "54d8dbca1b2e9bf2",
++        725,
++    );
++}
++
++fn observe(
++    label: &'static str,
++    reference: ReferenceProfile,
++    structural: bool,
++    fingerprint: &str,
++    stationary: u64,
++) {
++    let case = fixed_case(reference);
++    let ((((report, native), commands), waits), _) = if structural {
++        treatment(|| capture(case))
++    } else {
++        control(|| capture(case))
++    };
++    let report = report.expect("fixed map-17 seat-One stall replay");
++    assert_capture(&report, &native, &commands, &waits, fingerprint, stationary);
++    let search = &report.sides[0];
++    println!(
++        "GRENADIERS_CPU_STRUCTURAL_STALL={}",
++        serde_json::json!({
++            "label": label,
++            "report": {
++                "fingerprint": report.physical_subset_fingerprint,
++                "result": report.round_result, "runningUpdates": report.running_updates,
++                "decisions": search.decisions, "refusals": search.refusals,
++                "bombsPlaced": search.bombs_placed, "pickups": search.pickups,
++                "stationary": search.finite_wait_metrics,
++            },
++            "steps": native.steps, "hazardTail": native.hazard_tail,
++            "inputs": native.inputs, "commands": commands, "waits": waits,
++        })
++    );
++}
++
++fn capture(
++    case: LeagueCase,
++) -> (
++    (
++        (
++            Result<LeagueReport, String>,
++            map41_survival_capture::Map41SurvivalCapture,
++        ),
++        Vec<super::map41_survival_tests::CommandWitness>,
++    ),
++    Vec<super::map23_stall_tests::WaitWitnessRow>,
++) {
++    capture_waits(SeatId::One, || {
++        capture_commands(SeatId::One, true, || {
++            map41_survival_capture::capture(SeatId::One, || run(case, super::LEAGUE_UPDATE_CAP))
++        })
++    })
++}
++
++fn control<T>(
++    operation: impl FnOnce() -> T,
++) -> (
++    T,
++    Option<grenadiers_core::cpu::experimental::RivalStopPlantWitness>,
++) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_fresh_bomb_connectivity_development(operation).0
++        })
++    })
++}
++
++fn treatment<T>(
++    operation: impl FnOnce() -> T,
++) -> (
++    T,
++    Option<grenadiers_core::cpu::experimental::RivalStopPlantWitness>,
++) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_chain_recovery_development(operation).0
++                })
++                .0
++            })
++            .0
++        })
++    })
++}
++
++fn fixed_case(reference: ReferenceProfile) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 17
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.reference == reference
++                && case.simulation_seed == 101
++        })
++        .expect("frozen map-17 seat-One stall case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_capture(
++    report: &LeagueReport,
++    native: &map41_survival_capture::Map41SurvivalCapture,
++    commands: &[super::map41_survival_tests::CommandWitness],
++    waits: &[super::map23_stall_tests::WaitWitnessRow],
++    fingerprint: &str,
++    stationary: u64,
++) {
++    move_progress_development_tests::assert_ordinary(report);
++    let metrics = report.sides[0].finite_wait_metrics.as_ref().unwrap();
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(metrics.non_exempt_stationary_updates, stationary);
++    assert_eq!(native.steps.len(), 10_800);
++    assert_eq!(waits.len(), 10_800);
++    assert_eq!(commands.len() as u64, report.sides[0].decisions);
++    assert!(commands.iter().all(|command| command.admission_recorded()));
++}

@@ -80,8 +80,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     the tile and immediate West fails the blast forecast. The
     [timed West trial](docs/history/cpu-retained-contact-timed-west-2026-12-13.md)
     safely exits nine updates earlier, with 99 stationary updates versus 82
-    in the control. Keep the control and locate the added stalls on the
-    changed trajectory before testing a broader timed replacement.
+    in the control. Keep the control. The
+    [stall audit](docs/history/cpu-timed-west-stalls-2026-12-13.md) matches 54
+    early stationary updates and counts 45 versus 28 after the inputs diverge.
+    The longest new stall renews South against a soft block for eight updates.
+    Check safe alternatives at that later contact before changing the renewal.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

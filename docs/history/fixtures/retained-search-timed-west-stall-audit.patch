@@ -1,0 +1,141 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -11 +11 @@
+-const RETAINED_HAZARD_WINDOW: std::ops::RangeInclusive<u64> = 1790..=2006;
++const RETAINED_HAZARD_WINDOW: std::ops::RangeInclusive<u64> = 1790..=2730;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_tests.rs
+@@ -3 +3 @@
+-    game::{Direction, SeatId},
++    game::{CellId, Direction, SeatId},
+@@ -71,0 +72 @@
++    assert_eq!(active.physical_subset_fingerprint, "99dfb367a5118507");
+@@ -244,0 +246,50 @@
++    let control_spans = directional_spans(&control_trace, case.focal_seat);
++    let active_spans = directional_spans(&active_trace, case.focal_seat);
++    assert_eq!(
++        control_spans
++            .iter()
++            .map(DirectionalSpan::updates)
++            .sum::<u64>(),
++        control_stalls
++    );
++    assert_eq!(
++        active_spans
++            .iter()
++            .map(DirectionalSpan::updates)
++            .sum::<u64>(),
++        active_stalls
++    );
++    let prefix_updates = |spans: &[DirectionalSpan]| {
++        spans
++            .iter()
++            .filter(|span| span.end <= 1998)
++            .map(DirectionalSpan::updates)
++            .sum::<u64>()
++    };
++    let post_updates = |spans: &[DirectionalSpan]| {
++        spans
++            .iter()
++            .filter(|span| span.start > 1998)
++            .map(DirectionalSpan::updates)
++            .sum::<u64>()
++    };
++    assert_eq!(
++        (
++            prefix_updates(&control_spans),
++            prefix_updates(&active_spans)
++        ),
++        (54, 54)
++    );
++    assert_eq!(
++        (post_updates(&control_spans), post_updates(&active_spans)),
++        (28, 45)
++    );
++    let longest_active_suffix = active_spans
++        .iter()
++        .filter(|span| span.start > 1998)
++        .max_by_key(|span| span.updates())
++        .unwrap();
++    assert_eq!(
++        (longest_active_suffix.start, longest_active_suffix.end),
++        (2714, 2721)
++    );
+@@ -254,0 +306,7 @@
++            "controlSpans": control_spans,
++            "activeSpans": active_spans,
++            "spanAccounting": {
++                "prefixThroughExecution1998": [54, 54],
++                "postDivergence": [28, 45],
++                "longestActiveSuffix": longest_active_suffix,
++            },
+@@ -267,0 +326,69 @@
++
++#[test]
++#[ignore = "bounded fixed map-17 timed-West largest-stall audit"]
++fn selected_timed_west_largest_stall_audit() {
++    let case = LeagueCase {
++        label: "map17-timed-west-largest-stall-audit",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let executions = [2662, 2713, 2716, 2719, 2722];
++    let ((((active, trace), preference), witness), decisions) =
++        capture_stall_candidates_at(&executions, || {
++            grenadiers_core::cpu::experimental::with_timed_west_native(|| {
++                with_frontier_lane_preference(|| evaluate_tile(case, Some(CellId::new(1, 5))))
++            })
++        });
++    assert_eq!(active.physical_subset_fingerprint, "99dfb367a5118507");
++    assert_eq!(active.running_updates, 10_800);
++    assert_eq!(active.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert!(active.shadow_exact && active.replay_exact);
++    assert_eq!(
++        decisions
++            .decisions
++            .iter()
++            .map(|decision| decision.execution_tick.0)
++            .collect::<Vec<_>>(),
++        executions
++    );
++    let index = case.focal_seat.index();
++    let steps = trace
++        .steps
++        .iter()
++        .filter(|step| (2657..=2667).contains(&step.tick) || (2706..=2727).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let inputs = trace
++        .inputs
++        .iter()
++        .filter(|input| {
++            (2657..=2667).contains(&input.drained_at_tick)
++                || (2706..=2724).contains(&input.drained_at_tick)
++        })
++        .collect::<Vec<_>>();
++    let hazards = trace
++        .retained_hazard_window
++        .iter()
++        .filter(|step| (2657..=2667).contains(&step.tick) || (2706..=2727).contains(&step.tick))
++        .collect::<Vec<_>>();
++    assert!(steps.iter().all(|step| step.actors[index].alive));
++    println!(
++        "GRENADIERS_CPU_TIMED_WEST_LARGEST_STALL={}",
++        json!({
++            "fingerprint": active.physical_subset_fingerprint,
++            "result": active.round_result,
++            "runningUpdates": active.running_updates,
++            "stationary": active.sides[index].finite_wait_metrics,
++            "trackedTile": [1, 5],
++            "steps": steps,
++            "inputs": inputs,
++            "hazards": hazards,
++            "decisions": super::super::map37_frontier_ranking::candidate_evidence(decisions),
++            "timedWest": format!("{witness:#?}"),
++            "frontierPreference": format!("{preference:?}"),
++            "shadowExact": active.shadow_exact,
++            "replayExact": active.replay_exact,
++        })
++    );
++}

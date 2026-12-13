@@ -172,3 +172,40 @@ league reports outside elapsed fields. Local evidence is in
 | Earlier full reports | `b25ba7b205d28d5571f404c133399bfa419ac88f5607a6c596b158ff1287448f` |
 | Final chronology | `f983ff5fb2c50bea6b48a2334928f3d2b0fea299d6834a5c90e2dcccc2e522c1` |
 | Assessment | `e73767d91d59b280286846cc967620f747d2c083f0a2981480953f471538442e` |
+
+## Candidate checks around the map-17 divergence
+
+The observer inspects 16 decisions against Hard70 and eight against
+Standard62. At execution 1582, West with and without a bomb both predict
+two winning branches and zero marginal demolitions or upgrades. The
+plant wins on modeled final approach. At 1600 the retained West command
+renews successfully. A new West plant replaces it after completing all
+six occupied-board branches, with zero marginal demolitions or upgrades.
+The two treatments take the same course through this chain.
+
+At execution 1795, the Hard70 match has a completed eastward plant with
+two marginal demolitions in each of four branches. Those demolitions
+decide the comparison with the completed eastward move. In the Standard62
+match, five completed eastward plant branches also credit two marginal
+demolitions each. The sixth hits the work allowance at 65,499 units spent
+and the planner chooses a movement-only recovery. All decisions use the
+same 65,536-unit ceiling. The trace establishes the reason for the first
+different choices. Both earlier bomb placements are shared, and the
+available later actions supply no witnessed route to restore the Hard70
+win while preserving the Standard62 result.
+
+Apply the [candidate observer delta](fixtures/retained-search-map17-later-decisions.patch)
+after the post-escape delta. It reproduces six changes or additions
+and leaves 2,829 files intact. Run the same offline release build and the
+ignored test ending in
+`map17_later_decision_tests::selected_map_17_later_decision_candidates`.
+Both compact reports match the saved fingerprints and focal counters.
+Both pass ordinary admission, exact shadow and Replay43. Local evidence
+is in `target/cpu-map17-later-decisions/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `4e3645fe5c26d73b42c8dfe39ef91a095f3c6a12f885cb26198da05e602dfe09` |
+| Source proof | `c7d85974a53b886762f9a6487c0877219c03399cea702b00e697353d32f6a003` |
+| Candidate traces | `c14a35344adaca960dcbf73ce7242ae5ee5216639dbbee9f5006443be74a2f8c` |
+| Independent assessment | `db66ee8968fb99b08a21fa14d6aec60f7c44f8a127970c8721c02776bbade0d3` |

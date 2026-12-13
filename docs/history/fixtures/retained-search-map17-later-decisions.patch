@@ -1,0 +1,190 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -98 +98 @@
+-pub use stall_candidates::capture_map29_stall_candidates;
++pub use stall_candidates::{capture_map29_stall_candidates, capture_stall_candidates_at};
+--- a/core/src/cpu/experimental/stall_candidate_types.rs
++++ b/core/src/cpu/experimental/stall_candidate_types.rs
+@@ -57,0 +58 @@
++    pub own_demolition: Option<u16>,
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -16,0 +17 @@
++const MAX_CAPTURE_TICKS: usize = 24;
+@@ -19,0 +21 @@
++    execution_ticks: Vec<u64>,
+@@ -66,0 +69,10 @@
++    capture_stall_candidates_at(&TICKS, operation)
++}
++
++#[doc(hidden)]
++pub fn capture_stall_candidates_at<T>(
++    execution_ticks: &[u64],
++    operation: impl FnOnce() -> T,
++) -> (T, StallCandidateCapture) {
++    assert!(!execution_ticks.is_empty() && execution_ticks.len() <= MAX_CAPTURE_TICKS);
++    assert!(execution_ticks.windows(2).all(|pair| pair[0] < pair[1]));
+@@ -69 +81,4 @@
+-        *capture.borrow_mut() = Some(Capture::default());
++        *capture.borrow_mut() = Some(Capture {
++            execution_ticks: execution_ticks.to_vec(),
++            ..Capture::default()
++        });
+@@ -84,4 +99,8 @@
+-    if !TICKS.contains(&execution_tick.0) {
+-        return;
+-    }
+-    with_capture(|capture| {
++    with_capture(|capture| {
++        if capture
++            .execution_ticks
++            .binary_search(&execution_tick.0)
++            .is_err()
++        {
++            return;
++        }
+@@ -128 +147 @@
+-        if capture.output.decisions.len() == TICKS.len() {
++        if capture.output.decisions.len() == capture.execution_ticks.len() {
+@@ -253 +272 @@
+-        let (outcome, win, own_upgrade, committed, endpoint) = match result {
++        let (outcome, win, own_demolition, own_upgrade, committed, endpoint) = match result {
+@@ -256,0 +276 @@
++                Some(result.own_demolition),
+@@ -261,2 +281,2 @@
+-            Ok(None) => ("rejected", None, None, None, None),
+-            Err(_) => ("error", None, None, None, None),
++            Ok(None) => ("rejected", None, None, None, None, None),
++            Err(_) => ("error", None, None, None, None, None),
+@@ -277,0 +298 @@
++                own_demolition,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -69,0 +70,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map17_later_decision_tests.rs"]
++mod map17_later_decision_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_later_decision_tests.rs
+@@ -0,0 +1,103 @@
++use grenadiers_core::cpu::experimental::{
++    FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++    capture_stall_candidates_at, with_fresh_bomb_connectivity_development,
++    with_frontier_late_turn_filter, with_move_progress_experiment,
++    with_rival_stop_plant_experiment,
++};
++use grenadiers_core::game::SeatId;
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
++    move_progress_development_tests, run, south_stall_tests,
++};
++
++const HARD_TICKS: [u64; 16] = [
++    1_576, 1_579, 1_582, 1_585, 1_594, 1_597, 1_600, 1_603, 1_789, 1_792, 1_795, 1_798, 1_801,
++    1_804, 1_807, 1_810,
++];
++const LATER_TICKS: [u64; 8] = [1_789, 1_792, 1_795, 1_798, 1_801, 1_804, 1_807, 1_810];
++
++#[test]
++#[ignore = "opt-in map-17 candidate details before and after opponent divergence"]
++fn selected_map_17_later_decision_candidates() {
++    observe(
++        "hard-structural",
++        ReferenceProfile::Hard70,
++        &HARD_TICKS,
++        "f9598bd3a4f65f04",
++        "Draw(Timeout)",
++        10_800,
++    );
++    observe(
++        "standard-structural",
++        ReferenceProfile::Standard62,
++        &LATER_TICKS,
++        "16872d1df559b8bd",
++        "Winner(Two)",
++        10_591,
++    );
++}
++
++fn observe(
++    label: &'static str,
++    reference: ReferenceProfile,
++    ticks: &[u64],
++    fingerprint: &str,
++    result: &str,
++    updates: u64,
++) {
++    let case = fixed_case(reference);
++    let (report, candidates) =
++        strongest(|| capture_stall_candidates_at(ticks, || run(case, super::LEAGUE_UPDATE_CAP)));
++    let report = report.expect("fixed map-17 later-decision replay");
++    assert_report(&report, fingerprint, result, updates);
++    let search = &report.sides[1];
++    println!(
++        "GRENADIERS_CPU_MAP17_LATER_DECISIONS={}",
++        serde_json::json!({
++            "label": label,
++            "report": {
++                "fingerprint": report.physical_subset_fingerprint,
++                "result": report.round_result, "runningUpdates": report.running_updates,
++                "decisions": search.decisions, "refusals": search.refusals,
++                "bombsPlaced": search.bombs_placed, "pickups": search.pickups,
++                "controllerWork": search.controller_work,
++            },
++            "outcomes": south_stall_tests::candidate_evidence(candidates, ticks),
++        })
++    );
++}
++
++fn strongest<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_fresh_bomb_connectivity_development(|| {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::Structural, operation).0
++            })
++            .0
++        })
++        .0
++    })
++}
++
++fn fixed_case(reference: ReferenceProfile) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 17
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::Two
++                && case.reference == reference
++                && case.simulation_seed == 101
++        })
++        .expect("frozen map-17 later-decision case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str, result: &str, updates: u64) {
++    move_progress_development_tests::assert_ordinary(report);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(report.round_result.as_deref(), Some(result));
++    assert_eq!(report.running_updates, updates);
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_south_stall_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_south_stall_tests.rs
+@@ -156 +156 @@
+-        candidate_evidence(candidates)
++        candidate_evidence(candidates, &OBSERVED_TICKS.map(|tick| tick + 1))
+@@ -168 +168,4 @@
+-fn candidate_evidence(capture: StallCandidateCapture) -> serde_json::Value {
++pub(super) fn candidate_evidence(
++    capture: StallCandidateCapture,
++    execution_ticks: &[u64],
++) -> serde_json::Value {
+@@ -176 +179 @@
+-        OBSERVED_TICKS.map(|tick| tick + 1)
++        execution_ticks
+@@ -191 +194,2 @@
+-                "ownAlive": branch.own_alive, "win": branch.win, "ownUpgrade": branch.own_upgrade,
++                "ownAlive": branch.own_alive, "win": branch.win,
++                "ownDemolition": branch.own_demolition, "ownUpgrade": branch.own_upgrade,

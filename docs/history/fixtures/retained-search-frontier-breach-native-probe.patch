@@ -1,0 +1,496 @@
+--- a/core/src/cpu/experimental/frontier_breach_diagnosis.rs
++++ b/core/src/cpu/experimental/frontier_breach_diagnosis.rs
+@@ -213,3 +213,3 @@
+-struct Candidate {
+-    barrier: CellId,
+-    approach: CellId,
++pub(super) struct Candidate {
++    pub(super) barrier: CellId,
++    pub(super) approach: CellId,
+@@ -217,4 +217,10 @@
+-    total_steps: u32,
+-}
+-
+-fn diagnose(
++    pub(super) total_steps: u32,
++}
++
++impl Candidate {
++    pub(super) const fn breaches(self) -> u16 {
++        self.cost.breaches
++    }
++}
++
++pub(super) fn diagnose(
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_breach_native_probe.rs
+@@ -0,0 +1,304 @@
++use std::cell::{Cell, RefCell};
++
++use crate::{
++    cpu::{ManualIntent, Observation, WorkBudget},
++    game::{CellId, Direction, Position, Tick},
++};
++
++use super::{
++    Diagnostics, NoPlan, Objective, SelectedProgramDiagnostic,
++    frontier_breach_diagnosis::{Candidate, diagnose},
++    navigation::{StrategicGoal, TerrainCache, TerrainField},
++    program::{OwnProgram, retreat_direction},
++    scenario_build::{ScenarioCache, build_owned_scenario},
++    scene::TacticalScene,
++    scoring::score_diagnostic,
++};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierBreachProbeOutcome {
++    Completed,
++    NoCompletedCandidate,
++    WorkExhausted,
++    UnsupportedScenario,
++    UnsupportedRetreat,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierBreachProbeSummary {
++    pub execution_tick: Tick,
++    pub own_cell: CellId,
++    pub rival_cell: CellId,
++    pub control_target: CellId,
++    pub first_barrier: CellId,
++    pub approach: CellId,
++    pub breaches: u16,
++    pub route_steps: u32,
++    pub control_work_spent: u32,
++    pub static_work_spent: u32,
++    pub rollout_work_spent: u32,
++    pub residual_before_static: u32,
++    pub outcome: FrontierBreachProbeOutcome,
++    pub completed_candidates: u16,
++    pub unsupported_branches: u16,
++    pub score_exhaustions: u16,
++    pub score: Option<[i64; 6]>,
++    pub control_selected: Option<SelectedProgramDiagnostic>,
++    pub selected: Option<SelectedProgramDiagnostic>,
++    pub requested_bomb: bool,
++    pub selection_differs: bool,
++    pub selected_reduces_approach_distance: bool,
++    pub modeled_demolition: i64,
++    pub named_barrier_certified: bool,
++}
++
++#[derive(Default)]
++struct State {
++    own: Option<TerrainField>,
++    summary: Option<FrontierBreachProbeSummary>,
++}
++
++thread_local! {
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| active.set(false));
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_frontier_breach_native_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<FrontierBreachProbeSummary>) {
++    ACTIVE.with(|active| {
++        assert!(
++            !active.replace(true),
++            "frontier breach native probe cannot be nested"
++        );
++    });
++    STATE.with(|state| *state.borrow_mut() = State::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn retain_own(field: &TerrainField) {
++    if ACTIVE.with(Cell::get) {
++        STATE.with(|state| state.borrow_mut().own = Some(field.clone()));
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn observe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++    gate: (bool, bool, bool, bool),
++    control_work: WorkBudget,
++    control_selected: Option<SelectedProgramDiagnostic>,
++) {
++    if !ACTIVE.with(Cell::get) {
++        return;
++    }
++    STATE.with(|state| {
++        let (occupied, fresh_ordinary, completed, exhausted) = gate;
++        let mut state = state.borrow_mut();
++        let own = state.own.take();
++        if state.summary.is_some()
++            || goal.objective != Objective::Frontier
++            || occupied
++            || !fresh_ordinary
++            || !completed
++            || exhausted
++            || control_work.exhausted()
++        {
++            return;
++        }
++        let Some(own) = own else {
++            return;
++        };
++        let Some(control_target) = goal.target.and_then(Position::cell) else {
++            return;
++        };
++        let residual_before_static = control_work.remaining();
++        let mut audit = WorkBudget::new(residual_before_static);
++        let Ok(Some(candidate)) = diagnose(observation, &own, scene.rival.position, &mut audit)
++        else {
++            return;
++        };
++        if candidate.approach == control_target {
++            return;
++        }
++        let static_work_spent = audit.spent();
++        let (outcome, diagnostics, selected, score) =
++            evaluate_alternative(observation, scene, execution_tick, candidate, &mut audit);
++        let rollout_work_spent = audit.spent().saturating_sub(static_work_spent);
++        let own_cell = scene
++            .own
++            .position
++            .cell()
++            .expect("supported scene has own cell");
++        let rival_cell = scene
++            .rival
++            .position
++            .cell()
++            .expect("supported scene has rival cell");
++        let selected_reduces_approach_distance = selected
++            .and_then(|selected| selected.root)
++            .and_then(|direction| super::navigation::adjacent(own_cell, direction))
++            .is_some_and(|next| {
++                cell_distance(next, candidate.approach)
++                    < cell_distance(own_cell, candidate.approach)
++            });
++        let modeled_demolition = score.map_or(0, |score| score[2]);
++        state.summary = Some(FrontierBreachProbeSummary {
++            execution_tick,
++            own_cell,
++            rival_cell,
++            control_target,
++            first_barrier: candidate.barrier,
++            approach: candidate.approach,
++            breaches: candidate.breaches(),
++            route_steps: candidate.total_steps,
++            control_work_spent: control_work.spent(),
++            static_work_spent,
++            rollout_work_spent,
++            residual_before_static,
++            outcome,
++            completed_candidates: diagnostics.completed_candidates,
++            unsupported_branches: diagnostics.unsupported_branches,
++            score_exhaustions: diagnostics.score_exhaustions,
++            score,
++            control_selected,
++            selected,
++            requested_bomb: selected
++                .is_some_and(|selected| selected.manual == Some(ManualIntent::Bomb)),
++            selection_differs: selected != control_selected,
++            selected_reduces_approach_distance,
++            modeled_demolition,
++            named_barrier_certified: false,
++        });
++    });
++}
++
++fn cell_distance(left: CellId, right: CellId) -> u32 {
++    u32::from(left.column.abs_diff(right.column)) + u32::from(left.row.abs_diff(right.row))
++}
++
++fn evaluate_alternative(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    candidate: Candidate,
++    work: &mut WorkBudget,
++) -> (
++    FrontierBreachProbeOutcome,
++    Diagnostics,
++    Option<SelectedProgramDiagnostic>,
++    Option<[i64; 6]>,
++) {
++    let diagnostics = Diagnostics::default();
++    let empty = match build_owned_scenario(
++        observation,
++        &[],
++        scene.origin_grace,
++        scene.observed_owned_bomb,
++        work,
++    ) {
++        Ok(empty) => empty,
++        Err(NoPlan::WorkExhausted) => {
++            return result(FrontierBreachProbeOutcome::WorkExhausted, diagnostics, None);
++        }
++        Err(_) => {
++            return result(
++                FrontierBreachProbeOutcome::UnsupportedScenario,
++                diagnostics,
++                None,
++            );
++        }
++    };
++    let retreat =
++        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
++            Ok(retreat) => retreat,
++            Err(NoPlan::WorkExhausted) => {
++                return result(FrontierBreachProbeOutcome::WorkExhausted, diagnostics, None);
++            }
++            Err(_) => {
++                return result(
++                    FrontierBreachProbeOutcome::UnsupportedRetreat,
++                    diagnostics,
++                    None,
++                );
++            }
++        };
++    let goal = StrategicGoal {
++        objective: Objective::Frontier,
++        target: Some(Position::center(candidate.approach)),
++    };
++    let mut cache = ScenarioCache::default();
++    let mut terrain = TerrainCache::default();
++    let mut diagnostics = Diagnostics::default();
++    let programs = [
++        OwnProgram::Move(Direction::North),
++        OwnProgram::Move(Direction::East),
++        OwnProgram::Move(Direction::South),
++        OwnProgram::Move(Direction::West),
++        OwnProgram::Plant(Direction::North),
++        OwnProgram::Plant(Direction::East),
++        OwnProgram::Plant(Direction::South),
++        OwnProgram::Plant(Direction::West),
++    ];
++    let (best, exhausted) = super::ordinary_root_plant_first::evaluate_programs(
++        observation,
++        scene,
++        &empty,
++        execution_tick,
++        retreat,
++        goal,
++        programs,
++        false,
++        &mut cache,
++        &mut terrain,
++        work,
++        &mut diagnostics,
++    );
++    match best {
++        Some(completed) => result(
++            FrontierBreachProbeOutcome::Completed,
++            diagnostics,
++            Some((completed.selected, score_diagnostic(completed.score))),
++        ),
++        None if exhausted || work.exhausted() => {
++            result(FrontierBreachProbeOutcome::WorkExhausted, diagnostics, None)
++        }
++        None => result(
++            FrontierBreachProbeOutcome::NoCompletedCandidate,
++            diagnostics,
++            None,
++        ),
++    }
++}
++
++fn result(
++    outcome: FrontierBreachProbeOutcome,
++    diagnostics: Diagnostics,
++    completed: Option<(SelectedProgramDiagnostic, [i64; 6])>,
++) -> (
++    FrontierBreachProbeOutcome,
++    Diagnostics,
++    Option<SelectedProgramDiagnostic>,
++    Option<[i64; 6]>,
++) {
++    let (selected, score) = completed.map_or((None, None), |(selected, score)| {
++        (Some(selected), Some(score))
++    });
++    (outcome, diagnostics, selected, score)
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -15,0 +16 @@
++mod frontier_breach_native_probe;
+@@ -74,0 +76,4 @@
++};
++#[doc(hidden)]
++pub use frontier_breach_native_probe::{
++    FrontierBreachProbeOutcome, FrontierBreachProbeSummary, with_frontier_breach_native_probe,
+--- a/core/src/cpu/experimental/navigation.rs
++++ b/core/src/cpu/experimental/navigation.rs
+@@ -24,0 +25 @@
++        super::frontier_breach_native_probe::retain_own(&reachability);
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -14 +13,0 @@
+-
+@@ -32 +30,0 @@
+-
+@@ -160 +157,0 @@
+-
+@@ -164 +160,0 @@
+-
+@@ -384,0 +381,14 @@
++    super::frontier_breach_native_probe::observe(
++        observation,
++        scene,
++        execution_tick,
++        goal,
++        (
++            occupied,
++            allow_recovery && allow_approach_turn,
++            result.is_ok(),
++            exhausted,
++        ),
++        *work,
++        result.as_ref().ok().map(|completed| completed.selected),
++    );
+@@ -387 +396,0 @@
+-
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_breach_native_probe.rs
+@@ -0,0 +1,117 @@
++use grenadiers_core::{
++    cpu::experimental::{FrontierBreachProbeSummary, with_frontier_breach_native_probe},
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{LEAGUE_UPDATE_CAP, LeagueReport, run_with_diagnostics};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++const CASE: LeagueCase = LeagueCase {
++    label: "map31-frontier-breach-native-probe",
++    arena_seed: 31,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::One,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[test]
++#[ignore = "read-only native feasibility probe for first map31 breach divergence"]
++fn selected_map31_first_frontier_breach_native_feasibility() {
++    let control = capture();
++    let (diagnosed, summary) = with_frontier_breach_native_probe(capture);
++    assert_report(&control);
++    assert_report(&diagnosed);
++    assert_control_unchanged(&control, &diagnosed);
++    let summary = summary.expect("map31 has a known first divergent breach target");
++    println!(
++        "GRENADIERS_CPU_FRONTIER_BREACH_NATIVE_PROBE={}",
++        json!({
++            "fingerprint": diagnosed.physical_subset_fingerprint,
++            "shadowExact": diagnosed.shadow_exact,
++            "replayExact": diagnosed.replay_exact,
++            "summary": summary_json(summary),
++        })
++    );
++}
++
++fn capture() -> LeagueReport {
++    with_strongest(|| run_with_diagnostics(CASE, LEAGUE_UPDATE_CAP, 80))
++        .0
++        .unwrap()
++}
++
++fn assert_report(report: &LeagueReport) {
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.physical_subset_fingerprint, "4d24da5592552420");
++    super::move_progress_development_tests::assert_ordinary(report);
++}
++
++fn assert_control_unchanged(control: &LeagueReport, diagnosed: &LeagueReport) {
++    assert_eq!(control.round_result, diagnosed.round_result);
++    assert_eq!(control.running_updates, diagnosed.running_updates);
++    assert_eq!(control.human_actions, diagnosed.human_actions);
++    assert_eq!(control.queue, diagnosed.queue);
++    for (left, right) in control.sides.iter().zip(&diagnosed.sides) {
++        assert_eq!(left.controller_work, right.controller_work);
++        assert_eq!(left.decisions, right.decisions);
++        assert_eq!(left.movement_admitted, right.movement_admitted);
++        assert_eq!(left.bombs_admitted, right.bombs_admitted);
++    }
++}
++
++fn summary_json(summary: FrontierBreachProbeSummary) -> serde_json::Value {
++    json!({
++        "executionTick": summary.execution_tick.0,
++        "ownCell": cell(summary.own_cell),
++        "rivalCell": cell(summary.rival_cell),
++        "controlTarget": cell(summary.control_target),
++        "firstBarrier": cell(summary.first_barrier),
++        "approach": cell(summary.approach),
++        "breaches": summary.breaches,
++        "routeSteps": summary.route_steps,
++        "controlWorkSpent": summary.control_work_spent,
++        "residualBeforeStatic": summary.residual_before_static,
++        "staticWorkSpent": summary.static_work_spent,
++        "rolloutWorkSpent": summary.rollout_work_spent,
++        "outcome": format!("{:?}", summary.outcome),
++        "completedCandidates": summary.completed_candidates,
++        "unsupportedBranches": summary.unsupported_branches,
++        "scoreExhaustions": summary.score_exhaustions,
++        "score": summary.score,
++        "requestedBomb": summary.requested_bomb,
++        "selectionDiffers": summary.selection_differs,
++        "selectedReducesApproachDistance": summary.selected_reduces_approach_distance,
++        "modeledDemolition": summary.modeled_demolition,
++        "namedBarrierCertified": summary.named_barrier_certified,
++        "controlSelected": summary.control_selected.map(selected_json),
++        "selected": summary.selected.map(selected_json),
++    })
++}
++
++fn selected_json(
++    selected: grenadiers_core::cpu::experimental::SelectedProgramDiagnostic,
++) -> serde_json::Value {
++    json!({
++        "kind": format!("{:?}", selected.kind),
++        "movement": format!("{:?}", selected.movement),
++        "manual": selected.manual.map(|manual| format!("{manual:?}")),
++        "root": selected.root.map(|direction| format!("{direction:?}")),
++        "turn": selected.turn.map(|direction| format!("{direction:?}")),
++        "bomb": selected.bomb.map(|bomb| json!({
++            "owner": bomb.owner.0,
++            "cell": bomb.cell.map(cell),
++            "range": bomb.range,
++            "placedAt": bomb.placed_at.0,
++            "requestedDetonation": bomb.requested_detonation.map(|tick| tick.0),
++            "expectedDetonation": bomb.expected_detonation.map(|tick| tick.0),
++        })),
++    })
++}
++
++fn cell(cell: grenadiers_core::game::CellId) -> [u16; 2] {
++    [cell.column, cell.row]
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -12,0 +13,2 @@
++#[path = "cpu_challenger_league_frontier_breach_native_probe.rs"]
++mod frontier_breach_native_probe;

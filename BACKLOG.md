@@ -67,6 +67,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     improves from 59 to 60 points, loses the map-41 seat-Two win against Reactive,
     turns its Hard70 draw into a loss, and fails paired progress limits.
     Keep the plant-first control.
+    The [terminal audit](docs/history/cpu-frontier-lane-outcomes-2026-12-13.md)
+    traces three changed endings to the eliminated actor's own bomb, long after
+    the first omitted plant.
     The [directional stall audit](docs/history/cpu-frontier-lane-stalls-2026-12-13.md)
     locates one retained escape against a soft block in each regressed matchup.
     Revalidate alternate motion against the complete bomb escape before changing

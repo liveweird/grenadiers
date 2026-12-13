@@ -1,0 +1,221 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -0,0 +1,2 @@
++use std::collections::BTreeSet;
++
+@@ -77,0 +80,215 @@
++}
++
++#[test]
++#[ignore = "bounded native outcome audit for generalized frontier lane preference"]
++fn selected_frontier_lane_native_outcomes() {
++    for (case, expected_control, expected_treatment) in [
++        (
++            LeagueCase {
++                label: "map41-two-hard70-frontier-lane-outcome",
++                arena_seed: 41,
++                simulation_seed: 101,
++                focal_seed: 47,
++                reference_seed: 31,
++                focal: Focal::Search,
++                focal_seat: SeatId::Two,
++                reference: ReferenceProfile::Hard70,
++            },
++            "c30c3ff5b56a1d73",
++            "a1146b9825dd4ef8",
++        ),
++        (
++            LeagueCase {
++                label: "map41-two-reactive-frontier-lane-outcome",
++                arena_seed: 41,
++                reference: ReferenceProfile::AggressiveReactive,
++                ..CASE
++            },
++            "4bb37a0d724d89b7",
++            "996273694a7bec2a",
++        ),
++        (
++            LeagueCase {
++                label: "map23-one-reactive-frontier-lane-outcome",
++                arena_seed: 23,
++                focal_seat: SeatId::One,
++                reference: ReferenceProfile::AggressiveReactive,
++                ..CASE
++            },
++            "1031abb4466aabb7",
++            "33d41935d8cc5cb5",
++        ),
++    ] {
++        let (control, control_native) = evaluate(case);
++        let ((treatment, treatment_native), preference) =
++            with_frontier_lane_preference(|| evaluate(case));
++        assert!(
++            preference.selected > 0,
++            "{} has no treatment selection",
++            case.label
++        );
++        assert!(control.shadow_exact && control.replay_exact);
++        assert!(treatment.shadow_exact && treatment.replay_exact);
++        assert_eq!(control.physical_subset_fingerprint, expected_control);
++        assert_eq!(treatment.physical_subset_fingerprint, expected_treatment);
++        let (divergence_tick, divergence) =
++            first_input_divergence(&control_native, &treatment_native);
++        assert_eq!(preference.first_tick, Some(divergence_tick + 1));
++        assert_eq!(
++            control_native
++                .steps
++                .iter()
++                .take_while(|step| step.tick <= divergence_tick)
++                .collect::<Vec<_>>(),
++            treatment_native
++                .steps
++                .iter()
++                .take_while(|step| step.tick <= divergence_tick)
++                .collect::<Vec<_>>(),
++        );
++        println!(
++            "GRENADIERS_CPU_FRONTIER_LANE_OUTCOME={}",
++            json!({
++                "case": case.label,
++                "preference": {
++                    "selected": preference.selected,
++                    "firstTick": preference.first_tick,
++                    "geometryWork": preference.geometry_work,
++                },
++                "firstInputDivergence": divergence,
++                "control": outcome(&control, &control_native, case.focal_seat),
++                "treatment": outcome(&treatment, &treatment_native, case.focal_seat),
++            })
++        );
++    }
++}
++
++fn first_input_divergence(
++    control: &Map41SurvivalCapture,
++    treatment: &Map41SurvivalCapture,
++) -> (u64, Value) {
++    control
++        .inputs
++        .iter()
++        .chain(&treatment.inputs)
++        .map(|input| input.drained_at_tick)
++        .collect::<BTreeSet<_>>()
++        .into_iter()
++        .find_map(|tick| {
++            let left = control
++                .inputs
++                .iter()
++                .filter(|input| input.drained_at_tick == tick)
++                .collect::<Vec<_>>();
++            let right = treatment
++                .inputs
++                .iter()
++                .filter(|input| input.drained_at_tick == tick)
++                .collect::<Vec<_>>();
++            (left != right).then(|| {
++                (
++                    tick,
++                    json!({"tick": tick, "control": left, "treatment": right}),
++                )
++            })
++        })
++        .expect("treatment has a captured input divergence")
++}
++
++fn outcome(report: &LeagueReport, native: &Map41SurvivalCapture, focal: SeatId) -> Value {
++    let side = &report.sides[focal.index()];
++    let detonations = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .filter(|event| event.kind == "bombDetonated")
++        .collect::<Vec<_>>();
++    json!({
++        "fingerprint": report.physical_subset_fingerprint,
++        "result": report.round_result,
++        "runningUpdates": report.running_updates,
++        "shadowExact": report.shadow_exact,
++        "replayExact": report.replay_exact,
++        "focal": {
++            "bombsPlaced": side.bombs_placed,
++            "bombsAdmitted": side.bombs_admitted,
++            "bombsDetonated": side.bombs_detonated,
++            "aliveAtDetonation": side.alive_at_detonation,
++            "movementAdmitted": side.movement_admitted,
++            "refusals": side.refusals,
++            "rejectedActions": side.rejected_actions,
++        },
++        "detonationCount": detonations.len(),
++        "lastDetonations": detonations.iter().rev().take(6).rev().collect::<Vec<_>>(),
++        "eliminations": terminal_eliminations(native),
++    })
++}
++
++fn terminal_eliminations(native: &Map41SurvivalCapture) -> Vec<Value> {
++    native
++        .steps
++        .iter()
++        .flat_map(|step| {
++            step.events
++                .iter()
++                .filter(|event| event.kind == "actorEliminated")
++                .map(move |event| {
++                    let actor = step
++                        .actors
++                        .iter()
++                        .find(|actor| actor.id == event.actor_id.unwrap());
++                    let cell = actor.and_then(|actor| actor.cell);
++                    let hazard = native
++                        .hazard_tail
++                        .iter()
++                        .find(|hazard| hazard.tick == step.tick);
++                    let previous_hazard = native
++                        .hazard_tail
++                        .iter()
++                        .find(|hazard| hazard.tick + 1 == step.tick)
++                        .expect("terminal predecessor remains in hazard tail");
++                    let flame_present = cell.is_some_and(|cell| {
++                        hazard.is_some_and(|hazard| {
++                            hazard.flames.iter().any(|flame| flame.cell == cell)
++                        })
++                    });
++                    let candidates = step
++                        .events
++                        .iter()
++                        .filter_map(|candidate| {
++                            let bomb = candidate.bomb.as_ref()?;
++                            (candidate.kind == "bombDetonated"
++                                && cell.is_some_and(|cell| {
++                                    blast_line_reaches(bomb.cell, bomb.range, cell)
++                                }))
++                            .then_some(bomb.id)
++                        })
++                        .collect::<Vec<_>>();
++                    let same_tick_detonations = step
++                        .events
++                        .iter()
++                        .filter(|event| event.kind == "bombDetonated")
++                        .collect::<Vec<_>>();
++                    assert!(flame_present, "eliminated actor cell has no captured flame");
++                    json!({
++                        "tick": step.tick,
++                        "seat": event.seat,
++                        "cell": cell,
++                        "flamePresent": flame_present,
++                        "previousHazard": previous_hazard,
++                        "sameTickDetonations": same_tick_detonations,
++                        "alignedDetonationCandidates": candidates,
++                        "sourceClass": match candidates.len() {
++                            1 => "sole-aligned-source",
++                            0 => "no-same-tick-aligned-source",
++                            _ => "ambiguous-aligned-sources",
++                        },
++                    })
++                })
++        })
++        .collect()
++}
++
++fn blast_line_reaches(origin: [u16; 2], range: u16, cell: [u16; 2]) -> bool {
++    (origin[0] == cell[0] && origin[1].abs_diff(cell[1]) <= range)
++        || (origin[1] == cell[1] && origin[0].abs_diff(cell[0]) <= range)

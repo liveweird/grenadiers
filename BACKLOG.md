@@ -96,8 +96,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     exits 138 updates earlier and returns to a longer stall at the same
     position. Stationary updates rise from 28 to 46. The
     [return audit](docs/history/cpu-map41-east-bend-return-2026-12-13.md) traces
-    the stall to a fresh plant that replaces an accepted East escape. Compare
-    one native renewal without that plant before screening a broader policy.
+    the stall to a fresh plant that replaces an accepted East escape. The
+    [native omission and hold comparison](docs/history/cpu-map41-return-omit-2026-12-13.md)
+    finds that one omission delays the same plant and leaves 43 stalls. Holding
+    East through the next tile yields 18 versus the original 28 and spends
+    the full budget on one decision. Screen a bounded rule on other replays
+    before considering a broader policy.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

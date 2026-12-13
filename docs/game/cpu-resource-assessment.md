@@ -23,6 +23,36 @@ mandatory profiling projects; the required subject, coverage and numerical thres
 separate reviewed acceptance decision. Pending resources continue to gate held-out candidate
 selection and promotion, while bounded development tuning and diagnosis may proceed.
 
+## Proposed measurement for a frozen candidate
+
+Freeze the candidate's source, executable, policy switches, workload and host. Verify
+ordinary admission, exact replay and the established Search and history work limits before
+collecting elapsed time. Match measurements to the frozen subject even when two variants
+produce the same game behavior.
+
+In the offline release harness, compare authentic Hard70, retained Search and the frozen
+candidate with the same map, seat, opponent, seeds and update limit. Start with the
+[map-11 matched workload](../history/cpu-matched-resource-2026-12-13.md). Include full
+development matches that exercise enabled extensions. The opening workload alone may
+finish before those paths run. Balance policy order. Measure whole-process peak RSS in
+serial fresh processes with optional cost instrumentation disabled. Preserve the phase
+timing scopes and report distributions and event counts for each phase. Record setup and
+drain costs separately from running updates.
+
+After real worker integration, reuse the [owner reference workloads](performance.md#workloads)
+with active CPU seats and shared planning workers. Include a bounded completion, reset
+and cancellation case. Record queue wait, worker execution, result-to-admission age and
+owner work separately. The existing runtime tick p99 of at most 8.33 ms and observed
+owner publication lag p99 of at most 50 ms retain their original scope, along with frame
+size, ordinary admission and cleanup limits.
+
+The acceptance decision still needs a reference host and supported load, CPU decision
+and job latency limits, missed or stale result limits, an RSS limit and required lifecycle
+duration. It also needs to specify whether the whole-process RSS and ownership evidence
+cover the required scope. Include controller allocation measurements only where the
+decision requires them. The work ceiling and native queue capacities remain structural
+limits. The timing samples give measurements for the workloads they describe.
+
 ## Run the offline assessment
 
 Keep the accepted v1.3.66 and v1.3.67 measurement files in their recorded local `target/` paths,

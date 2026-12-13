@@ -1,4 +1,6 @@
-# Matched map-11 CPU resource sample
+# Matched CPU resource samples
+
+## Map 11 opening
 
 One release test executable ran retained Search, Search with the
 [displacement and rival-stop guards](cpu-map41-rival-stop-2026-12-12.md),
@@ -7,7 +9,7 @@ map 11 with simulation seed 101 and controller seeds 47 and 31. Every
 run reached the same 1,200-update cap during play. Exact shadow,
 Replay43, ordinary input admission and queue drainage passed.
 
-## Fresh process measurements
+### Fresh process measurements
 
 The 18 serial runs used six orderings of the three policies. Each run
 started a fresh release test process on Darwin arm64. The elapsed time
@@ -30,7 +32,7 @@ original scopes for Search decisions and native planner jobs. Resource
 parity and production-load acceptance remain open. See the
 [resource evidence contract](../game/cpu-resource-assessment.md).
 
-## Reproduction
+### Reproduction
 
 Materialize the archive through the
 [rival-stop development fixture](cpu-map41-rival-stop-2026-12-12.md#verification-and-reproduction)
@@ -56,3 +58,59 @@ records and the capture script are under `target/cpu-resource-matched/`.
 | Source proof | `68b39ca144b4dca96c2437d7a919d70362df6e2267ef12eaf422a0b97dc3d6cd` |
 | Capture script | `d354aa34bc1c9b28df173f27aa857db95f763308016e97f6595fb062dad2b837` |
 | Raw sample index and assessment | `5b4b6e91f61be0ae76b3dca574db891f29acf0ca05287c012e18b9a812181692` |
+
+## Map 17 through the first sideways recovery
+
+One release test executable ran authentic Hard70, the optimized structural and
+chain candidate, and that candidate with sideways recovery. Each focal policy
+played seat One against Standard62 on map 17 with simulation seed 101 and
+controller seeds 47 and 31. All reached the 3,600-update cap during play. Six
+fresh processes per arm covered every policy order once on Darwin arm64. The
+reports match within each arm after excluding four elapsed-time fields. All
+18 runs passed ordinary admission, exact shadow, Replay43 and queue drainage.
+
+| Focal policy | Median wall time (range) | Median peak RSS (bytes) | Median focal phase | Focal logical work |
+| --- | ---: | ---: | ---: | ---: |
+| Authentic Hard70 | 254.86 ms (247.79–259.05) | 23,674,880 | 41.06 ms | 1,620,359 |
+| Structural and chain | 300.83 ms (297.08–303.99) | 20,914,176 | 122.38 ms | 44,537,228 |
+| With sideways recovery | 264.31 ms (260.10–266.99) | 21,471,232 | 60.78 ms | 26,189,967 |
+
+Whole-child wall time and peak RSS include both controllers, the harness,
+simulation, replay, serialization and teardown. The Hard70 focal timer covers
+native worker execution. The Search focal timer covers synchronous lab
+ingestion and planning. Neither includes queue wait. Opponent phase medians
+are 53.15, 34.98 and 53.69 ms respectively. The three distinct trajectories
+have fingerprints `0f9e3f875bf8e5a3`, `0504cf62bad6bb39` and
+`0b4cd004d240ea4e`. They measure workloads that actually occurred. Rule-level
+overhead and performance under shared production workers remain unmeasured.
+
+The structural candidate selected one late-turn plant with 30,727 optional
+work units. With sideways recovery, it selected one late-turn plant with
+11,992 optional units and one sideways recovery at update 1273 with 166
+optional units. Neither Search arm selected chain recovery or connectivity.
+The [resource acceptance checks](../game/cpu-resource-assessment.md) remain open.
+
+### Reproduction
+
+Materialize the archive through the [sideways development screen](cpu-map17-structural-stalls-2026-12-13.md#the-sideways-preference-across-the-development-league)
+and apply the [map-17 resource delta](fixtures/retained-search-current-candidate-resources.patch).
+The delta changes or adds two files and leaves 2,842 intact. Build the release
+server library tests with Rust 1.99.1 and `cpu-experiments`. Use
+`game::rooms::roster_owner::cpu_challenger::league::current_candidate_resource_tests::`
+with these selector suffixes and `--exact --ignored --nocapture --test-threads=1`.
+
+- `selected_current_resource_authentic_hard70`
+- `selected_current_resource_structural_chain`
+- `selected_current_resource_structural_chain_lateral`
+
+Use the [fresh-process launcher](../../scripts/cpu_memory_isolation.py) for
+each sample, with permutations in the order of the list above. The capture
+script, raw child and launcher logs, and measurements are in
+`target/cpu-current-candidate-resources/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `0f5068469f4c7732e338574b3850f7288b7c11dd99034d5f5993554f6bb9436c` |
+| Source proof | `029b696bb3b931c341b0695e07cb3a313614f01b814e3d0d75bb53eb02bf1259` |
+| Capture script | `9ad25eba37edc268b31259972f4e53a481f55435a386d3c5b88281eeebe19883` |
+| Measurement and raw sample index | `cf8d4c2203108aedc4832dbefebba34bd05f83afa496b8740b9b9061b371703a` |

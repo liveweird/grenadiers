@@ -116,8 +116,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     replays. The [wider late-turn screen](docs/history/cpu-frontier-late-turn-development-2026-12-13.md)
     wins ten previously drawn case labels and gives back eight wins.
     Four case labels acquire focal deaths. Keep the 56-point side-exit
-    candidate as the development comparison. Trace the first selected
-    plant in both the gains and regressions before narrowing the trigger.
+    candidate as the development comparison. The [first-choice traces](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#first-choices-in-the-gains-and-regressions)
+    find identical measured trigger inputs in one gain and one regression.
+    Test stricter demolition and committed progress gates, with and
+    without a minimum observed time on the same frontier tile.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

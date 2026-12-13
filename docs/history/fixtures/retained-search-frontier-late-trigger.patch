@@ -1,0 +1,309 @@
+--- a/core/src/cpu/experimental/frontier_late_turn.rs
++++ b/core/src/cpu/experimental/frontier_late_turn.rs
+@@ -68,0 +69 @@
++    pub first_selected: Option<FrontierLateTurnWitness>,
+@@ -287,0 +289,7 @@
++        STATE.with(|state| {
++            let mut state = state.borrow_mut();
++            let state = state.as_mut().unwrap();
++            if state.development && state.summary.first_selected.is_none() {
++                state.summary.first_selected = Some(state.witness);
++            }
++        });
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -30,0 +31,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_late_turn_trigger_tests.rs"]
++mod frontier_late_turn_trigger_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_late_turn_trigger_tests.rs
+@@ -0,0 +1,288 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnDevelopmentSummary, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_development,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    move_progress_development_tests::assert_ordinary,
++    run, seat_name,
++};
++
++#[derive(Clone, Copy)]
++struct TriggerCase {
++    arena: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++}
++
++const CASES: [TriggerCase; 10] = [
++    case(17, SeatId::Two, ReferenceProfile::Standard62),
++    case(17, SeatId::Two, ReferenceProfile::Hard70),
++    case(17, SeatId::One, ReferenceProfile::AggressiveReactive),
++    case(17, SeatId::Two, ReferenceProfile::AggressiveReactive),
++    case(23, SeatId::Two, ReferenceProfile::Standard62),
++    case(31, SeatId::One, ReferenceProfile::Hard70),
++    case(31, SeatId::Two, ReferenceProfile::AggressiveReactive),
++    case(41, SeatId::Two, ReferenceProfile::AggressiveReactive),
++    case(43, SeatId::One, ReferenceProfile::Hard70),
++    case(43, SeatId::One, ReferenceProfile::Standard62),
++];
++
++const fn case(arena: u8, seat: SeatId, reference: ReferenceProfile) -> TriggerCase {
++    TriggerCase {
++        arena,
++        seat,
++        reference,
++    }
++}
++
++#[test]
++#[ignore = "opt-in first late-turn trigger native diagnosis"]
++fn selected_late_turn_trigger_native_cases() {
++    for selected in CASES {
++        diagnose(selected);
++    }
++}
++
++fn diagnose(selected: TriggerCase) {
++    let case = fixed_case(selected);
++    let (control_report, control_native) = control(case);
++    let (treatment_report, treatment_native, summary) = treatment(case);
++    assert_ordinary(&control_report);
++    assert_ordinary(&treatment_report);
++    let witness = summary
++        .first_selected
++        .expect("selected case has first witness");
++    let tick = witness.execution_tick.0;
++    let program = witness.program.expect("selected witness geometry");
++    assert_prefixes(
++        tick,
++        &control_report,
++        &control_native,
++        &treatment_report,
++        &treatment_native,
++    );
++    let focal = case.focal_seat.index();
++    let rival = 1 - focal;
++    let execution = treatment_native
++        .steps
++        .iter()
++        .find(|step| step.tick == tick)
++        .unwrap();
++    let own = execution.actors[focal];
++    let other = execution.actors[rival];
++    let dwell = treatment_native
++        .steps
++        .iter()
++        .rev()
++        .skip_while(|step| step.tick > tick)
++        .take_while(|step| {
++            step.actors[focal].cell == Some([program.origin.column, program.origin.row])
++        })
++        .count();
++    let distance = own.x.abs_diff(other.x) + own.y.abs_diff(other.y);
++    let placed = treatment_native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find_map(|event| {
++            (event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.owner == own.id && bomb.placed_at == tick))
++            .then(|| event.bomb.as_ref().unwrap())
++        })
++        .expect("selected native placement");
++    let switch = witness.switch_at.unwrap().0;
++    let retirement = witness.retire_at.unwrap().0;
++    let turn = treatment_native
++        .inputs
++        .iter()
++        .find(|input| {
++            input.kind == "movement" && (switch..=switch + 3).contains(&input.drained_at_tick)
++        })
++        .expect("native turn input");
++    let retired = treatment_native
++        .steps
++        .iter()
++        .find(|step| step.tick == retirement)
++        .expect("native retirement reached")
++        .actors[focal];
++    let excerpt = treatment_native
++        .steps
++        .iter()
++        .filter(|step| {
++            excerpt_tick(
++                step.tick,
++                tick,
++                switch,
++                witness.end_at.unwrap().0,
++                retirement,
++                treatment_native.steps.last().unwrap().tick,
++            )
++        })
++        .collect::<Vec<_>>();
++    let prefix = format!(
++        "GRENADIERS_CPU_FRONTIER_LATE_TRIGGER_{}_{}_{}",
++        selected.arena,
++        seat_name(selected.seat),
++        selected.reference.identity()
++    );
++    println!("{prefix}_WITNESS={witness:?}");
++    println!(
++        "{prefix}_CONTROL_REPORT={}",
++        serde_json::to_string(&control_report).unwrap()
++    );
++    println!(
++        "{prefix}_TREATMENT_REPORT={}",
++        serde_json::to_string(&treatment_report).unwrap()
++    );
++    println!(
++        "{prefix}_EXCERPT={}",
++        serde_json::to_string(&excerpt).unwrap()
++    );
++    println!(
++        "{prefix}_INPUTS={}",
++        serde_json::to_string(
++            &treatment_native
++                .inputs
++                .iter()
++                .filter(|input| input.drained_at_tick >= tick.saturating_sub(3)
++                    && input.drained_at_tick <= retirement + 3)
++                .collect::<Vec<_>>()
++        )
++        .unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_TRIGGER={}",
++        serde_json::json!({
++            "arenaSeed": case.arena_seed, "focalSeat": seat_name(case.focal_seat),
++            "simulationSeed": case.simulation_seed, "referenceIdentity": case.reference.identity(),
++            "executionTick": tick, "path": format!("{:?}->{:?}", program.root, program.turn),
++            "score": witness.alternate_score, "originalScore": witness.original_score,
++            "work": witness.work_spent, "minimumBranchDemolition": witness.minimum_branch_demolition,
++            "dwellUpdates": dwell, "rivalCell": other.cell, "rivalDistanceUnits": distance,
++            "rivalAlive": other.alive, "abilitiesCaptured": false, "bombId": placed.id,
++            "bombCell": placed.cell, "turnInput": turn.movement.as_deref(), "retirementAlive": retired.alive,
++            "controlResult": control_report.round_result, "treatmentResult": treatment_report.round_result,
++            "controlFingerprint": control_report.physical_subset_fingerprint,
++            "treatmentFingerprint": treatment_report.physical_subset_fingerprint,
++        })
++    );
++}
++
++fn control(case: LeagueCase) -> (LeagueReport, Map41SurvivalCapture) {
++    let (((result, native), _connectivity), _rival) = strongest(|| {
++        with_fresh_bomb_connectivity_development(|| {
++            map41_survival_capture::capture(case.focal_seat, || run(case, super::LEAGUE_UPDATE_CAP))
++        })
++    });
++    (result.expect("control replay"), native)
++}
++
++fn treatment(
++    case: LeagueCase,
++) -> (
++    LeagueReport,
++    Map41SurvivalCapture,
++    FrontierLateTurnDevelopmentSummary,
++) {
++    let ((((result, native), late), _connectivity), _rival) = strongest(|| {
++        with_fresh_bomb_connectivity_development(|| {
++            with_frontier_late_turn_development(|| {
++                map41_survival_capture::capture(case.focal_seat, || {
++                    run(case, super::LEAGUE_UPDATE_CAP)
++                })
++            })
++        })
++    });
++    (result.expect("treatment replay"), native, late)
++}
++
++fn strongest<T>(
++    operation: impl FnOnce() -> T,
++) -> (
++    T,
++    Option<grenadiers_core::cpu::experimental::RivalStopPlantWitness>,
++) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, operation)
++    })
++}
++
++fn assert_prefixes(
++    tick: u64,
++    control: &LeagueReport,
++    control_native: &Map41SurvivalCapture,
++    treatment: &LeagueReport,
++    treatment_native: &Map41SurvivalCapture,
++) {
++    let control_steps = control_native
++        .steps
++        .iter()
++        .take_while(|step| step.tick < tick)
++        .collect::<Vec<_>>();
++    let treatment_steps = treatment_native
++        .steps
++        .iter()
++        .take_while(|step| step.tick < tick)
++        .collect::<Vec<_>>();
++    assert_eq!(control_steps, treatment_steps);
++    let inputs = |native: &Map41SurvivalCapture| {
++        serde_json::to_value(
++            native
++                .inputs
++                .iter()
++                .filter(|input| input.drained_at_tick.saturating_add(1) < tick)
++                .collect::<Vec<_>>(),
++        )
++        .unwrap()
++    };
++    assert_eq!(inputs(control_native), inputs(treatment_native));
++    assert_eq!(
++        control
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < tick)
++            .collect::<Vec<_>>(),
++        treatment
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < tick)
++            .collect::<Vec<_>>()
++    );
++}
++
++fn fixed_case(selected: TriggerCase) -> LeagueCase {
++    development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == selected.arena
++                && case.focal_seat == selected.seat
++                && case.simulation_seed == 101
++                && case.reference == selected.reference
++        })
++        .expect("fixed trigger case")
++}
++
++fn excerpt_tick(
++    value: u64,
++    start: u64,
++    switch: u64,
++    end: u64,
++    retirement: u64,
++    terminal: u64,
++) -> bool {
++    [start, switch, end, retirement, terminal]
++        .into_iter()
++        .any(|tick| value.abs_diff(tick) <= 3)
++}

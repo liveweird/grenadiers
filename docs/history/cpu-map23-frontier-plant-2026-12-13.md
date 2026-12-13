@@ -64,3 +64,50 @@ Local evidence is in `target/cpu-map23-recovery/`.
 | Source proof | `8b1adedc39be829a044658468679c90e8e8199b403674a1690be3a0aaec26d25` |
 | Native log | `d40ca9f3e2cd9f159c299f080343c99f58e527c9637438c7496e8ae69bd4e69d` |
 | Native assessment | `048b1313287d265e061bfe50579a275c7a67739a906461b9984389eb5edb3db9` |
+
+## The same route through ordinary ranking
+
+The structural and sideways development controls still reproduce the
+[24-update cycle](cpu-map23-stalls-2026-12-13.md#repeated-movement-inside-the-frontier-tile)
+against Standard62 and Hard70. At execution 805, the normal planner
+accepts the older observed-bomb renewal. The ordinary North plant and
+the bend at the first adjacent cell fail. The exact test replaces that
+root's long straight fallback with one generated North-to-East bend.
+It uses the ordinary evaluator and compares the completed candidate
+through the rest of the root ranking.
+
+Candidate generation starts at 15,530 charged units and finishes at
+15,616. The six branches finish at 42,796. Ordinary ranking selects the
+plant and the complete decision uses 65,526 of the 65,536-unit allowance.
+The intervention changes the accepted command after observation 804.
+Earlier admitted inputs and physical steps through 804 match in both runs.
+Both soft blocks disappear at tick 985 and Search is alive at tick 1015.
+
+| Opponent | Directional stationary updates | Refusals | Control → treatment fingerprint |
+| --- | ---: | ---: | --- |
+| Standard62 | 912 → 851 | 464 → 423 | `e4c1d16a93b46fb9` → `2b3e4669f87ef4f4` |
+| Hard70 | 859 → 816 | 433 → 392 | `f4d06c3492751e1b` → `fb3067491c6df39e` |
+
+All four matches run to 10,800 and draw. The treated fingerprints match
+the earlier exact forced-route replay. This checks candidate generation
+and ordinary selection at the known checkpoint. The broader frontier
+rule previously regressed map 17, so a reusable replacement still needs
+separate development evidence.
+
+Materialize the archive through the [sideways development screen](cpu-map17-structural-stalls-2026-12-13.md#the-sideways-preference-across-the-development-league)
+and apply the [ordinary-root delta](fixtures/retained-search-map23-normal-root.patch).
+Seven files change or are added and 2,838 remain intact. Build the release
+server library tests with Rust 1.99.1 and `cpu-experiments`. Run
+`map23_normal_root_tests::selected_map_23_normal_root_experiment` using
+its full selector from `--list` and `--exact --ignored --nocapture --test-threads=1`.
+Exact shadow, Replay43 and normal queue drainage pass. The original forced
+probe passes, and all 96 sideways development control reports match outside
+four elapsed fields. Local evidence is in `target/cpu-map23-normal-root/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `576d7b4d9d778df0d35905696ea05aed3afa77cce35f7e5c1fa3fe0c01bc3546` |
+| Source proof | `d7ab2ddbef68c1d720fae247748be705015c72dbba518a82fd1ca91a510b21e7` |
+| Native release log | `dce9cba10d91531ef9e6f1cfbfd2a04e33d51c000ac0d60264f375253be8fbdc` |
+| Sideways control regression | `76447721a7241026018f8d0cce11e77d14ed3a22e31d2a62d34b1d3f6e2432fe` |
+| Native assessment | `14ccbd758c6956c1700e19f68ea79f347f1e30c2ade29200db4ad93e8962af87` |

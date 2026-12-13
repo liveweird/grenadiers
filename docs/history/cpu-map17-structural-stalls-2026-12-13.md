@@ -222,3 +222,45 @@ evidence is in `target/cpu-map17-reactive-stalls/`.
 | Server executable | `488d3270cc80ae63e7094f7efe9e919ab7831011d80d56b3ec93819779ee1315` |
 | Source proof | `3714709cba95819a89d961f8b2c16cbd9c68d5a819ce3f6a9f8cdeb787234f86` |
 | Native traces | `54f4f2241452cec8601a6e985ef7930e6d46fd83144ab0c32e197d41bba74f41` |
+
+## First sideways choices in the gains and regressions
+
+The audit reruns the two map-37 gains and two map-43 regressions under
+simulation seed 101. Physics, publication and admitted inputs match
+before each first intervention. Each alternative enters the open
+corridor and is followed by an ordinary admitted bomb.
+
+| Match | Execution tick | Ordinary → lateral root | Control → lateral result |
+| --- | ---: | --- | --- |
+| Map 37, seat One vs Standard62 | 2377 | South → East | Timeout → win |
+| Map 37, seat Two vs Standard62 | 3763 | North → West | Timeout → win |
+| Map 43, seat One vs Hard70 | 1327 | North → East | Win → timeout |
+| Map 43, seat One vs Standard62 | 1327 | North → East | Win → timeout |
+
+The rollout records the scored position when the modeled opponent dies
+and independently checks survival through forecast retirement. All 30
+completed branches in this sample have the same scored and validated
+retirement positions. The forecast predicts the opponent's death at its
+own bomb blast, 30 updates before retirement in every sampled branch.
+
+Map 43's new route admits a bomb from `(4, 1)` and proceeds through
+`(5, 2)`. The map-37 alternatives also create immediate access and more
+opportunities to plant. The early geometry and safety checks support a
+useful route in each pair. The two later losses of a win lack a witnessed
+local decision rule that would preserve the two gains.
+
+Apply the [ranking audit delta](fixtures/retained-search-lateral-ranking-audit.patch)
+after the development ranking delta. It changes or adds seven files and
+leaves 2,837 intact. Use the same offline release build and the ignored
+test ending in `lateral_ranking_audit_tests::selected_lateral_ranking_audit`.
+All eight complete reports match their saved cases outside elapsed
+fields, with exact shadow, Replay43 and ordinary input. The original
+map-17 candidate selector passes in the same build. Local evidence is
+in `target/cpu-lateral-ranking-audit/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `bf760c1b58cf2a498d91e786bcc1399061abb1eabad5f0f9a9433bbf43071b63` |
+| Source proof | `e791fa29af4dce4f6b8b709e74f392e7aaf3d0d4733c86b4d5e3ab1cde3c4753` |
+| Native traces | `7b7d3cbd0938bdd4be082ef249326b896c168c7620019713cc7e36432fb41a72` |
+| Assessment | `f8cd490c66518391a13458539af0c68e34c3aec471c08dc77620335d7287bcb6` |

@@ -75,8 +75,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [fixed East trial](docs/history/cpu-straight-plant-escape-2026-12-14.md)
     retains the original Map 31 escape and reproduces a draw. Its
     [structural screen](docs/history/cpu-corridor-escape-screen-2026-12-14.md)
-    reaches 56 of 96 and keeps the qualified-route wins. Investigate
-    the additional Map 41 work. On Map 43, [both
+    reaches 56 of 96 and keeps the qualified-route wins. The
+    [side-exit check](docs/history/cpu-corridor-side-exit-2026-12-14.md)
+    keeps that score and restores Map 41's original trajectory, saving
+    22.8 million work units across the cohort. On Map 43, [both
     plant omissions](docs/history/cpu-map43-plant-hold-2026-12-14.md)
     delay the self-bomb death by six or nine updates. The
     [rival turn probe](docs/history/cpu-map43-rival-turn-2026-12-14.md)

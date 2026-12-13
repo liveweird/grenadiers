@@ -72,8 +72,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     the first omitted plant.
     The [directional stall audit](docs/history/cpu-frontier-lane-stalls-2026-12-13.md)
     locates one retained escape against a soft block in each regressed matchup.
-    Revalidate alternate motion against the complete bomb escape before changing
-    a retained command.
+    The [fixed recovery probe](docs/history/cpu-retained-contact-probe-2026-12-13.md)
+    models a North escape on map 17 within the remaining budget. Next, compare
+    the original and alternative prefixes in both movement orders and verify
+    ordinary native admission, displacement and survival through flame retirement.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

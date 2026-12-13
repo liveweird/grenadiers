@@ -84,7 +84,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [stall audit](docs/history/cpu-timed-west-stalls-2026-12-13.md) matches 54
     early stationary updates and counts 45 versus 28 after the inputs diverge.
     The longest new stall renews South against a soft block for eight updates.
-    Check safe alternatives at that later contact before changing the renewal.
+    The [fixed recovery model](docs/history/cpu-timed-west-contact-recovery-2026-12-13.md)
+    completes a North-to-East route into a different tile in both movement
+    orders. Check native admission, survival and full-match progress before
+    changing the renewal.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

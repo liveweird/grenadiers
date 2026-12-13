@@ -52,6 +52,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [frontier bridge probe](docs/history/cpu-search-frontier-bridge-2026-12-13.md)
     finds no single soft block that joins the two players' reachable floor regions
     in the observed frontier decisions on maps 11 and 31.
+    The [multi-block probe](docs/history/cpu-search-frontier-breach-2026-12-13.md)
+    finds a map-31 route whose first target differs from ordinary Search in 45 of 48
+    eligible decisions. The static route supplies an approach to test.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

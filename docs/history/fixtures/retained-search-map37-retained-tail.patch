@@ -1,0 +1,586 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44,0 +45 @@
++mod retained_tail_capture;
+@@ -123,0 +125,4 @@
++#[doc(hidden)]
++pub use retained_tail_capture::{
++    RetainedTailDecision, RetainedTailDecisionCapture, capture_retained_tail_decisions,
++};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -32,0 +33 @@
++        super::retained_tail_capture::begin_root(program, work);
+@@ -50,0 +52 @@
++        super::retained_tail_capture::finish_root(program, &result, work);
+--- /dev/null
++++ b/core/src/cpu/experimental/retained_tail_capture.rs
+@@ -0,0 +1,228 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MemoryKey, Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::evaluation::Completed;
++use super::program::OwnProgram;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
++
++const MAX_DECISIONS: usize = 3_600;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RetainedTailDecisionCapture {
++    pub decisions: Vec<RetainedTailDecision>,
++    pub overflowed: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RetainedTailDecision {
++    pub execution_tick: u64,
++    pub seat: u8,
++    pub visible_bombs: Vec<VisibleBomb>,
++    pub visible_flames: usize,
++    pub continuation: Option<ContinuationFacts>,
++    pub roots: Vec<RootFacts>,
++    pub result: String,
++    pub selected: Option<String>,
++    pub renewal: String,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct VisibleBomb {
++    pub id: u32,
++    pub owner: u32,
++    pub cell: [u16; 2],
++    pub placed_at: u64,
++    pub trigger: &'static str,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ContinuationFacts {
++    pub owner: u32,
++    pub cell: [u16; 2],
++    pub placed_at: u64,
++    pub started_at: u64,
++    pub end_at: u64,
++    pub retire_at: u64,
++    pub expected_detonation: Option<u64>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RootFacts {
++    pub program: String,
++    pub outcome: String,
++    pub score: Option<[i64; 6]>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++#[derive(Default)]
++struct State {
++    active: bool,
++    output: RetainedTailDecisionCapture,
++    current: Option<RetainedTailDecision>,
++    root: Option<(OwnProgram, u32)>,
++}
++
++thread_local! {
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++#[doc(hidden)]
++pub fn capture_retained_tail_decisions<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RetainedTailDecisionCapture) {
++    STATE.with(|state| {
++        assert!(!state.borrow().active, "retained-tail capture cannot nest");
++        state.borrow_mut().active = true;
++    });
++    let guard = Guard;
++    let result = operation();
++    let output = STATE.with(|state| std::mem::take(&mut state.borrow_mut().output));
++    drop(guard);
++    (result, output)
++}
++
++pub(super) fn begin_decision(
++    observation: &Observation,
++    execution_tick: Tick,
++    continuation: Option<EscapeContinuation>,
++    work: &WorkBudget,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if !state.active {
++            return;
++        }
++        assert!(state.current.is_none());
++        let parts = observation.parts();
++        state.current = Some(RetainedTailDecision {
++            execution_tick: execution_tick.0,
++            seat: parts.recipient.index() as u8,
++            visible_bombs: visible_bombs(&parts.bombs),
++            visible_flames: parts.flames.len(),
++            continuation: continuation.map(continuation_facts),
++            roots: Vec::new(),
++            result: String::new(),
++            selected: None,
++            renewal: String::new(),
++            work_before: work.spent(),
++            work_after: work.spent(),
++        });
++    });
++}
++
++pub(super) fn begin_root(program: OwnProgram, work: &WorkBudget) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if state.active && state.current.is_some() {
++            state.root = Some((program, work.spent()));
++        }
++    });
++}
++
++pub(super) fn finish_root(
++    program: OwnProgram,
++    result: &Result<Option<Completed>, NoPlan>,
++    work: &WorkBudget,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some((started, before)) = state.root.take() else {
++            return;
++        };
++        assert_eq!(started, program);
++        let Some(current) = &mut state.current else {
++            return;
++        };
++        let (outcome, score) = match result {
++            Ok(Some(completed)) => (
++                "completed".to_owned(),
++                Some(score_diagnostic(completed.score)),
++            ),
++            Ok(None) => ("rejected".to_owned(), None),
++            Err(error) => (format!("error:{error:?}"), None),
++        };
++        current.roots.push(RootFacts {
++            program: format!("{program:?}"),
++            outcome,
++            score,
++            work_before: before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++pub(super) fn finish_decision(
++    proposal: Result<Proposal, NoPlan>,
++    diagnostics: Diagnostics,
++    work: &WorkBudget,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if !state.active {
++            return;
++        }
++        let Some(mut current) = state.current.take() else {
++            return;
++        };
++        current.result = format!("{proposal:?}");
++        current.selected = diagnostics.selected.map(|value| format!("{value:?}"));
++        current.renewal = format!("{:?}", diagnostics.renewal);
++        current.work_after = work.spent();
++        if state.output.decisions.len() == MAX_DECISIONS {
++            state.output.overflowed = true;
++        } else {
++            state.output.decisions.push(current);
++        }
++    });
++}
++
++fn continuation_facts(value: EscapeContinuation) -> ContinuationFacts {
++    ContinuationFacts {
++        owner: value.owner.0,
++        cell: [value.bomb_cell.column, value.bomb_cell.row],
++        placed_at: value.placed_at.0,
++        started_at: value.started_at.0,
++        end_at: value.end_at.0,
++        retire_at: value.retire_at.0,
++        expected_detonation: value.expected_detonation.map(|tick| tick.0),
++    }
++}
++
++fn visible_bombs(bombs: &BombKnowledge) -> Vec<VisibleBomb> {
++    let BombKnowledge::Visible(bombs) = bombs else {
++        return Vec::new();
++    };
++    bombs
++        .iter()
++        .map(|bomb| VisibleBomb {
++            id: bomb.id.0,
++            owner: bomb.owner.0,
++            cell: [bomb.cell.column, bomb.cell.row],
++            placed_at: bomb.placed_at.0,
++            trigger: match bomb.trigger {
++                crate::cpu::ObservedBombTrigger::Timed { .. } => "timed",
++                crate::cpu::ObservedBombTrigger::Remote => "remote",
++                crate::cpu::ObservedBombTrigger::Contact => "contact",
++            },
++        })
++        .collect()
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -26,0 +27 @@
++    super::retained_tail_capture::begin_decision(observation, execution_tick, continuation, work);
+@@ -29,0 +31 @@
++    super::retained_tail_capture::finish_decision(result.0, result.2, work);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -18,0 +19,2 @@
++#[path = "cpu_challenger_league_map37_retained_tail_diagnosis.rs"]
++pub(super) mod map37_retained_tail_diagnosis;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_retained_tail_diagnosis.rs
+@@ -0,0 +1,309 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        MovementIntent,
++        experimental::{
++            RetainedTailDecision, RetainedTailDecisionCapture, capture_retained_tail_decisions,
++            with_ordinary_root_development, with_quiet_frontier_exit,
++        },
++    },
++    game::{SeatId, Tick},
++};
++use serde::Serialize;
++
++use super::super::super::super::driver::wait_witness::{
++    MovementReceipt, WaitWitness, WaitWitnessSource,
++};
++use super::super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, move_progress_development_tests,
++    run_with_diagnostics,
++    wait_metrics::{ActorEnd, ActorStart},
++};
++use super::with_strongest;
++
++const MAX_UPDATES: usize = 10_800;
++const MATERIAL_UPDATES: u64 = 24;
++const CASE: LeagueCase = LeagueCase {
++    label: "map37-reactive-offense-audit",
++    arena_seed: 37,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::Two,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct TailRow {
++    tick: u64,
++    start: [i32; 2],
++    end: [i32; 2],
++    stationary: bool,
++    receipt_id: Option<u64>,
++    admission_tick: Option<u64>,
++    movement: Option<String>,
++    retained: bool,
++    authority: Option<[u64; 3]>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Episode {
++    start: u64,
++    end: u64,
++    updates: u64,
++    stationary: u64,
++    receipt_id: u64,
++    admission_tick: u64,
++    authority: [u64; 3],
++}
++
++#[derive(Default)]
++struct Capture {
++    active: bool,
++    seat: Option<SeatId>,
++    rows: Vec<TailRow>,
++    overflowed: bool,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Capture> = RefCell::new(Capture::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = Capture::default());
++    }
++}
++
++fn capture_tail_updates<T>(seat: SeatId, operation: impl FnOnce() -> T) -> (T, Vec<TailRow>) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(!capture.active, "retained-tail update capture cannot nest");
++        capture.active = true;
++        capture.seat = Some(seat);
++    });
++    let guard = Guard;
++    let result = operation();
++    let mut capture = CAPTURE.with(|capture| std::mem::take(&mut *capture.borrow_mut()));
++    drop(guard);
++    assert!(
++        !capture.overflowed,
++        "retained-tail update capture overflowed"
++    );
++    (result, std::mem::take(&mut capture.rows))
++}
++
++pub(in crate::game::rooms::roster_owner::cpu_challenger) fn observe_tail(
++    tick: Tick,
++    start: ActorStart,
++    end: ActorEnd,
++    receipt: Option<MovementReceipt>,
++    witness: Option<WaitWitness>,
++) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        if !capture.active || capture.seat != Some(start.seat) {
++            return;
++        }
++        if capture.rows.len() == MAX_UPDATES {
++            capture.overflowed = true;
++            return;
++        }
++        let retained = witness.is_some_and(|value| {
++            value.source == WaitWitnessSource::SearchRetainedTail
++                && receipt.is_some_and(|receipt| receipt.movement == MovementIntent::Stop)
++        });
++        capture.rows.push(TailRow {
++            tick: tick.0,
++            start: [start.position.x, start.position.y],
++            end: [end.position.x, end.position.y],
++            stationary: start.id == end.id && start.position == end.position,
++            receipt_id: receipt.map(|value| value.id),
++            admission_tick: receipt.map(|value| value.admission_tick.0),
++            movement: receipt.map(|value| format!("{:?}", value.movement)),
++            retained,
++            authority: witness.map(|value| {
++                [
++                    value.first_update.0,
++                    value.last_update.0,
++                    value.validated_at.0,
++                ]
++            }),
++        });
++    });
++}
++
++struct Arm {
++    report: LeagueReport,
++    rows: Vec<TailRow>,
++    decisions: RetainedTailDecisionCapture,
++}
++
++#[test]
++#[ignore = "bounded map37 retained-tail diagnosis"]
++fn selected_map37_retained_tail_diagnosis() {
++    let control = run_arm(false);
++    let treatment = run_arm(true);
++    let control_episodes = episodes(&control.rows);
++    let treatment_episodes = episodes(&treatment.rows);
++    let episode = treatment_episodes
++        .iter()
++        .find(|episode| episode.updates >= MATERIAL_UPDATES && !control_episodes.contains(episode))
++        .copied()
++        .expect("treatment-only complete retained-tail episode");
++    let trace = short_trace(&treatment.rows, episode);
++    let decisions = decision_context(&treatment.decisions.decisions, episode);
++    assert_reports(&control, &treatment);
++    println!(
++        "GRENADIERS_CPU_MAP37_RETAINED_TAIL_DIAGNOSIS={}",
++        serde_json::json!({
++            "label":"map37-retained-tail-diagnosis",
++            "control":summary(&control, &control_episodes),
++            "treatment":summary(&treatment, &treatment_episodes),
++            "earliestTreatmentOnlyMaterial":episode,
++            "trace":trace,"decisionContext":decisions,
++        })
++    );
++}
++
++fn run_arm(treatment: bool) -> Arm {
++    let run = || {
++        capture_tail_updates(SeatId::Two, || {
++            capture_retained_tail_decisions(|| {
++                with_ordinary_root_development(|| {
++                    with_strongest(|| {
++                        run_with_diagnostics(CASE, super::super::LEAGUE_UPDATE_CAP, 80)
++                    })
++                })
++            })
++        })
++    };
++    if treatment {
++        let (bundle, quiet) = with_quiet_frontier_exit(run);
++        assert_eq!(quiet.substitutions, 4);
++        finish_arm(bundle)
++    } else {
++        finish_arm(run())
++    }
++}
++
++fn finish_arm(
++    bundle: (
++        (
++            (
++                (
++                    Result<LeagueReport, String>,
++                    grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary,
++                ),
++                grenadiers_core::cpu::experimental::OrdinaryRootDevelopmentSummary,
++            ),
++            RetainedTailDecisionCapture,
++        ),
++        Vec<TailRow>,
++    ),
++) -> Arm {
++    let ((((result, _lateral), _ordinary), decisions), rows) = bundle;
++    let report = result.expect("frozen map37 retained-tail replay");
++    Arm {
++        report,
++        rows,
++        decisions,
++    }
++}
++
++fn episodes(rows: &[TailRow]) -> Vec<Episode> {
++    let mut output = Vec::new();
++    let mut start = 0;
++    while start < rows.len() {
++        if !rows[start].retained {
++            start += 1;
++            continue;
++        }
++        let mut end = start;
++        while end + 1 < rows.len() && rows[end + 1].retained {
++            end += 1;
++        }
++        let row = &rows[start];
++        output.push(Episode {
++            start: row.tick,
++            end: rows[end].tick,
++            updates: (end - start + 1) as u64,
++            stationary: rows[start..=end]
++                .iter()
++                .filter(|row| row.stationary)
++                .count() as u64,
++            receipt_id: row.receipt_id.expect("retained receipt"),
++            admission_tick: row.admission_tick.expect("retained admission"),
++            authority: row.authority.expect("retained authority"),
++        });
++        start = end + 1;
++    }
++    output
++}
++
++fn short_trace(rows: &[TailRow], episode: Episode) -> Vec<TailRow> {
++    let start = rows
++        .iter()
++        .position(|row| row.tick == episode.start)
++        .unwrap();
++    let end = rows.iter().position(|row| row.tick == episode.end).unwrap();
++    let mut indexes =
++        (start.saturating_sub(6)..=(start + 11).min(rows.len() - 1)).collect::<Vec<_>>();
++    indexes.extend(end.saturating_sub(5)..=(end + 6).min(rows.len() - 1));
++    indexes.sort_unstable();
++    indexes.dedup();
++    indexes
++        .into_iter()
++        .map(|index| rows[index].clone())
++        .collect()
++}
++
++fn decision_context(
++    decisions: &[RetainedTailDecision],
++    episode: Episode,
++) -> Vec<&RetainedTailDecision> {
++    let start = decisions
++        .iter()
++        .position(|row| row.execution_tick == episode.admission_tick)
++        .unwrap_or_else(|| decisions.partition_point(|row| row.execution_tick < episode.start));
++    let end = decisions.partition_point(|row| row.execution_tick <= episode.end);
++    let mut indexes =
++        (start.saturating_sub(1)..(start + 3).min(decisions.len())).collect::<Vec<_>>();
++    indexes.extend(end.saturating_sub(2)..(end + 2).min(decisions.len()));
++    indexes.sort_unstable();
++    indexes.dedup();
++    indexes.into_iter().map(|index| &decisions[index]).collect()
++}
++
++fn summary(arm: &Arm, episodes: &[Episode]) -> serde_json::Value {
++    serde_json::json!({
++        "fingerprint":arm.report.physical_subset_fingerprint,
++        "result":arm.report.round_result,"runningUpdates":arm.report.running_updates,
++        "stationary":arm.report.sides[1].finite_wait_metrics,
++        "episodes":episodes,"retainedUpdates":episodes.iter().map(|row|row.updates).sum::<u64>(),
++        "longestEpisode":episodes.iter().map(|row|row.updates).max().unwrap_or(0),
++        "shadowExact":arm.report.shadow_exact,"replayExact":arm.report.replay_exact,
++    })
++}
++
++fn assert_reports(control: &Arm, treatment: &Arm) {
++    move_progress_development_tests::assert_ordinary(&control.report);
++    move_progress_development_tests::assert_ordinary(&treatment.report);
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "339a128376c058e0"
++    );
++    assert_eq!(
++        treatment.report.physical_subset_fingerprint,
++        "90a1b183166d1285"
++    );
++    assert!(!control.decisions.overflowed && !treatment.decisions.overflowed);
++    assert_eq!(control.rows.len(), MAX_UPDATES);
++    assert_eq!(treatment.rows.len(), MAX_UPDATES);
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_wait_metrics.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_wait_metrics.rs
+@@ -208,3 +208,11 @@
+-        }
+-    }
+-}
++            #[cfg(test)]
++            super::lateral_recovery_development_tests::map37_retained_tail_diagnosis::observe_tail(
++                execution_tick,
++                starts[seat.index()],
++                end,
++                receipt,
++                witness,
++            );
++        }
++    }
++}

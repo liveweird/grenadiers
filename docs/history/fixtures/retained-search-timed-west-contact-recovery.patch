@@ -1,0 +1,543 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -45 +44,0 @@
+-#[allow(clippy::too_many_arguments)]
+@@ -55 +54,2 @@
+-    let anchor = hazard_anchor(observation, scene, execution_tick, work)?;
++    let mut anchor = hazard_anchor(observation, scene, execution_tick, work)?;
++    anchor.retire_at = super::probe_retire_at(execution_tick, anchor.retire_at);
+--- a/core/src/cpu/experimental/lateral_candidates.rs
++++ b/core/src/cpu/experimental/lateral_candidates.rs
+@@ -59 +58,0 @@
+-#[derive(Default)]
+@@ -63,0 +63 @@
++    ticks: Vec<u64>,
+@@ -80,0 +81,11 @@
++    capture_at(TICKS.to_vec(), operation)
++}
++
++pub fn capture_lateral_candidates_at<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, LateralCandidateCapture) {
++    capture_at(vec![execution_tick.0], operation)
++}
++
++fn capture_at<T>(ticks: Vec<u64>, operation: impl FnOnce() -> T) -> (T, LateralCandidateCapture) {
+@@ -86 +97,6 @@
+-        *capture.borrow_mut() = Some(Capture::default());
++        *capture.borrow_mut() = Some(Capture {
++            output: LateralCandidateCapture::default(),
++            active: None,
++            root: None,
++            ticks,
++        });
+@@ -100,4 +116,4 @@
+-    if !TICKS.contains(&execution_tick.0) {
+-        return;
+-    }
+-    with_capture(|capture| {
++    with_capture(|capture| {
++        if !capture.ticks.contains(&execution_tick.0) {
++            return;
++        }
+@@ -180 +196 @@
+-        if capture.output.snapshots.len() == TICKS.len() {
++        if capture.output.snapshots.len() == capture.ticks.len() {
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -58,0 +59 @@
++mod timed_west_contact_recovery_probe;
+@@ -60,0 +62,2 @@
++
++pub(super) use timed_west_contact_recovery_probe::retire_at as probe_retire_at;
+@@ -99 +102,3 @@
+-pub use lateral_candidates::{LateralCandidateCapture, capture_lateral_candidates};
++pub use lateral_candidates::{
++    LateralCandidateCapture, capture_lateral_candidates, capture_lateral_candidates_at,
++};
+@@ -144,0 +150,4 @@
++#[doc(hidden)]
++pub use timed_west_contact_recovery_probe::{
++    TimedWestContactRecoveryProbe, with_timed_west_contact_recovery_probe,
++};
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -98,0 +99,10 @@
++        *work,
++    );
++    super::timed_west_contact_recovery_probe::observe(
++        observation,
++        scene,
++        &scenario,
++        continuation,
++        execution_tick,
++        stationary,
++        original_branches,
+--- a/core/src/cpu/experimental/retained_contact_native.rs
++++ b/core/src/cpu/experimental/retained_contact_native.rs
+@@ -85,0 +86 @@
++    super::timed_west_contact_recovery_probe::record_candidate(completed, branches);
+--- /dev/null
++++ b/core/src/cpu/experimental/timed_west_contact_recovery_probe.rs
+@@ -0,0 +1,320 @@
++use std::cell::RefCell;
++
++use serde::Serialize;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{CellId, Position, Terrain, Tick};
++
++use super::navigation::StrategicGoal;
++use super::pair::MovementOrder;
++use super::program::RivalProgram;
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Objective};
++use super::{evaluation::Completed, scoring::score_diagnostic};
++
++const EXECUTION: Tick = Tick(2716);
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct TimedWestContactRecoveryProbe {
++    pub original_work: u32,
++    pub audit_work: u32,
++    pub original: String,
++    pub original_retire_at: u64,
++    pub original_branches: [RecoveryBranch; 2],
++    pub stop_branches: Vec<RecoveryBranch>,
++    pub stop_error: Option<&'static str>,
++    pub modeled: String,
++    pub modeled_candidates: u32,
++    pub candidates: Vec<RecoveryCandidate>,
++    pub objective: String,
++    pub objective_target: Option<[i32; 2]>,
++    pub terrain: Vec<TerrainCell>,
++}
++
++#[derive(Clone, Copy, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RecoveryBranch {
++    pub order: &'static str,
++    pub win: bool,
++    pub upgrade: u16,
++    pub committed_position: [i32; 2],
++    pub committed_cell: Option<[u16; 2]>,
++    pub endpoint_position: [i32; 2],
++    pub endpoint_cell: Option<[u16; 2]>,
++    pub different_tile: bool,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RecoveryCandidate {
++    pub movement: String,
++    pub root: String,
++    pub turn: String,
++    pub switch_at: u64,
++    pub end_at: u64,
++    pub retire_at: u64,
++    pub score: [i64; 6],
++    pub branches: [RecoveryBranch; 2],
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct TerrainCell {
++    pub cell: [u16; 2],
++    pub terrain: &'static str,
++    pub soft_block: bool,
++    pub bomb: bool,
++}
++
++struct State {
++    witness: Option<TimedWestContactRecoveryProbe>,
++    collecting: bool,
++    start: Option<Position>,
++    candidates: Vec<RecoveryCandidate>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub fn with_timed_west_contact_recovery_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<TimedWestContactRecoveryProbe>) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(capture.is_none(), "timed-West contact probe cannot nest");
++        *capture = Some(State {
++            witness: None,
++            collecting: false,
++            start: None,
++            candidates: Vec::with_capacity(8),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let probe = CAPTURE.with(|capture| capture.borrow_mut().take().unwrap().witness);
++    drop(guard);
++    (result, probe)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn observe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    continuation: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    original_branches: [BranchResult; 2],
++    work: WorkBudget,
++) {
++    if execution != EXECUTION
++        || stationary != Some(scene.own.position)
++        || !CAPTURE.with(|capture| {
++            capture
++                .borrow()
++                .as_ref()
++                .is_some_and(|state| state.witness.is_none())
++        })
++    {
++        return;
++    }
++    let mut audit = work;
++    let mut diagnostics = Diagnostics::default();
++    let mut stop = continuation;
++    stop.switch_at = execution;
++    stop.end_at = execution;
++    let mut stop_branches = Vec::with_capacity(2);
++    let mut stop_error = None;
++    for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
++        match super::recovery::rollout_observed(
++            observation,
++            scene,
++            scenario,
++            execution,
++            stop,
++            RivalProgram::Continue,
++            order,
++            &mut audit,
++            &mut diagnostics,
++        ) {
++            Ok(Some(branch)) => {
++                stop_branches.push(branch_witness(order, branch, scene.own.position))
++            }
++            Ok(None) => {
++                stop_error = Some("modeled_death");
++                break;
++            }
++            Err(error) => {
++                stop_error = Some(error_name(error));
++                break;
++            }
++        }
++    }
++    let mut objective = Objective::None;
++    let mut objective_target = None;
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let state = capture.as_mut().unwrap();
++        state.collecting = true;
++        state.start = Some(scene.own.position);
++        state.candidates.clear();
++    });
++    let modeled = StrategicGoal::select(observation, scene, &mut audit)
++        .and_then(|goal| {
++            objective = goal.objective;
++            objective_target = goal.target.map(position);
++            super::lateral_recovery_development::without_scope(|| {
++                super::foreign_recovery::search_scenario(
++                    observation,
++                    scene,
++                    scenario,
++                    execution,
++                    goal,
++                    &mut audit,
++                    &mut diagnostics,
++                )
++            })
++        })
++        .map(|completed| (completed.proposal.intent.movement, completed.continuation));
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let state = capture.as_mut().unwrap();
++        state.collecting = false;
++        let candidates = std::mem::take(&mut state.candidates);
++        state.witness = Some(TimedWestContactRecoveryProbe {
++            original_work: work.spent(),
++            audit_work: audit.spent() - work.spent(),
++            original: format!("{:?}", continuation.movement_at(execution)),
++            original_retire_at: continuation.retire_at.0,
++            original_branches: [
++                branch_witness(
++                    MovementOrder::OwnFirst,
++                    original_branches[0],
++                    scene.own.position,
++                ),
++                branch_witness(
++                    MovementOrder::RivalFirst,
++                    original_branches[1],
++                    scene.own.position,
++                ),
++            ],
++            stop_branches,
++            stop_error,
++            modeled: format!("{modeled:?}"),
++            modeled_candidates: u32::from(diagnostics.completed_candidates),
++            candidates,
++            objective: format!("{objective:?}"),
++            objective_target,
++            terrain: terrain(observation),
++        });
++    });
++}
++
++pub(crate) fn retire_at(execution: Tick, ordinary: Tick) -> Tick {
++    if execution == EXECUTION && CAPTURE.with(|capture| capture.borrow().is_some()) {
++        ordinary.max(Tick(2_884))
++    } else {
++        ordinary
++    }
++}
++
++pub(super) fn record_candidate(completed: Completed, branches: &[BranchResult]) {
++    let (Some(continuation), Ok(branches)) = (
++        completed.continuation,
++        <[BranchResult; 2]>::try_from(branches),
++    ) else {
++        return;
++    };
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(state) = capture.as_mut().filter(|state| state.collecting) else {
++            return;
++        };
++        if state.candidates.len() == 8 {
++            return;
++        }
++        let start = state.start.unwrap();
++        state.candidates.push(RecoveryCandidate {
++            movement: format!("{:?}", completed.proposal.intent.movement),
++            root: format!("{:?}", continuation.root),
++            turn: format!("{:?}", continuation.turn),
++            switch_at: continuation.switch_at.0,
++            end_at: continuation.end_at.0,
++            retire_at: continuation.retire_at.0,
++            score: score_diagnostic(completed.score),
++            branches: [
++                branch_witness(MovementOrder::OwnFirst, branches[0], start),
++                branch_witness(MovementOrder::RivalFirst, branches[1], start),
++            ],
++        });
++    });
++}
++
++fn branch_witness(order: MovementOrder, branch: BranchResult, start: Position) -> RecoveryBranch {
++    RecoveryBranch {
++        order: match order {
++            MovementOrder::OwnFirst => "ownFirst",
++            MovementOrder::RivalFirst => "rivalFirst",
++        },
++        win: branch.win,
++        upgrade: branch.own_upgrade,
++        committed_position: position(branch.own_committed_endpoint),
++        committed_cell: cell(branch.own_committed_endpoint),
++        endpoint_position: position(branch.own_endpoint),
++        endpoint_cell: cell(branch.own_endpoint),
++        different_tile: cell(branch.own_endpoint) != cell(start),
++    }
++}
++
++fn terrain(observation: &Observation) -> Vec<TerrainCell> {
++    let parts = observation.parts();
++    let bombs = match &parts.bombs {
++        BombKnowledge::Visible(bombs) => Some(bombs),
++        BombKnowledge::Unavailable => None,
++    };
++    (2..=5)
++        .flat_map(|row| (0..=3).map(move |column| CellId::new(column, row)))
++        .map(|cell| {
++            let index =
++                usize::from(cell.row) * usize::from(parts.arena.width) + usize::from(cell.column);
++            TerrainCell {
++                cell: [cell.column, cell.row],
++                terrain: match parts.arena.terrain[index] {
++                    Terrain::Floor => "floor",
++                    Terrain::Wall => "wall",
++                },
++                soft_block: parts.arena.blocks.contains(&cell),
++                bomb: bombs.is_some_and(|bombs| bombs.iter().any(|bomb| bomb.cell == cell)),
++            }
++        })
++        .collect()
++}
++
++const fn error_name(error: NoPlan) -> &'static str {
++    match error {
++        NoPlan::UnsupportedScene => "unsupported_scene",
++        NoPlan::UnconfirmedStop => "unconfirmed_stop",
++        NoPlan::NoCompletedCandidate => "no_completed_candidate",
++        NoPlan::WorkExhausted => "work_exhausted",
++    }
++}
++
++const fn position(value: Position) -> [i32; 2] {
++    [value.x, value.y]
++}
++
++fn cell(value: Position) -> Option<[u16; 2]> {
++    value.cell().map(|cell| [cell.column, cell.row])
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -275,0 +276,2 @@
++#[path = "cpu_challenger_league_timed_west_contact_recovery_tests.rs"]
++mod timed_west_contact_recovery_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_recovery_tests.rs
+@@ -0,0 +1,132 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        capture_lateral_candidates_at, with_timed_west_contact_recovery_probe,
++        with_timed_west_native,
++    },
++    game::{SeatId, Tick},
++};
++
++use super::*;
++
++#[test]
++#[ignore = "read-only map-17 timed-West contact recovery probe"]
++fn selected_timed_west_contact_recovery_probe() {
++    let case = LeagueCase {
++        label: "map17-timed-west-contact-recovery",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let (((baseline, baseline_trace), baseline_preference), baseline_timed) =
++        with_timed_west_native(|| with_frontier_lane_preference(|| evaluate(case)));
++    let (((((active, trace), preference), timed), probe), lateral) =
++        capture_lateral_candidates_at(Tick(2_716), || {
++            with_timed_west_contact_recovery_probe(|| {
++                with_timed_west_native(|| with_frontier_lane_preference(|| evaluate(case)))
++            })
++        });
++    let probe = probe.expect("execution-2716 retained contact reached");
++    assert_eq!(baseline.physical_subset_fingerprint, "99dfb367a5118507");
++    assert_eq!(active.physical_subset_fingerprint, "99dfb367a5118507");
++    assert_eq!(
++        (baseline.running_updates, active.running_updates),
++        (10_800, 10_800)
++    );
++    assert_eq!(baseline.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(active.round_result, baseline.round_result);
++    assert!(active.shadow_exact && active.replay_exact);
++    assert_eq!(baseline_trace.steps, trace.steps);
++    assert_eq!(baseline_trace.inputs, trace.inputs);
++    assert_eq!(baseline_timed, timed);
++    assert_eq!(baseline_preference.selected, preference.selected);
++    assert_eq!(baseline_preference.geometry_work, preference.geometry_work);
++    assert_eq!(
++        baseline.sides[0].controller_work,
++        active.sides[0].controller_work
++    );
++    assert_eq!(probe.original, "Direction(South)");
++    assert_eq!(probe.original_retire_at, 2_884);
++    assert_eq!((probe.original_work, probe.audit_work), (7_480, 43_259));
++    assert_eq!(probe.stop_error, None);
++    assert_eq!(probe.stop_branches.len(), 2);
++    assert!(
++        probe
++            .original_branches
++            .iter()
++            .all(|branch| !branch.different_tile)
++    );
++    assert!(
++        probe
++            .stop_branches
++            .iter()
++            .all(|branch| !branch.different_tile)
++    );
++    assert_eq!(probe.candidates.len(), 3);
++    let bend = probe
++        .candidates
++        .iter()
++        .find(|candidate| candidate.root == "North" && candidate.turn == "East")
++        .expect("North-to-East bend completed");
++    assert_eq!(
++        (bend.switch_at, bend.end_at, bend.retire_at),
++        (2_737, 2_885, 2_884)
++    );
++    assert_eq!(bend.score, [0, 0, 0, 0, 179, -5_312]);
++    assert!(bend.branches.iter().all(|branch| {
++        branch.different_tile
++            && branch.endpoint_cell == Some([5, 3])
++            && !branch.win
++            && branch.upgrade == 0
++    }));
++    assert!(!lateral.overflowed);
++    let recovery = lateral
++        .snapshots
++        .iter()
++        .find(|snapshot| snapshot.execution_tick == 2_716)
++        .expect("execution-2716 cardinal recovery search captured");
++    assert_eq!(recovery.anchor_retire_at, 2_884);
++    assert_eq!(recovery.roots.len(), 4);
++    assert!(
++        recovery
++            .roots
++            .iter()
++            .all(|root| root.continuation_retire_at == 2_884)
++    );
++    assert_eq!(recovery.selected_root, Some("east"));
++    let index = case.focal_seat.index();
++    let steps = trace
++        .steps
++        .iter()
++        .filter(|step| (2709..=2725).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let inputs = trace
++        .inputs
++        .iter()
++        .filter(|input| (2709..=2724).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    let hazards = trace
++        .retained_hazard_window
++        .iter()
++        .filter(|step| (2709..=2725).contains(&step.tick))
++        .collect::<Vec<_>>();
++    assert!(steps.iter().all(|step| step.actors[index].alive));
++    println!(
++        "GRENADIERS_CPU_TIMED_WEST_CONTACT_RECOVERY={}",
++        json!({
++            "fingerprint": active.physical_subset_fingerprint,
++            "result": active.round_result,
++            "runningUpdates": active.running_updates,
++            "stationary": active.sides[index].finite_wait_metrics,
++            "probe": probe,
++            "cardinalRecovery": recovery,
++            "allCapturedRecoverySearches": lateral,
++            "steps": steps,
++            "inputs": inputs,
++            "hazards": hazards,
++            "rivalPlantsModeled": false,
++            "shadowExact": active.shadow_exact,
++            "replayExact": active.replay_exact,
++        })
++    );
++}

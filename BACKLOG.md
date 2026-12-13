@@ -86,8 +86,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     applies Search and Hard70 in one and eight supported matches on the same pair of
     native workers. The [isolated miss replay](docs/history/cpu-paced-miss-diagnosis-2026-12-13.md)
     reproduces an own-bomb chain death after one lease expiry. The [fresh renewal proof](docs/history/cpu-search-renewal-prefix-2026-12-13.md)
-    preserves the exact escape on one miss. Compare owner preparation and worker delivery
-    under load, then exercise repeat misses and queue-denial behavior. Define the acceptance subject,
+    preserves the exact escape on one miss. The [paired load samples](docs/history/cpu-search-renewal-prefix-load-2026-12-13.md)
+    observe six live fallback admissions at eight rooms and more worker-slot misses in the
+    enabled sample. Exercise fresh renewals across repeat misses and queue denial.
+    Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.
   - The [bounded training pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)

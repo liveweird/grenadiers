@@ -1,0 +1,61 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
+@@ -33 +33 @@
+-    selected_arm(1).await;
++    selected_arm(1, false).await;
+@@ -39,4 +39,16 @@
+-    selected_arm(8).await;
+-}
+-
+-async fn selected_arm(rooms: usize) {
++    selected_arm(8, false).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "one paced Driver with the optional renewal prefix"]
++async fn selected_renewal_load_one_room() {
++    selected_arm(1, true).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight paced Drivers with the optional renewal prefix"]
++async fn selected_renewal_load_eight_rooms() {
++    selected_arm(8, true).await;
++}
++
++async fn selected_arm(rooms: usize, renewal_enabled: bool) {
+@@ -44 +56 @@
+-    let arm = measure_arm(rooms).await.unwrap();
++    let arm = measure_arm(rooms, renewal_enabled).await.unwrap();
+@@ -53,0 +66 @@
++            "renewalPrefixEnabled": renewal_enabled,
+@@ -60 +73 @@
+-async fn measure_arm(room_count: usize) -> Result<Value, String> {
++async fn measure_arm(room_count: usize, renewal_enabled: bool) -> Result<Value, String> {
+@@ -64 +77 @@
+-        runs.push(Run::new(
++        let mut run = Run::new(
+@@ -67 +80,5 @@
+-        )?);
++        )?;
++        if renewal_enabled {
++            run.search.enable_renewal_fallback();
++        }
++        runs.push(run);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
+@@ -6 +6,3 @@
+-use super::{PacedSearch, SearchShadowJob, SearchShadowReceipt, report::PendingFallback};
++use super::{
++    Instant, PacedSearch, SearchShadowJob, SearchShadowReceipt, nanos, report::PendingFallback,
++};
+@@ -18,0 +21 @@
++        let started = Instant::now();
+@@ -33,0 +37,3 @@
++        self.report
++            .renewal_prefix_nanos
++            .push(nanos(started.elapsed().as_nanos()));
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
+@@ -67,0 +68 @@
++    pub(in super::super::super) renewal_prefix_nanos: Vec<u64>,

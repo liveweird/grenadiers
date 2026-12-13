@@ -57,7 +57,9 @@ samples ordinary Search and Hard70 application on one shared pool during one
 supported two-seat match. Its Driver timing excludes the production owner command
 loop, registry and sockets. The [paced room-load comparison](../history/cpu-paced-search-room-load-2026-12-13.md)
 runs one and eight such matches on a pair of shared workers in separate
-fresh processes from the same executable.
+fresh processes from the same executable. The [renewal-prefix comparison](../history/cpu-search-renewal-prefix-load-2026-12-13.md)
+measures owner preparation and fallback admissions alongside worker
+delivery with the optional renewal enabled and disabled.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

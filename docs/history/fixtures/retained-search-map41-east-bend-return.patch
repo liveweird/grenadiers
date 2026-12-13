@@ -1,0 +1,222 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_east_bend_return_tests.rs
+@@ -0,0 +1,198 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::{
++    cpu::{
++        ManualIntent, MovementIntent,
++        experimental::{
++            CommandPhase, RenewalDiagnostic, SelectionKind, StallProgramOutcome,
++            capture_stall_candidates_at, with_map41_east_bend_native,
++        },
++    },
++    game::{CellId, Direction, Position, SeatId, Tick},
++};
++
++use super::*;
++
++const CASE: LeagueCase = LeagueCase {
++    label: "map41-east-bend-return-audit",
++    arena_seed: 41,
++    focal_seat: SeatId::One,
++    reference: ReferenceProfile::Hard70,
++    ..super::CASE
++};
++const DECISIONS: [u64; 9] = [
++    4_156, 4_159, 4_162, 4_189, 4_192, 4_195, 4_198, 4_201, 4_219,
++];
++
++#[test]
++#[ignore = "read-only Map-41 native east-bend return audit"]
++fn selected_map41_east_bend_return_audit() {
++    let tracked = Some(CellId::new(11, 3));
++    let ((baseline, baseline_trace), _) =
++        with_frontier_lane_preference(|| evaluate_tile(CASE, tracked));
++    let (((trial, trace), witness), decisions) = capture_stall_candidates_at(&DECISIONS, || {
++        with_map41_east_bend_native(|| {
++            with_frontier_lane_preference(|| evaluate_tile(CASE, tracked)).0
++        })
++    });
++    assert_eq!(baseline.physical_subset_fingerprint, "ce3eebcb170a6181");
++    assert_eq!(trial.physical_subset_fingerprint, "91a676a93e3df79f");
++    assert_eq!(
++        (baseline.running_updates, trial.running_updates),
++        (10_800, 10_800)
++    );
++    assert_eq!(baseline.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.round_result, baseline.round_result);
++    assert!(baseline.shadow_exact && baseline.replay_exact);
++    assert!(trial.shadow_exact && trial.replay_exact);
++    let stationary = |report: &LeagueReport| {
++        report.sides[CASE.focal_seat.index()]
++            .finite_wait_metrics
++            .as_ref()
++            .unwrap()
++            .non_exempt_stationary_updates
++    };
++    assert_eq!((stationary(&baseline), stationary(&trial)), (28, 46));
++    let baseline_spans = directional_spans(&baseline_trace, CASE.focal_seat);
++    let trial_spans = directional_spans(&trace, CASE.focal_seat);
++    let (baseline_updates, trial_updates) = (
++        stationary_updates(&baseline_spans),
++        stationary_updates(&trial_spans),
++    );
++    let removed = baseline_updates
++        .difference(&trial_updates)
++        .copied()
++        .collect::<Vec<_>>();
++    let added = trial_updates
++        .difference(&baseline_updates)
++        .copied()
++        .collect::<Vec<_>>();
++    assert_eq!(removed, (4_123..=4_128).collect::<Vec<_>>());
++    assert_eq!(added, (4_195..=4_218).collect::<Vec<_>>());
++    assert!(!decisions.overflowed);
++    assert_eq!(
++        decisions
++            .decisions
++            .iter()
++            .map(|decision| decision.execution_tick.0)
++            .collect::<Vec<_>>(),
++        DECISIONS
++    );
++    assert_transition(&decisions);
++    let steps = trace
++        .steps
++        .iter()
++        .filter(|step| (4_140..=4_230).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let inputs = trace
++        .inputs
++        .iter()
++        .filter(|input| (4_139..=4_230).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    let events = steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP41_EAST_BEND_RETURN={}",
++        json!({
++            "baselineFingerprint": baseline.physical_subset_fingerprint,
++            "trialFingerprint": trial.physical_subset_fingerprint,
++            "baselineResult": baseline.round_result, "trialResult": trial.round_result,
++            "runningUpdates": trial.running_updates,
++            "baselineStalls": stationary(&baseline), "trialStalls": stationary(&trial),
++            "removedStationaryTicks": removed, "addedStationaryTicks": added,
++            "baselineSpans": baseline_spans, "trialSpans": trial_spans,
++            "witness": format!("{witness:#?}"),
++            "decisions": super::super::map37_frontier_ranking::candidate_evidence(decisions),
++            "steps": steps, "inputs": inputs, "hazards": trace.return_hazard_window,
++            "events": events, "shadowExact": trial.shadow_exact,
++            "replayExact": trial.replay_exact,
++        })
++    );
++}
++
++fn assert_transition(capture: &grenadiers_core::cpu::experimental::StallCandidateCapture) {
++    let retained_east = &capture.decisions[0];
++    let plant = &capture.decisions[1];
++    let retained_south = &capture.decisions[5];
++    let stop = &capture.decisions[8];
++    assert_eq!(retained_east.renewal, RenewalDiagnostic::Accepted);
++    assert_eq!(
++        retained_east.selected.unwrap().kind,
++        SelectionKind::RetainedEscape
++    );
++    assert_eq!(
++        retained_east.proposal.unwrap().intent.movement,
++        MovementIntent::Direction(Direction::East)
++    );
++    assert_eq!(
++        (plant.execution_tick, plant.work_spent),
++        (Tick(4_159), 61_710)
++    );
++    assert_eq!(plant.renewal, RenewalDiagnostic::Accepted);
++    let selected = plant.selected.unwrap();
++    assert_eq!(selected.kind, SelectionKind::FreshTimedPlant);
++    assert_eq!(selected.manual, Some(ManualIntent::Bomb));
++    assert_eq!(
++        (
++            selected.root,
++            selected.turn,
++            selected.switch_at,
++            selected.end_at
++        ),
++        (
++            Some(Direction::West),
++            Some(Direction::South),
++            Some(Tick(4_171)),
++            Some(Tick(4_219))
++        )
++    );
++    let completed = plant
++        .programs
++        .iter()
++        .find(|program| matches!(program.outcome, StallProgramOutcome::Completed { .. }))
++        .expect("chosen West-to-South plant completed");
++    assert_eq!(
++        (
++            completed.program.kind,
++            completed.program.root,
++            completed.program.turn,
++            completed.program.switch_offset,
++            completed.program.end_offset,
++        ),
++        (
++            "bentPlant",
++            Direction::West,
++            Some(Direction::South),
++            Some(12),
++            Some(60)
++        )
++    );
++    assert_eq!(completed.branches.len(), 6);
++    assert!(completed.branches.iter().all(|branch| {
++        branch.outcome == "completed"
++            && branch.own_endpoint
++                == Some(Position {
++                    x: 11_776,
++                    y: 2_752,
++                })
++            && branch.own_demolition == Some(0)
++            && branch.own_upgrade == Some(0)
++            && branch.win == Some(false)
++    }));
++    let south = retained_south.selected.unwrap();
++    assert_eq!(south.kind, SelectionKind::RetainedEscape);
++    assert_eq!(south.movement, MovementIntent::Direction(Direction::South));
++    assert_eq!(south.command_phase, Some(CommandPhase::Turn));
++    let stop = stop.selected.unwrap();
++    assert_eq!(stop.movement, MovementIntent::Stop);
++    assert_eq!(stop.command_phase, Some(CommandPhase::StopTail));
++}
++
++fn stationary_updates(spans: &[DirectionalSpan]) -> BTreeSet<u64> {
++    spans
++        .iter()
++        .flat_map(|span| span.start..=span.end)
++        .collect()
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -11,0 +12 @@
++const RETURN_HAZARD_WINDOW: std::ops::RangeInclusive<u64> = 4140..=4230;
+@@ -16,0 +18 @@
++    pub(super) return_hazard_window: Vec<Map41HazardStep>,
+@@ -107,0 +110 @@
++    return_hazard_window: Vec<Map41HazardStep>,
+@@ -119,0 +123 @@
++            return_hazard_window: Vec::with_capacity(RETURN_HAZARD_WINDOW.count()),
+@@ -169,0 +174 @@
++            return_hazard_window: capture.return_hazard_window,
+@@ -255,0 +261,3 @@
++        if RETURN_HAZARD_WINDOW.contains(&tick) {
++            capture.return_hazard_window.push(hazard.clone());
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -275,0 +276,2 @@
++#[path = "cpu_challenger_league_map41_east_bend_return_tests.rs"]
++mod map41_east_bend_return_tests;

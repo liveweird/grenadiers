@@ -94,8 +94,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     a safe tile in both modeled movement orders. The
     [map 41 native trial](docs/history/cpu-map41-east-bend-native-2026-12-13.md)
     exits 138 updates earlier and returns to a longer stall at the same
-    position. Stationary updates rise from 28 to 46. Keep the control and
-    trace the later return before screening a broader two-turn policy.
+    position. Stationary updates rise from 28 to 46. The
+    [return audit](docs/history/cpu-map41-east-bend-return-2026-12-13.md) traces
+    the stall to a fresh plant that replaces an accepted East escape. Compare
+    one native renewal without that plant before screening a broader policy.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

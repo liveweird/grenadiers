@@ -51,3 +51,24 @@ No installation, dependency scripts, application build or game simulation is req
 read-only assessment. This dated record supplements the
 [earlier dependency maintenance](dependency-maintenance-2026-12-03.md); it does not replace
 current release verification or change the deployed v1.3.69 image.
+
+## December 13 follow-up
+
+The web lockfile now pins bundler 1.8.0. It still resolves CommonJS 22.0.2
+and glob 7.2.3 as development dependencies. The official npm registry lists
+1.8.0 as latest and still declares `@rollup/plugin-commonjs: ~22.0.2`.
+The [upstream PR to move CommonJS out of the bundler's dependencies](https://github.com/stoplightio/spectral/pull/2564)
+is open. The scheduled audit again found three moderate entries from the
+same glob advisory, with zero HIGH or CRITICAL findings. npm still offers
+bundler 1.1.1 as a semver-major remediation.
+
+`mise exec -- npm --prefix web run lint:api` passed all 15 tests and linted
+the tracked specification successfully. The follow-up leaves the dependency
+pins and API rules as tested. Recheck when a relevant upstream dependency
+change is published.
+
+| Input | SHA-256 |
+| --- | --- |
+| `web/package-lock.json` | `3f555f2cf924ab1864792935635cdaa72333f6d125e6d6aeff397b2238cded41` |
+| `target/api-lint-advisory-2026-12-13/bundler-latest.json` | `4b320c2c761935891aea78c46f352b809bc9707a47b53e1b533861a5ffc8a1b1` |
+| `target/api-lint-audit-2026-12-13/audit.json` | `710ec5d17dfce415004b0fe1b01b316baa8636a49744e03c053820b72d93f16a` |

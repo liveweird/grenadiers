@@ -76,3 +76,49 @@ recovery disabled. Local evidence is in `target/cpu-map41-chain-recovery/`.
 | Earlier diagnostic | `5ecc3e50b9ec3b2abdab7bdc743793848506a4b251b6d820dfc93a67315c485b` |
 | Recovery replay | `cbcf30e0f63c5cfc1befe38926a07ecca0486b3d299293b98e07a59847e13c68` |
 | Assessment | `2ddf332731344732e3f11d82cda164e5aa1e50876190220bb345547d46294c8c` |
+
+## The guarded recovery across 96 development cases
+
+The development rule runs after `NoCompletedCandidate` when the retained
+command at that execution tick is Stop. It requires three or four visible
+standard timed bombs, including one Search owns, and a supported renewal
+forecast. A current or upcoming flame must overlap Search's full current
+footprint. The guard charges the flame scan to the same decision allowance.
+Only a certified movement without a manual action can replace the refusal.
+
+| Policy | Wins | Draws | Losses | Score out of 96 |
+| --- | ---: | ---: | ---: | ---: |
+| Retained Search v1.3.55 | 10 | 84 | 2 | 52 |
+| Demolition and progress filter | 20 | 76 | 0 | 58 |
+| Filter with guarded recovery | 22 | 74 | 0 | 59 |
+
+The rule is reached twice and selects the map-41 recovery under both
+simulation labels. Both produce the exact winning fingerprint above.
+The other 94 complete reports match the structural control outside elapsed
+fields, with no added work in those cases. The two recoveries charge
+30,938 extra work units each. Non-exempt stationary time increases by one
+update in each affected match, below the material regression threshold.
+
+The score gain over v1.3.55 is 7.29 percentage points. The map-clustered
+95% interval is 0.00 to 14.58 points. The map-41 survival regression is
+resolved in this cohort. The interval still includes zero, and this
+candidate inherits the [filter's existing stationary regressions](cpu-frontier-late-turn-filters-2026-12-13.md).
+
+Apply the [development recovery delta](fixtures/retained-search-map41-chain-recovery-development.patch)
+after the exact recovery delta. It reproduces eight changes or additions
+and leaves 2,828 files intact. Run the same offline release build and the
+eight ignored tests ending in
+`chain_recovery_development_tests::selected_chain_recovery_development_map_<seed>`
+with `--exact --ignored --nocapture --test-threads=1`. Seeds are 11, 17, 23,
+29, 31, 37, 41 and 43. All runs pass ordinary admission, queue drainage,
+exact shadow and Replay43. The exact recovery, disabled recovery and the
+Core test for Direction versus Stop also pass. Local evidence is in
+`target/cpu-map41-chain-recovery-development/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Frozen comparison scope | `e4ab541311f584fde8e3d04a4f572a95dee709c3632eccbea3c30d7d804a6ea6` |
+| Server executable | `2c0fd3b01a01453fe7dba015c41a833e8958572ad60d2f21882452dd1417a838` |
+| Source proof | `e29706dbd92b553aa60fabbbc666a4e7410ddcd70a1aa5f01dea5da89a57d929` |
+| Development reports | `eeef534a3279c8b9bbead59ad9bd50bff3cd50f09eadb377cdd9bf5e0561ca61` |
+| Assessment | `8e62871509e678e8a90de13ab97e586a9b822c568fdecfea4fb26c098c55e3e1` |

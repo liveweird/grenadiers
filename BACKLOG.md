@@ -138,9 +138,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     preserves all 96 reports outside timing and the expected 95.39% savings
     in optional later-turn work. The [later map-17 trace](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#different-responses-after-the-map-17-escape)
     finds opponent movement first differs at 1608, ahead of the first
-    different Search decision at 1794. Inspect the ordinary candidate
-    choices around that divergence and the earlier common chain to decide
-    whether a reusable planning gap remains.
+    different Search decision at 1794. The [candidate trace](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#candidate-checks-around-the-map-17-divergence)
+    attributes the later choice to a completed demolition plan against
+    Hard70 and exhausted certification work against Standard62. Close
+    this map-specific branch. Compare the earlier map-23 choice and its
+    control's winning sequence with the established map-17 and map-31 gains.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

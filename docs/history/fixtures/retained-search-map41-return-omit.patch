@@ -1,0 +1,742 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/map41_return_omit.rs
+@@ -0,0 +1,346 @@
++use std::cell::RefCell;
++
++use crate::cpu::{ManualIntent, MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::diagnostics::requested_detonation;
++use super::evaluation::Completed;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{EscapeContinuation, Proposal, SelectedProgramDiagnostic, SelectionKind};
++
++const EXECUTION: Tick = Tick(4_159);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map41ReturnPlantOmitWitness {
++    pub execution: Tick,
++    pub authority: MemoryKey,
++    pub original: SelectedProgramDiagnostic,
++    pub selected: SelectedProgramDiagnostic,
++    pub score: [i64; 6],
++    pub work_before: u32,
++    pub work_after: u32,
++    pub work: u32,
++    pub vetoed: bool,
++    pub applied: bool,
++    pub occurrences: u8,
++}
++
++#[derive(Default)]
++struct LaneState {
++    authority: Option<MemoryKey>,
++    vetoes: Vec<Map41ReturnPlantOmitWitness>,
++}
++
++#[derive(Default)]
++struct State {
++    witness: Option<Map41ReturnPlantOmitWitness>,
++    occurrences: u8,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++    static LANE_STATE: RefCell<Option<LaneState>> = const { RefCell::new(None) };
++}
++
++struct LaneGuard;
++
++impl Drop for LaneGuard {
++    fn drop(&mut self) {
++        LANE_STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_map41_return_lane_hold<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<Map41ReturnPlantOmitWitness>) {
++    LANE_STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "Map-41 return lane hold cannot nest"
++        );
++        *state.borrow_mut() = Some(LaneState::default());
++    });
++    let guard = LaneGuard;
++    let result = operation();
++    let vetoes = LANE_STATE.with(|state| state.borrow_mut().take().unwrap().vetoes);
++    drop(guard);
++    (result, vetoes)
++}
++
++pub fn with_map41_return_plant_omit<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<Map41ReturnPlantOmitWitness>) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "Map-41 return omission cannot nest"
++        );
++        *state.borrow_mut() = Some(State::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().unwrap().witness);
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn veto_returning_plant(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++    completed: Completed,
++    work_before: u32,
++    work: &WorkBudget,
++) -> bool {
++    let Some(candidate) = completed.continuation else {
++        return false;
++    };
++    let selected = completed.selected;
++    let one_shot = if execution_context(observation, scene, continuation, renewed)
++        && returning_plant(scene, completed.proposal, candidate, selected)
++        && STATE.with(|state| state.borrow().is_some())
++    {
++        STATE.with(|state| {
++            let mut state = state.borrow_mut();
++            let state = state.as_mut().unwrap();
++            if state.occurrences != 0 {
++                return false;
++            }
++            state.occurrences = 1;
++            state.witness = Some(Map41ReturnPlantOmitWitness {
++                execution: EXECUTION,
++                authority: MemoryKey {
++                    world: observation.parts().world,
++                    cpu_seat: observation.parts().recipient,
++                },
++                original: SelectedProgramDiagnostic::retained(
++                    renewed,
++                    continuation,
++                    requested_detonation(observation, continuation),
++                ),
++                selected,
++                score: score_diagnostic(completed.score),
++                work_before,
++                work_after: work.spent(),
++                work: work.spent().saturating_sub(work_before),
++                vetoed: true,
++                applied: true,
++                occurrences: state.occurrences,
++            });
++            true
++        })
++    } else {
++        false
++    };
++    one_shot
++        || lane_hold(
++            observation,
++            scene,
++            continuation,
++            renewed,
++            completed,
++            candidate,
++            work_before,
++            work,
++        )
++}
++
++#[allow(clippy::too_many_arguments)]
++fn lane_hold(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: EscapeContinuation,
++    renewed: Proposal,
++    completed: Completed,
++    candidate: EscapeContinuation,
++    work_before: u32,
++    work: &WorkBudget,
++) -> bool {
++    let execution = renewed.execution_tick;
++    let score = score_diagnostic(completed.score);
++    if !(EXECUTION.0..=4_177)
++        .step_by(3)
++        .any(|tick| tick == execution.0)
++        || observation.parts().tick != Tick(execution.0 - 1)
++        || observation.parts().recipient != SeatId::One
++        || scene.own.id != EntityId(1)
++        || scene.own.position.cell() != Some(CellId::new(12, 1))
++        || renewed.intent.movement != MovementIntent::Direction(Direction::East)
++        || renewed.intent.manual.is_some()
++        || !original_east(original, scene.own.id)
++        || !lane_plant(
++            scene,
++            completed.proposal,
++            candidate,
++            completed.selected,
++            score,
++        )
++    {
++        return false;
++    }
++    LANE_STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut().filter(|state| state.vetoes.len() < 7) else {
++            return false;
++        };
++        let authority = MemoryKey {
++            world: observation.parts().world,
++            cpu_seat: observation.parts().recipient,
++        };
++        if state.authority.is_some_and(|bound| bound != authority) {
++            return false;
++        }
++        state.authority = Some(authority);
++        state.vetoes.push(Map41ReturnPlantOmitWitness {
++            execution,
++            authority,
++            original: SelectedProgramDiagnostic::retained(
++                renewed,
++                original,
++                requested_detonation(observation, original),
++            ),
++            selected: completed.selected,
++            score,
++            work_before,
++            work_after: work.spent(),
++            work: work.spent().saturating_sub(work_before),
++            vetoed: true,
++            applied: true,
++            occurrences: u8::try_from(state.vetoes.len() + 1).unwrap_or(u8::MAX),
++        });
++        true
++    })
++}
++
++fn execution_context(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++) -> bool {
++    observation.parts().tick == Tick(4_158)
++        && observation.parts().recipient == SeatId::One
++        && scene.own.id == EntityId(1)
++        && scene.own.position
++            == (Position {
++                x: 12_379,
++                y: 1_536,
++            })
++        && renewed.execution_tick == EXECUTION
++        && renewed.intent.movement == MovementIntent::Direction(Direction::East)
++        && renewed.intent.manual.is_none()
++        && original_east(continuation, scene.own.id)
++}
++
++fn original_east(continuation: EscapeContinuation, owner: EntityId) -> bool {
++    continuation.owner == owner
++        && continuation.bomb_cell == CellId::new(9, 1)
++        && continuation.bomb_range == 2
++        && continuation.placed_at == Tick(4_048)
++        && continuation.started_at == Tick(4_123)
++        && continuation.root == Direction::North
++        && continuation.turn == Direction::East
++        && continuation.switch_at == Tick(4_147)
++        && continuation.end_at == Tick(4_280)
++        && continuation.retire_at == Tick(4_279)
++        && continuation.expected_detonation.is_none()
++        && continuation.observed_bomb == Some(EntityId(38))
++}
++
++fn lane_plant(
++    scene: &TacticalScene,
++    proposal: Proposal,
++    continuation: EscapeContinuation,
++    selected: SelectedProgramDiagnostic,
++    score: [i64; 6],
++) -> bool {
++    let execution = proposal.execution_tick;
++    let Some(bomb) = selected.bomb else {
++        return false;
++    };
++    proposal.intent.movement == MovementIntent::Direction(Direction::West)
++        && proposal.intent.manual == Some(ManualIntent::Bomb)
++        && selected.kind == SelectionKind::FreshTimedPlant
++        && selected.movement == proposal.intent.movement
++        && selected.manual == proposal.intent.manual
++        && selected.root == Some(Direction::West)
++        && selected.turn == Some(Direction::South)
++        && selected
++            .switch_at
++            .is_some_and(|tick| (execution.0 + 12..=execution.0 + 30).contains(&tick.0))
++        && selected.end_at == Some(Tick(execution.0 + 60))
++        && selected.retire_at == Some(Tick(4_258))
++        && score[..4] == [0, 0, 0, 0]
++        && score[4] <= 0
++        && score[5] == -9_408
++        && bomb.owner == scene.own.id
++        && bomb.cell == Some(CellId::new(12, 1))
++        && bomb.range == Some(2)
++        && bomb.placed_at == execution
++        && bomb.confirmed_id.is_none()
++        && bomb.requested_detonation == Some(Tick(execution.0 + 180))
++        && bomb.expected_detonation == Some(Tick(4_228))
++        && continuation.owner == scene.own.id
++        && continuation.bomb_cell == CellId::new(12, 1)
++        && continuation.bomb_range == 2
++        && continuation.placed_at == execution
++        && continuation.started_at == execution
++        && continuation.root == Direction::West
++        && continuation.turn == Direction::South
++        && selected.switch_at == Some(continuation.switch_at)
++        && selected.end_at == Some(continuation.end_at)
++        && selected.retire_at == Some(continuation.retire_at)
++        && continuation.expected_detonation == Some(Tick(4_228))
++        && continuation.observed_bomb.is_none()
++}
++
++fn returning_plant(
++    scene: &TacticalScene,
++    proposal: Proposal,
++    continuation: EscapeContinuation,
++    selected: SelectedProgramDiagnostic,
++) -> bool {
++    let Some(bomb) = selected.bomb else {
++        return false;
++    };
++    proposal.execution_tick == EXECUTION
++        && proposal.intent.movement == MovementIntent::Direction(Direction::West)
++        && proposal.intent.manual == Some(ManualIntent::Bomb)
++        && selected.kind == SelectionKind::FreshTimedPlant
++        && selected.movement == proposal.intent.movement
++        && selected.manual == proposal.intent.manual
++        && selected.root == Some(Direction::West)
++        && selected.turn == Some(Direction::South)
++        && selected.switch_at == Some(Tick(4_171))
++        && selected.end_at == Some(Tick(4_219))
++        && selected.retire_at == Some(Tick(4_258))
++        && bomb.owner == scene.own.id
++        && bomb.cell == Some(CellId::new(12, 1))
++        && bomb.range == Some(2)
++        && bomb.placed_at == EXECUTION
++        && bomb.confirmed_id.is_none()
++        && bomb.requested_detonation == Some(Tick(4_339))
++        && bomb.expected_detonation == Some(Tick(4_228))
++        && continuation.owner == scene.own.id
++        && continuation.bomb_cell == CellId::new(12, 1)
++        && continuation.bomb_range == 2
++        && continuation.placed_at == EXECUTION
++        && continuation.started_at == EXECUTION
++        && continuation.root == Direction::West
++        && continuation.turn == Direction::South
++        && continuation.switch_at == Tick(4_171)
++        && continuation.end_at == Tick(4_219)
++        && continuation.retire_at == Tick(4_258)
++        && continuation.expected_detonation == Some(Tick(4_228))
++        && continuation.observed_bomb.is_none()
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -31,0 +32 @@
++mod map41_return_omit;
+@@ -115,0 +117,4 @@
++#[doc(hidden)]
++pub use map41_return_omit::{
++    Map41ReturnPlantOmitWitness, with_map41_return_lane_hold, with_map41_return_plant_omit,
++};
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -110,0 +111 @@
++            && let work_before_ordinary_plant = work.spent()
+@@ -133,0 +135,9 @@
++            && !super::map41_return_omit::veto_returning_plant(
++                observation,
++                scene,
++                continuation,
++                proposal.expect("accepted renewal was gated above"),
++                completed,
++                work_before_ordinary_plant,
++                work,
++            )
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_return_omit_tests.rs
+@@ -0,0 +1,362 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent,
++        experimental::{
++            RenewalDiagnostic, SelectionKind, with_map41_east_bend_native,
++            with_map41_return_lane_hold, with_map41_return_plant_omit,
++        },
++    },
++    game::{Direction, EntityId, SeatId, Tick},
++};
++
++use super::*;
++
++const MAP41: LeagueCase = LeagueCase {
++    label: "map41-return-omit",
++    arena_seed: 41,
++    focal_seat: SeatId::One,
++    reference: ReferenceProfile::Hard70,
++    ..CASE
++};
++const EXECUTION: u64 = 4_159;
++const RETIREMENT: u64 = 4_279;
++const DECISIONS: [u64; 13] = [
++    4_159, 4_162, 4_165, 4_168, 4_171, 4_174, 4_177, 4_180, 4_183, 4_186, 4_195, 4_219, 4_261,
++];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Mode {
++    Once,
++    ThroughTileExit,
++}
++
++#[test]
++#[ignore = "bounded native Map-41 return-plant omission"]
++fn selected_map41_return_plant_omit() {
++    replay(Mode::Once);
++}
++
++#[test]
++#[ignore = "bounded native Map-41 recovery hold through tile exit"]
++fn selected_map41_return_lane_hold() {
++    replay(Mode::ThroughTileExit);
++}
++
++#[test]
++#[ignore = "inactive lane-hold scope on the original Map-41 control"]
++fn selected_map41_return_lane_hold_inactive() {
++    let ((control, trace), _) = with_frontier_lane_preference(|| evaluate(MAP41));
++    let (((trial, trial_trace), _), witnesses) =
++        with_map41_return_lane_hold(|| with_frontier_lane_preference(|| evaluate(MAP41)));
++    assert!(witnesses.is_empty());
++    assert_eq!(trial.physical_subset_fingerprint, "ce3eebcb170a6181");
++    assert_eq!(
++        trial.physical_subset_fingerprint,
++        control.physical_subset_fingerprint
++    );
++    assert_eq!(trial.round_result, control.round_result);
++    assert_eq!(trial_trace.steps, trace.steps);
++    assert_eq!(trial_trace.inputs, trace.inputs);
++    assert_eq!(
++        trial.sides[0].controller_work,
++        control.sides[0].controller_work
++    );
++    assert!(trial.shadow_exact && trial.replay_exact);
++}
++
++fn replay(mode: Mode) {
++    let ((original, original_trace), _) = with_frontier_lane_preference(|| evaluate(MAP41));
++    let ((baseline, baseline_trace), baseline_bend) =
++        with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41)).0);
++    let ((((trial, trace), trial_bend), witnesses), decisions) =
++        capture_stall_candidates_at(&DECISIONS, || {
++            let native = || {
++                with_map41_east_bend_native(|| with_frontier_lane_preference(|| evaluate(MAP41)).0)
++            };
++            match mode {
++                Mode::Once => {
++                    let (result, witness) = with_map41_return_plant_omit(native);
++                    (result, witness.into_iter().collect::<Vec<_>>())
++                }
++                Mode::ThroughTileExit => with_map41_return_lane_hold(native),
++            }
++        });
++    let index = MAP41.focal_seat.index();
++    let first_exit = |capture: &Map41SurvivalCapture| {
++        capture.steps.iter().find_map(|step| {
++            (step.tick >= 4_120
++                && step.actors[index].alive
++                && step.actors[index].cell.is_some_and(|cell| cell != [11, 2]))
++            .then_some((step.tick, step.actors[index]))
++        })
++    };
++    let (original_exit, baseline_exit, trial_exit) = (
++        first_exit(&original_trace),
++        first_exit(&baseline_trace),
++        first_exit(&trace),
++    );
++    let stationary = |report: &LeagueReport| {
++        report.sides[index]
++            .finite_wait_metrics
++            .as_ref()
++            .expect("finite wait metrics")
++            .non_exempt_stationary_updates
++    };
++    let (original_stalls, baseline_stalls, trial_stalls) = (
++        stationary(&original),
++        stationary(&baseline),
++        stationary(&trial),
++    );
++    let horizon = trace
++        .steps
++        .iter()
++        .filter(|step| (EXECUTION..=RETIREMENT).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let survived = horizon.len() as u64 == RETIREMENT - EXECUTION + 1
++        && horizon.iter().all(|step| step.actors[index].alive);
++    let inputs = trace
++        .inputs
++        .iter()
++        .filter(|input| (EXECUTION - 1..=4_266).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    let events = horizon
++        .iter()
++        .flat_map(|step| &step.events)
++        .collect::<Vec<_>>();
++    let first_cell_after_omission = |capture: &Map41SurvivalCapture| {
++        capture.steps.iter().find_map(|step| {
++            (step.tick >= EXECUTION
++                && step.actors[index].alive
++                && step.actors[index].cell.is_some_and(|cell| cell != [12, 1]))
++            .then_some((step.tick, step.actors[index]))
++        })
++    };
++    let baseline_next_cell = first_cell_after_omission(&baseline_trace);
++    let trial_next_cell = first_cell_after_omission(&trace);
++    let first_east_tile = trace.steps.iter().find_map(|step| {
++        (step.tick >= EXECUTION
++            && step.actors[index].alive
++            && step.actors[index].cell == Some([13, 1]))
++        .then_some(step.tick)
++    });
++    let trial_spans = directional_spans(&trace, MAP41.focal_seat);
++    println!(
++        "GRENADIERS_CPU_MAP41_RETURN_OMIT={}",
++        json!({
++            "mode": format!("{mode:?}"),
++            "originalFingerprint": original.physical_subset_fingerprint,
++            "baselineFingerprint": baseline.physical_subset_fingerprint,
++            "trialFingerprint": trial.physical_subset_fingerprint,
++            "originalResult": original.round_result,
++            "baselineResult": baseline.round_result,
++            "trialResult": trial.round_result,
++            "trialUpdates": trial.running_updates,
++            "originalExit": original_exit,
++            "baselineExit": baseline_exit,
++            "trialExit": trial_exit,
++            "baselineNextCell": baseline_next_cell,
++            "trialNextCell": trial_next_cell,
++            "firstEastTile": first_east_tile,
++            "originalStalls": original_stalls,
++            "baselineStalls": baseline_stalls,
++            "trialStalls": trial_stalls,
++            "trialSpans": trial_spans,
++            "matchedProgressGate": trial_stalls <= original_stalls,
++            "survivedThroughRetirement": survived,
++            "witnesses": format!("{witnesses:#?}"),
++            "vetoExecutions": witnesses.iter().map(|witness| witness.execution.0).collect::<Vec<_>>(),
++            "decisions": super::super::map37_frontier_ranking::candidate_evidence(decisions.clone()),
++            "inputs": inputs,
++            "events": events,
++            "shadowExact": trial.shadow_exact,
++            "replayExact": trial.replay_exact,
++        })
++    );
++    assert_eq!(original.physical_subset_fingerprint, "ce3eebcb170a6181");
++    assert_eq!(baseline.physical_subset_fingerprint, "91a676a93e3df79f");
++    assert_eq!((original_stalls, baseline_stalls), (28, 46));
++    assert_eq!(
++        (
++            original_exit.map(|exit| exit.0),
++            baseline_exit.map(|exit| exit.0)
++        ),
++        (Some(4_274), Some(4_136))
++    );
++    assert_eq!(original.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial_exit, baseline_exit);
++    assert_eq!(baseline_bend, trial_bend);
++    assert!(trial.shadow_exact && trial.replay_exact);
++    assert_eq!(trial.running_updates, 10_800);
++    assert_eq!(trial.round_result, original.round_result);
++    assert!(survived);
++    assert_eq!(
++        trial_spans
++            .iter()
++            .map(DirectionalSpan::updates)
++            .sum::<u64>(),
++        trial_stalls
++    );
++    assert!(
++        baseline_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick < EXECUTION)
++            .eq(trace.steps.iter().take_while(|step| step.tick < EXECUTION))
++    );
++    assert!(
++        baseline_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < EXECUTION - 1)
++            .eq(trace
++                .inputs
++                .iter()
++                .take_while(|input| input.drained_at_tick < EXECUTION - 1))
++    );
++    assert!(!witnesses.is_empty());
++    assert_eq!(witnesses[0].execution, Tick(EXECUTION));
++    assert_eq!(
++        (witnesses[0].work_before, witnesses[0].work_after),
++        (7_689, 61_725)
++    );
++    for (index, witness) in witnesses.iter().enumerate() {
++        assert_eq!(witness.occurrences, u8::try_from(index + 1).unwrap());
++        assert!(witness.applied && witness.vetoed);
++        assert!(witness.work_after <= 65_536);
++        assert_eq!(witness.work, witness.work_after - witness.work_before);
++        assert_eq!(witness.authority.cpu_seat, SeatId::One);
++        assert_eq!(witness.original.kind, SelectionKind::RetainedEscape);
++        assert_eq!(
++            witness.original.bomb.and_then(|bomb| bomb.confirmed_id),
++            Some(EntityId(38))
++        );
++        assert_eq!(witness.selected.kind, SelectionKind::FreshTimedPlant);
++        assert_eq!(witness.selected.root, Some(Direction::West));
++        assert_eq!(witness.selected.turn, Some(Direction::South));
++    }
++    assert!(
++        !events
++            .iter()
++            .any(|event| event.kind == "bombPlaced" && event.tick == EXECUTION)
++    );
++    if mode == Mode::Once {
++        assert_eq!(witnesses.len(), 1);
++        assert_eq!(trial.physical_subset_fingerprint, "b1fce9d8c1f6ee53");
++        assert_eq!(trial_stalls, 43);
++        assert!(trial_stalls > original_stalls);
++        let next_plant = events
++            .iter()
++            .find(|event| event.kind == "bombPlaced")
++            .unwrap();
++        assert_eq!(next_plant.tick, 4_162);
++        assert_eq!(
++            next_plant.bomb.as_ref().map(|bomb| (bomb.id, bomb.cell)),
++            Some((40, [12, 1]))
++        );
++        let retry = decisions.decisions[1]
++            .selected
++            .expect("ordinary returning plant");
++        assert_eq!(retry.kind, SelectionKind::FreshTimedPlant);
++        assert_eq!(retry.switch_at, Some(Tick(4_177)));
++        assert_eq!(retry.retire_at, Some(Tick(4_258)));
++        assert!(trial_spans.iter().any(|span| span.start == 4_201
++            && span.end == 4_221
++            && span.position == [11_776, 2_752]));
++    } else {
++        assert_eq!(trial.physical_subset_fingerprint, "6d97ea4bd4308577");
++        assert_eq!(trial_stalls, 18);
++        assert!(trial_stalls <= original_stalls);
++        assert_eq!(first_east_tile, Some(4_177));
++        assert_eq!(
++            trial_next_cell.map(|(tick, actor)| (tick, actor.cell)),
++            Some((4_177, Some([13, 1])))
++        );
++        assert_eq!(
++            witnesses
++                .iter()
++                .map(|witness| witness.execution.0)
++                .collect::<Vec<_>>(),
++            [4_159, 4_162, 4_165, 4_168]
++        );
++        assert_eq!(
++            witnesses.iter().map(|witness| witness.work_after).max(),
++            Some(65_536)
++        );
++        assert!(
++            witnesses
++                .iter()
++                .all(|witness| witness.authority == witnesses[0].authority
++                    && witness.score[..4] == [0, 0, 0, 0])
++        );
++        assert!(events.iter().all(|event| event.kind != "bombPlaced"));
++        for execution in (EXECUTION..=4_177).step_by(3) {
++            let decision = decisions
++                .decisions
++                .iter()
++                .find(|decision| decision.execution_tick == Tick(execution))
++                .unwrap();
++            let proposal = decision
++                .proposal
++                .expect("validated East renewal through tile exit");
++            let program = decision.selected.expect("retained East escape");
++            assert_eq!(decision.renewal, RenewalDiagnostic::Accepted);
++            assert_eq!(program.kind, SelectionKind::RetainedEscape);
++            assert_eq!(
++                program.bomb.and_then(|bomb| bomb.confirmed_id),
++                Some(EntityId(38))
++            );
++            assert_eq!(
++                proposal.intent.movement,
++                MovementIntent::Direction(Direction::East)
++            );
++            assert_eq!(proposal.intent.manual, None);
++            assert!(
++                inputs
++                    .iter()
++                    .any(|input| input.drained_at_tick == execution - 1
++                        && input.movement.as_deref() == Some("East"))
++            );
++        }
++        let next_plan = decisions
++            .decisions
++            .iter()
++            .find(|decision| decision.execution_tick == Tick(4_195))
++            .unwrap();
++        let next_selection = next_plan
++            .selected
++            .expect("ordinary recovery continues toward the southern lane");
++        assert_eq!(next_plan.renewal, RenewalDiagnostic::NotAttempted);
++        assert_eq!(next_selection.kind, SelectionKind::ObservedRecovery);
++        assert_eq!(
++            next_selection.movement,
++            MovementIntent::Direction(Direction::South)
++        );
++    }
++    assert!(!decisions.overflowed);
++    let decision = decisions
++        .decisions
++        .first()
++        .expect("decision at omission tick");
++    let proposal = decision.proposal.expect("ordinary retained East proposal");
++    let selection = decision.selected.expect("accepted observed recovery");
++    assert_eq!(decision.execution_tick, Tick(EXECUTION));
++    assert_eq!(decision.renewal, RenewalDiagnostic::Accepted);
++    assert!(decision.continuation_present);
++    assert_eq!(
++        proposal.intent.movement,
++        MovementIntent::Direction(Direction::East)
++    );
++    assert_eq!(proposal.intent.manual, None);
++    assert_eq!(proposal.hold_ticks, 3);
++    assert_eq!(selection.kind, SelectionKind::RetainedEscape);
++    assert_eq!(
++        selection.bomb.and_then(|bomb| bomb.confirmed_id),
++        Some(EntityId(38))
++    );
++    let admitted = inputs
++        .iter()
++        .filter(|input| input.drained_at_tick == EXECUTION - 1)
++        .collect::<Vec<_>>();
++    assert_eq!(admitted.len(), 1);
++    assert_eq!(admitted[0].movement.as_deref(), Some("East"));
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -275,0 +276,2 @@
++#[path = "cpu_challenger_league_map41_return_omit_tests.rs"]
++mod map41_return_omit_tests;

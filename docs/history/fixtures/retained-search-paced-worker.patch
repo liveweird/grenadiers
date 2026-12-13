@@ -1,0 +1,1099 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_applied_worker.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_applied_worker.rs
+@@ -316 +316 @@
+-enum StaleResult {
++pub(super) enum StaleResult {
+@@ -337 +337 @@
+-fn validate_receipt(
++pub(super) fn validate_receipt(
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver.rs
+@@ -0,0 +1,373 @@
++use std::{sync::Arc, time::Duration};
++
++use grenadiers_core::{
++    cpu::WorldId,
++    game::{SeatId, Tick},
++    protocol::v21,
++    room::{CpuProfile, MatchPhase},
++};
++use serde_json::{Value, json};
++use tokio::{
++    sync::watch,
++    time::{Instant, sleep_until, timeout},
++};
++
++use super::super::super::OBSERVATION_INTERVAL_UPDATES;
++use super::super::{
++    Focal, LeagueCase, ReferenceProfile, SideMetrics, runtime::fixture,
++    search_side::paced_worker::PacedSearch, trace,
++};
++use crate::game::rooms::{
++    RandomFill,
++    cpu::{CpuController, CpuPlanner},
++    measurement, replay_v43,
++    roster_owner::{
++        RosterOwnerNotice,
++        driver::Driver,
++        live_cpu_evaluation_recording::EvaluationRecording,
++        runner::{MAX_CATCH_UP, OVERLOAD_LIMIT, tick_deadline},
++    },
++    roster_runtime::EvaluationOperation,
++};
++
++const RUNNING_WINDOW: Duration = Duration::from_secs(30);
++const CLEANUP_WINDOW: Duration = Duration::from_secs(5);
++
++#[path = "cpu_challenger_league_paced_driver_tests.rs"]
++mod boundary_tests;
++
++const CASE: LeagueCase = LeagueCase {
++    label: "paced-worker-map17",
++    arena_seed: 17,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::One,
++    reference: ReferenceProfile::Hard70,
++};
++
++#[derive(Default)]
++struct Pace {
++    pre_step_lag: Vec<Duration>,
++    publication_lag: Vec<Duration>,
++    search_service: Vec<Duration>,
++    driver_tick: Vec<Duration>,
++    trace_append: Vec<Duration>,
++    publication_prepare: Vec<Duration>,
++    max_frame_bytes: usize,
++}
++
++struct Run {
++    driver: Driver,
++    search: PacedSearch,
++    shadow: replay_v43::RecordingRosterRuntime,
++    operations: Vec<EvaluationOperation>,
++    sides: [SideMetrics; 2],
++    previous: [(i32, i32); 2],
++    trajectory: u64,
++    timing: Pace,
++}
++
++#[tokio::test]
++#[ignore = "30-second paced Driver application with Search and Hard70 sharing native workers"]
++async fn selected_paced_applied_search_and_hard70() {
++    measurement::require_release();
++    let planner = CpuPlanner::new().expect("start one shared native planning pool");
++    let mut run = Run::new(&planner).unwrap();
++    let started = Instant::now();
++    let initial_tick = run.driver.runtime.lifecycle().tick();
++    let clock_offset = tick_deadline(started, initial_tick.0) - started;
++    let clock_epoch = started - clock_offset;
++    run.pace(clock_epoch, started + RUNNING_WINDOW)
++        .await
++        .unwrap();
++    let elapsed = started.elapsed();
++    let cleanup = Instant::now();
++    let report = run.finish().unwrap();
++    let native = timeout(
++        CLEANUP_WINDOW,
++        tokio::task::spawn_blocking(move || planner.join_and_trace_for_test()),
++    )
++    .await
++    .expect("shared workers join by the cleanup deadline")
++    .unwrap();
++    assert!(native.delivered > 0 && native.search_delivered > 0);
++    assert_eq!(
++        native.dequeued,
++        native.delivered + native.cancelled + native.failed + native.dropped
++    );
++    assert_eq!(
++        native.search_dequeued,
++        native.search_delivered
++            + native.search_cancelled
++            + native.search_failed
++            + native.search_dropped
++    );
++    assert_eq!(
++        native.search_dequeued as u64,
++        report["search"]["submitted"].as_u64().unwrap()
++    );
++    let search_work = native
++        .search_work
++        .iter()
++        .copied()
++        .map(u64::from)
++        .sum::<u64>();
++    assert_eq!(native.search_work.len(), native.search_dequeued);
++    assert!(native.search_work.iter().all(|work| *work <= 65_536));
++    assert!(report["search"]["resultChargedWork"].as_u64().unwrap() <= search_work);
++    measurement::emit(
++        "paced-applied-search-hard70",
++        json!({
++            "case": CASE.label,
++            "arenaSeed": CASE.arena_seed,
++            "simulationSeed": CASE.simulation_seed,
++            "controllerSeeds": [CASE.focal_seed, CASE.reference_seed],
++            "rooms": 1,
++            "sharedCpuWorkers": 2,
++            "clockScope": "paced test-owned Driver; countdown, socket and registry outside capture",
++            "runningWindowMs": RUNNING_WINDOW.as_millis(),
++            "pacedElapsedMs": elapsed.as_millis(),
++            "postWindowReplayAndCleanupMs": cleanup.elapsed().as_millis(),
++            "nativeJobs": {"dequeued": native.dequeued, "delivered": native.delivered,
++                "cancelled": native.cancelled, "failed": native.failed, "dropped": native.dropped},
++            "searchJobs": {"dequeued": native.search_dequeued, "delivered": native.search_delivered,
++                "cancelled": native.search_cancelled, "failed": native.search_failed, "dropped": native.search_dropped,
++                "chargedWorkAllDequeued": search_work, "largestChargedWork": native.search_work.iter().max()},
++            "match": report,
++        }),
++    );
++}
++
++impl Run {
++    fn new(planner: &CpuPlanner) -> Result<Self, String> {
++        let mut shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
++            fixture::configuration(),
++            fixture::settings(),
++            fixture::generation_seeds(CASE.arena_seed),
++            [CASE.simulation_seed; 32],
++            Vec::new(),
++        )
++        .map_err(|error| format!("construct paced Replay43 fixture: {error:?}"))?;
++        fixture::start_round(&mut shadow)?;
++        let mut runtime = shadow.runtime().clone();
++        runtime.enable_evaluation_trace_for_test();
++        let current = runtime
++            .current_notice()
++            .map_err(|error| format!("paced initial notice: {error:?}"))?;
++        let controller = CpuController::new(
++            planner.clone(),
++            CASE.reference_seat(),
++            runtime.identity().registry_serial,
++            [CASE.reference_seed; 32],
++            CpuProfile::HARD_V70,
++        );
++        let (sender, _) = watch::channel(RosterOwnerNotice::Publication(current.clone()));
++        let random_fill: Arc<RandomFill> = Arc::new(|bytes| {
++            bytes.fill(CASE.arena_seed);
++            Ok(())
++        });
++        let mut driver = Driver::new(
++            runtime,
++            current,
++            sender,
++            Instant::now() + RUNNING_WINDOW,
++            random_fill,
++            vec![controller],
++        );
++        driver
++            .enable_human_cpu_output_for_experiment()
++            .map_err(|error| format!("enable paced Hard70 ordinary output: {error:?}"))?;
++        let initial = driver.runtime.state_for_test().unwrap();
++        assert_eq!(driver.runtime.lifecycle().phase(), MatchPhase::Running);
++        assert_eq!(initial.running_updates(), 0);
++        let previous = [SeatId::One, SeatId::Two].map(|seat| {
++            let position = initial.actors()[seat.index()].position();
++            (position.x, position.y)
++        });
++        Ok(Self {
++            driver,
++            search: PacedSearch::new(CASE.focal_seat, planner.clone()),
++            shadow,
++            operations: Vec::new(),
++            sides: [SideMetrics::default(), SideMetrics::default()],
++            previous,
++            trajectory: fixture::TRAJECTORY_HASH_OFFSET,
++            timing: Pace::default(),
++        })
++    }
++}
++
++impl Run {
++    async fn pace(&mut self, clock_epoch: Instant, cutoff: Instant) -> Result<(), String> {
++        self.driver.publish(self.driver.last.clone());
++        let mut last_publication = None;
++        let mut catch_up = 0;
++        loop {
++            let lifecycle = self.driver.runtime.lifecycle();
++            if lifecycle.phase() != MatchPhase::Running {
++                break;
++            }
++            let physical_tick = lifecycle.tick();
++            let next_deadline = tick_deadline(clock_epoch, physical_tick.0 + 1);
++            if next_deadline > cutoff {
++                break;
++            }
++            let running_update = self
++                .driver
++                .runtime
++                .state_for_test()
++                .unwrap()
++                .running_updates();
++            if last_publication != self.driver.publication_sequence {
++                self.publish(clock_epoch, physical_tick, running_update)?;
++                last_publication = self.driver.publication_sequence;
++            }
++            if Instant::now() < next_deadline {
++                sleep_until(next_deadline).await;
++                catch_up = 0;
++            }
++            let before_step = Instant::now();
++            let lag = before_step.saturating_duration_since(next_deadline);
++            if lag >= OVERLOAD_LIMIT {
++                return Err(format!(
++                    "paced capture overloaded before tick {}",
++                    physical_tick.0 + 1
++                ));
++            }
++            self.timing.pre_step_lag.push(lag);
++            self.search.service_before_step(
++                &mut self.driver,
++                running_update,
++                physical_tick,
++                next_deadline,
++            )?;
++            let tick_started = Instant::now();
++            self.timing.search_service.push(tick_started - before_step);
++            self.driver
++                .tick(tick_started)
++                .map_err(|error| format!("paced tick: {error:?}"))?;
++            let append_started = Instant::now();
++            self.timing.driver_tick.push(append_started - tick_started);
++            self.operations.extend(
++                self.driver
++                    .runtime
++                    .drain_evaluation_trace_for_test()
++                    .map_err(|error| format!("paced operation capture: {error:?}"))?,
++            );
++            self.timing.trace_append.push(append_started.elapsed());
++            trace::observe_step(&self.driver, None, &mut self.sides, &mut self.previous)?;
++            fixture::hash_physical_state(
++                &mut self.trajectory,
++                self.driver.runtime.state_for_test().unwrap(),
++            );
++            catch_up += 1;
++            if catch_up == MAX_CATCH_UP {
++                tokio::task::yield_now().await;
++                catch_up = 0;
++            }
++        }
++        Ok(())
++    }
++
++    fn publish(
++        &mut self,
++        clock_epoch: Instant,
++        tick: Tick,
++        running_update: u64,
++    ) -> Result<(), String> {
++        let start = Instant::now();
++        let lifecycle = self.driver.runtime.lifecycle();
++        let room = self
++            .driver
++            .last
++            .spike_v21_room()
++            .expect("paced gameplay21 notice");
++        if room.tick.get() != tick.0 {
++            return Err(format!("paced publication clock mismatch at {}", tick.0));
++        }
++        self.timing
++            .publication_lag
++            .push(start.saturating_duration_since(tick_deadline(clock_epoch, tick.0)));
++        for seat in [SeatId::One, SeatId::Two] {
++            if let Some(frame) = self.driver.last.frame(seat) {
++                self.timing.max_frame_bytes = self.timing.max_frame_bytes.max(frame.len());
++            }
++        }
++        if running_update.is_multiple_of(OBSERVATION_INTERVAL_UPDATES) {
++            let world = WorldId {
++                room_instance: self.driver.runtime.identity().registry_serial,
++                physical_round: lifecycle.round_attempt(),
++            };
++            let publication = self
++                .driver
++                .last
++                .spike_v21_cpu_publication()
++                .expect("paced fair CPU publication");
++            let view = v21::observe_cpu_recipient(publication, v21::Seat::One, world)
++                .map_err(|error| format!("paced fair observation: {error:?}"))?;
++            self.search
++                .publish(&mut self.driver, view, running_update)?;
++            self.timing.publication_prepare.push(start.elapsed());
++        }
++        Ok(())
++    }
++}
++
++impl Run {
++    fn finish(mut self) -> Result<Value, String> {
++        let (search, search_metrics) = self.search.finish();
++        for cpu in &mut self.driver.cpus {
++            cpu.cancel();
++        }
++        assert!(self.driver.cpus.iter().all(|cpu| !cpu.has_pending()));
++        let operation_count = self.operations.len();
++        let mut actions = trace::ActionCounts::default();
++        trace::record_operations(
++            &mut self.shadow,
++            CASE,
++            &mut self.sides,
++            &mut actions,
++            self.operations,
++        )?;
++        let actual = self.driver.runtime.replay_inspection();
++        assert_eq!(self.shadow.runtime().replay_inspection(), actual);
++        self.shadow.verify(&actual)?;
++        assert_eq!(actions.cpu, 0);
++        let state = &actual.simulation.as_ref().unwrap().state;
++        assert!(
++            actions.human > 0
++                && search_metrics.movement_admitted > 0
++                && self.sides[1].movement_admitted > 0
++        );
++        assert_eq!(
++            self.timing.pre_step_lag.len() as u64,
++            state.running_updates()
++        );
++        Ok(json!({
++            "shadowExact": true,
++            "replayExact": true,
++            "runningUpdates": state.running_updates(),
++            "roundResult": state.result().map(|result| format!("{result:?}")),
++            "physicalSubsetFingerprint": format!("{:016x}", self.trajectory),
++            "recordedOperations": operation_count,
++            "typedHumanActions": actions.human,
++            "typedCpuActions": actions.cpu,
++            "movementAdmissions": [search_metrics.movement_admitted, self.sides[1].movement_admitted],
++            "bombAdmissions": [search_metrics.bombs_admitted, self.sides[1].bombs_admitted],
++            "bombsPlaced": self.sides.each_ref().map(|metrics| metrics.bombs_placed),
++            "bombsDetonated": self.sides.each_ref().map(|metrics| metrics.bombs_detonated),
++            "aliveAtOwnDetonation": self.sides.each_ref().map(|metrics| metrics.alive_at_detonation),
++            "stationaryUpdates": self.sides.each_ref().map(|metrics| metrics.raw_stationary_updates),
++            "preStepLag": measurement::summary_ns(&self.timing.pre_step_lag),
++            "publicationSeenLag": measurement::summary_ns(&self.timing.publication_lag),
++            "searchService": measurement::summary_ns(&self.timing.search_service),
++            "driverTick": measurement::summary_ns(&self.timing.driver_tick),
++            "traceAppend": measurement::summary_ns(&self.timing.trace_append),
++            "searchPublicationPrepare": measurement::summary_ns(&self.timing.publication_prepare),
++            "maxObservedFrameBytes": self.timing.max_frame_bytes,
++            "search": search,
++        }))
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_tests.rs
+@@ -0,0 +1,127 @@
++use super::{CASE, Driver, Run, SideMetrics, replay_v43, trace};
++use crate::game::rooms::{
++    cpu::CpuPlanner,
++    roster_owner::live_cpu_evaluation_recording::EvaluationRecording,
++    roster_runtime::{EvaluationOperation, RosterAction},
++};
++use grenadiers_core::game::{Direction, SeatId, Tick};
++use tokio::time::Instant;
++
++#[test]
++fn a_missing_paced_result_expires_the_lease_and_blocks_a_second_mailbox() {
++    let planner = CpuPlanner::without_workers();
++    let mut run = Run::new(&planner).unwrap();
++    run.driver.publish(run.driver.last.clone());
++    let start = run.driver.runtime.lifecycle().tick();
++    assert_eq!(start, Tick(180));
++    let epoch = Instant::now();
++    let mut focal_actions = Vec::new();
++    let mut cancelled = 0;
++    for update in 0..10 {
++        let tick = run.driver.runtime.lifecycle().tick();
++        if update % 3 == 0 {
++            run.publish(epoch, tick, update).unwrap();
++        }
++        if !(6..9).contains(&update) {
++            let workers = planner.pump_for_test(usize::MAX);
++            cancelled += workers.search_cancelled;
++        }
++        run.search
++            .service_before_step(&mut run.driver, update, tick, Instant::now())
++            .unwrap();
++        run.driver.tick(Instant::now()).unwrap();
++        for operation in run
++            .driver
++            .runtime
++            .drain_evaluation_trace_for_test()
++            .unwrap()
++        {
++            if let EvaluationOperation::HumanAction {
++                seat: SeatId::One,
++                action,
++                ..
++            } = operation
++            {
++                focal_actions.push((tick, action));
++            }
++            run.operations.push(operation);
++        }
++    }
++    assert!(focal_actions.contains(&(Tick(183), RosterAction::Movement(Some(Direction::East)))));
++    assert_eq!(
++        focal_actions
++            .into_iter()
++            .filter(|(tick, _)| tick.0 >= 186)
++            .collect::<Vec<_>>(),
++        [(Tick(186), RosterAction::Movement(None))]
++    );
++    let (search, metrics) = run.search.finish();
++    let report = serde_json::to_value(search).unwrap();
++    assert_eq!(report["missedPreStep"], 1);
++    assert_eq!(report["blockedByMailbox"], 1);
++    assert_eq!(report["discardedResults"], 0);
++    assert_eq!(report["mailboxOpenAtFinish"], false);
++    assert_eq!(cancelled, 1);
++    assert_eq!(metrics.lease_stops, 1);
++
++    verify_trace(run.shadow, &run.driver, &mut run.sides, run.operations);
++}
++
++#[test]
++fn a_ready_paced_result_cannot_apply_after_an_input_generation_fence() {
++    let planner = CpuPlanner::without_workers();
++    let mut run = Run::new(&planner).unwrap();
++    run.driver.publish(run.driver.last.clone());
++    let epoch = Instant::now();
++    for update in 0..7 {
++        let tick = run.driver.runtime.lifecycle().tick();
++        if update % 3 == 0 {
++            run.publish(epoch, tick, update).unwrap();
++        }
++        let completed = planner.pump_for_test(usize::MAX);
++        if update == 6 {
++            assert_eq!(completed.search_delivered, 1);
++            run.driver.fence_seat_inputs(SeatId::One);
++        }
++        run.search
++            .service_before_step(&mut run.driver, update, tick, Instant::now())
++            .unwrap();
++        run.driver.tick(Instant::now()).unwrap();
++        let operations = run
++            .driver
++            .runtime
++            .drain_evaluation_trace_for_test()
++            .unwrap();
++        if update == 6 {
++            assert!(operations.contains(&EvaluationOperation::InputFence(SeatId::One)));
++            assert!(!operations.iter().any(|operation| matches!(
++                operation,
++                EvaluationOperation::HumanAction {
++                    seat: SeatId::One,
++                    ..
++                }
++            )));
++        }
++        run.operations.extend(operations);
++    }
++    let (search, metrics) = run.search.finish();
++    let report = serde_json::to_value(search).unwrap();
++    assert_eq!(report["generationRejected"], 1);
++    assert_eq!(report["discardedResults"], 1);
++    assert_eq!(report["missedPreStep"], 0);
++    assert_eq!(metrics.lease_stops, 0);
++    verify_trace(run.shadow, &run.driver, &mut run.sides, run.operations);
++}
++
++fn verify_trace(
++    mut shadow: replay_v43::RecordingRosterRuntime,
++    driver: &Driver,
++    sides: &mut [SideMetrics; 2],
++    operations: Vec<EvaluationOperation>,
++) {
++    let mut actions = trace::ActionCounts::default();
++    trace::record_operations(&mut shadow, CASE, sides, &mut actions, operations).unwrap();
++    let actual = driver.runtime.replay_inspection();
++    assert!(shadow.runtime().replay_inspection() == actual);
++    shadow.verify(&actual).unwrap();
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
+@@ -0,0 +1,389 @@
++use std::{
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++        mpsc::{TryRecvError, sync_channel},
++    },
++    time::Instant,
++};
++
++use crate::game::rooms::cpu::{
++    CpuPlanner, SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
++};
++use grenadiers_core::{
++    cpu::{ManualIntent, Observation, experimental::SelectionKind},
++    game::{SeatId, Tick},
++};
++
++use super::super::super::search::{SearchAcceptedReceipts, SearchPreparation};
++
++#[path = "cpu_challenger_league_paced_worker_report.rs"]
++mod report;
++use super::super::SideMetrics;
++use super::{
++    Driver, SearchSide,
++    applied_worker::{StaleResult, validate_receipt},
++};
++pub(in super::super) use report::PacedSearchReport;
++use report::{OwnerIdentity, PacedSearchSample, Pending, elapsed, nanos, owner_identity};
++
++pub(in super::super) struct PacedSearch {
++    seat: SeatId,
++    side: SearchSide,
++    planner: CpuPlanner,
++    pending: Option<Pending>,
++    identity: Option<OwnerIdentity>,
++    request_serial: u64,
++    report: PacedSearchReport,
++}
++
++impl PacedSearch {
++    pub(in super::super) fn new(seat: SeatId, planner: CpuPlanner) -> Self {
++        Self {
++            seat,
++            side: SearchSide::new(seat, None),
++            planner,
++            pending: None,
++            identity: None,
++            request_serial: 0,
++            report: PacedSearchReport::default(),
++        }
++    }
++
++    pub(in super::super) fn publish(
++        &mut self,
++        driver: &mut Driver,
++        observation: Observation,
++        running_update: u64,
++    ) -> Result<(), String> {
++        self.report.publications += 1;
++        self.synchronize_identity(driver);
++        self.reap_expired();
++        if self.pending.is_some() {
++            self.report.blocked_by_mailbox += 1;
++            return Ok(());
++        }
++
++        let prepare_started = Instant::now();
++        let prepared = self
++            .side
++            .controller
++            .prepare_queued(&observation, self.side.boundary.history());
++        let preparation_nanos = nanos(prepare_started.elapsed().as_nanos());
++        let prepared = match prepared {
++            SearchPreparation::Immediate(decision) => {
++                self.report.immediate += 1;
++                self.side
++                    .record_paced_decision(&observation, decision, preparation_nanos);
++                self.side.apply_paced(
++                    driver,
++                    decision,
++                    running_update,
++                    observation.parts().tick,
++                )?;
++                return Ok(());
++            }
++            SearchPreparation::Ready(prepared) => prepared,
++        };
++
++        self.request_serial = self
++            .request_serial
++            .checked_add(1)
++            .ok_or_else(|| "paced Search request serial overflow".to_owned())?;
++        let parts = observation.parts();
++        let receipt = SearchShadowReceipt {
++            world: parts.world,
++            seat: parts.recipient,
++            epoch: driver.runtime.lifecycle().round_attempt(),
++            request_serial: self.request_serial,
++            observation_tick: parts.tick,
++            expected_execution_tick: Tick(
++                parts
++                    .tick
++                    .0
++                    .checked_add(1)
++                    .ok_or_else(|| "paced Search execution tick overflow".to_owned())?,
++            ),
++            receipt_generation: driver.applied_search_generation(self.seat),
++        };
++        let (sender, receiver) = sync_channel(1);
++        let cancelled = Arc::new(AtomicBool::new(false));
++        let job = SearchShadowJob::new(
++            receipt,
++            observation.clone(),
++            &prepared.history,
++            Arc::clone(&cancelled),
++            sender,
++        );
++        let job = match job {
++            Ok(job) => job,
++            Err(error) => {
++                let _ = self.side.controller.discard_queued(prepared.commit);
++                return Err(format!("paced Search job rejected: {error:?}"));
++            }
++        };
++        let submit_started = Instant::now();
++        let submitted = self.planner.try_submit_search(job);
++        let submission_nanos = nanos(submit_started.elapsed().as_nanos());
++        if !submitted {
++            self.report.queue_denied += 1;
++            let _ = self.side.controller.discard_queued(prepared.commit);
++            return Ok(());
++        }
++        self.report.submitted += 1;
++        self.pending = Some(Pending {
++            receipt,
++            commit: Some(prepared.commit),
++            observation,
++            cancelled,
++            receiver,
++            preparation_nanos,
++            submission_nanos,
++            submit_started,
++            expired: false,
++        });
++        Ok(())
++    }
++
++    pub(in super::super) fn service_before_step(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        physical_tick: Tick,
++        scheduled_deadline: tokio::time::Instant,
++    ) -> Result<(), String> {
++        self.synchronize_identity(driver);
++        self.reap_expired();
++        if self
++            .pending
++            .as_ref()
++            .is_some_and(|pending| !pending.expired)
++        {
++            self.service_due(driver, running_update, physical_tick, scheduled_deadline)?;
++        }
++        self.side
++            .service_lease(driver, running_update, physical_tick)
++    }
++
++    pub(in super::super) fn finish(mut self) -> (PacedSearchReport, SideMetrics) {
++        self.reap_expired();
++        if let Some(mut pending) = self.pending.take() {
++            self.report.shutdown_cancel_pending += 1;
++            pending.cancelled.store(true, Ordering::Release);
++            if let Some(commit) = pending.commit.take() {
++                let _ = self.side.controller.discard_queued(commit);
++            }
++            match pending.receiver.try_recv() {
++                Ok(result) => {
++                    self.report.discarded_results += 1;
++                    self.report.result_charged_work = self
++                        .report
++                        .result_charged_work
++                        .saturating_add(u64::from(result.charged_work));
++                }
++                Err(TryRecvError::Disconnected) => self.report.cancelled_sender += 1,
++                Err(TryRecvError::Empty) => self.report.mailbox_open_at_finish = true,
++            }
++        }
++        let mut metrics = SideMetrics::default();
++        let _ = self.side.finish(&mut metrics);
++        (self.report, metrics)
++    }
++
++    fn service_due(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        physical_tick: Tick,
++        scheduled_deadline: tokio::time::Instant,
++    ) -> Result<(), String> {
++        let mut pending = self.pending.take().expect("checked paced Search mailbox");
++        if physical_tick != pending.receipt.observation_tick {
++            self.reject_pending(driver, &mut pending, StaleResult::MissedTick);
++            self.pending = Some(pending);
++            return Ok(());
++        }
++        if let Err(reason) = validate_receipt(pending.receipt, driver, self.seat) {
++            self.reject_pending(driver, &mut pending, reason);
++            self.pending = Some(pending);
++            return Ok(());
++        }
++        match pending.receiver.try_recv() {
++            Ok(result) => {
++                self.consume_ready(driver, running_update, scheduled_deadline, pending, result)?;
++            }
++            Err(TryRecvError::Empty) => {
++                self.report.missed_pre_step += 1;
++                pending.cancelled.store(true, Ordering::Release);
++                pending.expired = true;
++                if let Some(commit) = pending.commit.take() {
++                    let _ = self.side.controller.discard_queued(commit);
++                }
++                self.pending = Some(pending);
++            }
++            Err(TryRecvError::Disconnected) => {
++                self.report.cancelled_sender += 1;
++                self.report.due_disconnected += 1;
++                if let Some(commit) = pending.commit.take() {
++                    let _ = self.side.controller.discard_queued(commit);
++                }
++            }
++        }
++        Ok(())
++    }
++
++    fn consume_ready(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        scheduled_deadline: tokio::time::Instant,
++        pending: Pending,
++        result: SearchShadowResult,
++    ) -> Result<(), String> {
++        if result.receipt != pending.receipt {
++            self.side.controller.cancel_queued();
++            return Err("paced Search returned a foreign receipt".to_owned());
++        }
++        let commit = pending
++            .commit
++            .ok_or_else(|| "paced Search completed after its authority expired".to_owned())?;
++        let service = Instant::now();
++        let finish_started = Instant::now();
++        let manual = result
++            .decision
++            .proposal
++            .ok()
++            .and_then(|proposal| proposal.intent.manual);
++        let selected = result.decision.diagnostics.selected.map(|value| value.kind);
++        let decision = self
++            .side
++            .controller
++            .finish_queued(
++                commit,
++                &pending.observation,
++                result.decision,
++                result.charged_work,
++            )
++            .ok_or_else(|| "paced Search result did not match preparation".to_owned())?;
++        let owner_nanos = pending
++            .preparation_nanos
++            .saturating_add(nanos(finish_started.elapsed().as_nanos()));
++        self.side
++            .record_paced_decision(&pending.observation, decision, owner_nanos);
++        let acceptance = self.side.apply_paced(
++            driver,
++            decision,
++            running_update,
++            pending.receipt.observation_tick,
++        )?;
++        let manual_accepted =
++            manual.is_none() || (manual == Some(ManualIntent::Bomb) && acceptance.bomb_accepted);
++        let remembered = self.side.controller.commit_queued(
++            commit,
++            SearchAcceptedReceipts {
++                execution_tick: pending.receipt.expected_execution_tick,
++                movement_accepted: acceptance.movement_accepted,
++                manual_accepted,
++            },
++        );
++        self.report.timely += 1;
++        self.report.committed += u64::from(remembered);
++        self.report.retained_renewals +=
++            u64::from(remembered && selected == Some(SelectionKind::RetainedEscape));
++        self.report.partial_plants += u64::from(
++            manual == Some(ManualIntent::Bomb)
++                && acceptance.movement_accepted
++                && !acceptance.bomb_accepted,
++        );
++        self.report.result_charged_work = self
++            .report
++            .result_charged_work
++            .saturating_add(u64::from(result.charged_work));
++        let deadline = scheduled_deadline.into_std();
++        self.report.samples.push(PacedSearchSample {
++            observation_tick: pending.receipt.observation_tick.0,
++            execution_tick: pending.receipt.expected_execution_tick.0,
++            preparation_nanos: pending.preparation_nanos,
++            submission_nanos: pending.submission_nanos,
++            queue_nanos: elapsed(result.dequeued_at, pending.submit_started),
++            worker_nanos: elapsed(result.completed_at, result.dequeued_at),
++            result_to_service_nanos: elapsed(service, result.completed_at),
++            submitted_to_service_nanos: elapsed(service, pending.submit_started),
++            prestep_lateness_nanos: elapsed(service, deadline),
++            completed_by_scheduled_deadline: result.completed_at <= deadline,
++            charged_work: result.charged_work,
++        });
++        Ok(())
++    }
++
++    fn synchronize_identity(&mut self, driver: &Driver) {
++        let current = owner_identity(driver, self.seat);
++        if let Some(prior) = self.identity.filter(|prior| *prior != current) {
++            if prior.generation != current.generation
++                && prior.world == current.world
++                && prior.epoch == current.epoch
++                && prior.running == current.running
++            {
++                self.report.generation_rejected += 1;
++            } else {
++                self.report.identity_rejected += 1;
++            }
++            self.side.controller.cancel_queued();
++            self.side.boundary.clear_after_applied_search_fence();
++            if let Some(pending) = &mut self.pending {
++                pending.cancelled.store(true, Ordering::Release);
++                pending.commit = None;
++                pending.expired = true;
++            }
++        }
++        self.identity = Some(current);
++    }
++
++    fn reject_pending(&mut self, driver: &Driver, pending: &mut Pending, reason: StaleResult) {
++        pending.cancelled.store(true, Ordering::Release);
++        pending.expired = true;
++        match reason {
++            StaleResult::MissedTick => {
++                self.report.missed_pre_step += 1;
++                if let Some(commit) = pending.commit.take() {
++                    let _ = self.side.controller.discard_queued(commit);
++                }
++            }
++            StaleResult::Identity | StaleResult::Generation => {
++                self.report.identity_rejected += u64::from(reason == StaleResult::Identity);
++                self.report.generation_rejected += u64::from(reason == StaleResult::Generation);
++                if self.identity != Some(owner_identity(driver, self.seat)) {
++                    self.side.controller.cancel_queued();
++                    self.side.boundary.clear_after_applied_search_fence();
++                    self.identity = Some(owner_identity(driver, self.seat));
++                } else if let Some(commit) = pending.commit.take() {
++                    let _ = self.side.controller.discard_queued(commit);
++                }
++            }
++        }
++    }
++
++    fn reap_expired(&mut self) {
++        let Some(pending) = self.pending.as_ref() else {
++            return;
++        };
++        if !pending.expired {
++            return;
++        }
++        match pending.receiver.try_recv() {
++            Ok(result) => {
++                self.report.discarded_results += 1;
++                self.report.result_charged_work = self
++                    .report
++                    .result_charged_work
++                    .saturating_add(u64::from(result.charged_work));
++                self.pending = None;
++            }
++            Err(TryRecvError::Disconnected) => {
++                self.report.cancelled_sender += 1;
++                self.pending = None;
++            }
++            Err(TryRecvError::Empty) => {}
++        }
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
+@@ -0,0 +1,98 @@
++use std::{
++    sync::{Arc, atomic::AtomicBool, mpsc::Receiver},
++    time::Instant,
++};
++
++use grenadiers_core::{
++    cpu::{Observation, WorldId},
++    game::SeatId,
++    room::MatchPhase,
++};
++use serde::Serialize;
++
++use crate::game::rooms::{
++    cpu::{SearchShadowReceipt, SearchShadowResult},
++    roster_owner::{cpu_challenger::search::SearchCommitKey, driver::Driver},
++};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct OwnerIdentity {
++    pub(super) world: WorldId,
++    pub(super) epoch: u64,
++    pub(super) generation: u64,
++    pub(super) running: bool,
++}
++
++pub(super) struct Pending {
++    pub(super) receipt: SearchShadowReceipt,
++    pub(super) commit: Option<SearchCommitKey>,
++    pub(super) observation: Observation,
++    pub(super) cancelled: Arc<AtomicBool>,
++    pub(super) receiver: Receiver<SearchShadowResult>,
++    pub(super) preparation_nanos: u64,
++    pub(super) submission_nanos: u64,
++    pub(super) submit_started: Instant,
++    pub(super) expired: bool,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(in super::super::super) struct PacedSearchReport {
++    pub(in super::super::super) publications: u64,
++    pub(in super::super::super) immediate: u64,
++    pub(in super::super::super) submitted: u64,
++    pub(in super::super::super) queue_denied: u64,
++    pub(in super::super::super) blocked_by_mailbox: u64,
++    pub(in super::super::super) timely: u64,
++    pub(in super::super::super) missed_pre_step: u64,
++    pub(in super::super::super) identity_rejected: u64,
++    pub(in super::super::super) generation_rejected: u64,
++    pub(in super::super::super) discarded_results: u64,
++    pub(in super::super::super) cancelled_sender: u64,
++    pub(in super::super::super) due_disconnected: u64,
++    pub(in super::super::super) shutdown_cancel_pending: u64,
++    pub(in super::super::super) committed: u64,
++    pub(in super::super::super) retained_renewals: u64,
++    pub(in super::super::super) partial_plants: u64,
++    pub(in super::super::super) result_charged_work: u64,
++    pub(in super::super::super) mailbox_open_at_finish: bool,
++    pub(in super::super::super) samples: Vec<PacedSearchSample>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(in super::super::super) struct PacedSearchSample {
++    pub(in super::super::super) observation_tick: u64,
++    pub(in super::super::super) execution_tick: u64,
++    pub(in super::super::super) preparation_nanos: u64,
++    pub(in super::super::super) submission_nanos: u64,
++    pub(in super::super::super) queue_nanos: u64,
++    pub(in super::super::super) worker_nanos: u64,
++    pub(in super::super::super) result_to_service_nanos: u64,
++    pub(in super::super::super) submitted_to_service_nanos: u64,
++    pub(in super::super::super) prestep_lateness_nanos: u64,
++    pub(in super::super::super) completed_by_scheduled_deadline: bool,
++    pub(in super::super::super) charged_work: u32,
++}
++
++pub(super) fn owner_identity(driver: &Driver, seat: SeatId) -> OwnerIdentity {
++    let lifecycle = driver.runtime.lifecycle();
++    let epoch = lifecycle.round_attempt();
++    OwnerIdentity {
++        world: WorldId {
++            room_instance: driver.runtime.identity().registry_serial,
++            physical_round: epoch,
++        },
++        epoch,
++        generation: driver.applied_search_generation(seat),
++        running: matches!(lifecycle.phase(), MatchPhase::Running),
++    }
++}
++
++pub(super) fn elapsed(later: Instant, earlier: Instant) -> u64 {
++    nanos(later.saturating_duration_since(earlier).as_nanos())
++}
++
++pub(super) fn nanos(value: u128) -> u64 {
++    u64::try_from(value).unwrap_or(u64::MAX)
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_runtime.rs
+@@ -20,0 +21,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_paced_driver.rs"]
++mod paced_driver;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -22,0 +23,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_paced_worker.rs"]
++pub(super) mod paced_worker;
+@@ -49 +51,0 @@
+-        self.metrics.decisions += 1;
+@@ -59,0 +62,11 @@
++        self.record_decision(observation, decision, controller_elapsed_nanos);
++        decision
++    }
++
++    fn record_decision(
++        &mut self,
++        observation: &Observation,
++        decision: ControllerDecision,
++        controller_elapsed_nanos: u64,
++    ) {
++        self.metrics.decisions += 1;
+@@ -85 +98,9 @@
+-        decision
++    }
++
++    pub(super) fn record_paced_decision(
++        &mut self,
++        observation: &Observation,
++        decision: ControllerDecision,
++        owner_elapsed_nanos: u64,
++    ) {
++        self.record_decision(observation, decision, owner_elapsed_nanos);
+@@ -118,0 +140,26 @@
++        let acceptance =
++            self.apply_ordinary(driver, decision, sampled_running_update, observed_tick)?;
++        #[cfg(test)]
++        if let Some(commit) = commit {
++            applied_worker::after_admission(self, commit, observed_tick, acceptance);
++        }
++        Ok(())
++    }
++
++    pub(super) fn apply_paced(
++        &mut self,
++        driver: &mut Driver,
++        decision: ControllerDecision,
++        sampled_running_update: u64,
++        observed_tick: Tick,
++    ) -> Result<super::input::ActionAcceptance, String> {
++        self.apply_ordinary(driver, decision, sampled_running_update, observed_tick)
++    }
++
++    fn apply_ordinary(
++        &mut self,
++        driver: &mut Driver,
++        decision: ControllerDecision,
++        sampled_running_update: u64,
++        observed_tick: Tick,
++    ) -> Result<super::input::ActionAcceptance, String> {
+@@ -126,4 +172,0 @@
+-        #[cfg(test)]
+-        if let Some(commit) = commit {
+-            applied_worker::after_admission(self, commit, observed_tick, acceptance);
+-        }
+@@ -159 +202 @@
+-        Ok(())
++        Ok(acceptance)
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -27,0 +28,10 @@
++    record_operations(shadow, case, sides, counts, operations)
++}
++
++pub(super) fn record_operations(
++    shadow: &mut impl EvaluationRecording,
++    case: LeagueCase,
++    sides: &mut [SideMetrics; 2],
++    counts: &mut ActionCounts,
++    operations: impl IntoIterator<Item = EvaluationOperation>,
++) -> Result<(), String> {
+--- a/server/src/game/rooms/roster_owner/runner.rs
++++ b/server/src/game/rooms/roster_owner/runner.rs
+@@ -14,2 +14,2 @@
+-const OVERLOAD_LIMIT: Duration = Duration::from_millis(500);
+-const MAX_CATCH_UP: usize = 4;
++pub(super) const OVERLOAD_LIMIT: Duration = Duration::from_millis(500);
++pub(super) const MAX_CATCH_UP: usize = 4;

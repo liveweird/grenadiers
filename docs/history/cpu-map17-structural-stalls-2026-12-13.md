@@ -226,9 +226,8 @@ evidence is in `target/cpu-map17-reactive-stalls/`.
 ## The aligned exit from an owned-bomb refuge
 
 At observation 9207, seat Two is at `(7680, 1344)` in column 7, row 1.
-Its continuing North command presses the boundary wall. A direct East
-turn needs 192 units of correction to the row center, beyond the 128-unit
-assist. The fair view shows a route to `(9,1)` with onward access through
+Its continuing North command presses the boundary wall. The actor is
+192 units from the row center. The fair view shows a route to `(9,1)` with onward access through
 `(9,2)` and `(9,3)`. The destination has no visible pickup or adjacent soft block.
 
 The exact witness moves South for three updates, then East, with Stop
@@ -265,6 +264,38 @@ pass. The release executable and raw log are in `target/cpu-map17-retained-align
 | Server executable | `53315e6ac9074dcd31b81146a945b65dd1f759d399c5b8ce68e3ece9a2beec56` |
 | Source proof | `acf7b31134da270551896dbd9e17861081952947cf929ef49920c5bbe53e0b74` |
 | Native release log | `ed8cce163be460f3c47fdc9b850c673f8c6abae96008d0bd7d411633efadabde` |
+
+## Alignment eligibility under the public setting
+
+The exact witness's 128-unit check was terminal endpoint tolerance.
+The room's public turn-assist setting is 256. At observed tick 9207 the
+192-unit transverse offset is within that setting. The exact witness
+establishes the South-to-East exit and leaves a direct East command
+untested.
+
+The follow-up checks 3,371 accepted renewals after the existing
+replacement paths. It finds 13 relevant directional contacts with a
+solid wall under an owned bomb. All have a 192-unit transverse offset
+and a public turn assist of 256. The proposed out-of-tolerance rule has
+zero eligible contacts in this fixture. The control and audited arm
+match all 10,800 physical updates, admitted human actions and wait
+classifications. Both draw with fingerprint `760af652710904bf` and
+exact shadow and Replay43. The diagnostic charges its own checks.
+
+Apply the [alignment feasibility delta](fixtures/retained-search-alignment-feasibility.patch)
+after the [plant-first fixture](cpu-map23-frontier-plant-2026-12-13.md#evaluate-ordinary-plants-before-optional-work).
+It changes or adds five files and preserves 2,847 byte for byte. Build with
+Rust 1.99.1 and `cpu-experiments`. Resolve
+`map_17_reactive_seat_two_is_within_current_turn_assist` using `--list`
+and pass `--exact --ignored --nocapture`. Local evidence is in
+`target/cpu-retained-alignment-development/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `e1c773f3548508ed7f0d558b42063446d09c7aa8b1230fe3e042e52214a0201b` |
+| Source proof | `6579c773525d3d959a731ad677e9ab3bf26a8b7472a1968039ac5166443692cb` |
+| Cargo build | `4a85257f89226a41fa0f577443d4c68f81b60be57d1352d5b3c503198808157f` |
+| Native log | `a11e5c4c859ab15bcddebf456a3b10dff1b671a2a7b3e9d229076073eca09227` |
 
 ## First sideways choices in the gains and regressions
 

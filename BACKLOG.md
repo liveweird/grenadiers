@@ -36,8 +36,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     crosses zero and the gain is below the promotion threshold. Prioritize converting
     safe draws into wins, especially the six distinct Reactive matchups that Hard70 wins.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
-    North/South loop at a reached frontier. Require productive movement from the fair
-    view and preserve ordinary safe bombing choices.
+    North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
+    finds an already-completed East root that loses on the current cell's center cost.
+    Verify useful access through normal three-update admissions.
   - Use the [56-point side-exit screen](docs/history/cpu-connectivity-development-2026-12-13.md)
     as the safer development control. The [optimized structural candidate](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     scores 59 out of 96 versus 52 for retained Search. Its map-clustered interval includes
@@ -70,8 +71,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [map-17 Reactive traces](docs/history/cpu-map17-structural-stalls-2026-12-13.md#directional-contact-against-reactive)
     attribute the material increase to directional contact during accepted recovery.
     The [exact alignment witness](docs/history/cpu-map17-structural-stalls-2026-12-13.md#the-aligned-exit-from-an-owned-bomb-refuge)
-    finds a safe, productive exit in one seat-Two case. Preserve the ordinary renewal
-    fallback and all proven escapes when testing reusable rules for this stall.
+    finds a safe, productive exit in one seat-Two case. The [feasibility screen](docs/history/cpu-map17-structural-stalls-2026-12-13.md#alignment-eligibility-under-the-public-setting)
+    finds the observed offset inside the actual turn assist. Close the proposed
+    out-of-tolerance alignment rule and preserve the ordinary renewal fallback.
   - Complete [resource acceptance](docs/game/cpu-resource-assessment.md) for the frozen
     candidate before held-out selection. Existing [matched Hard70](docs/history/cpu-matched-resource-2026-12-13.md#full-map-17-match-with-the-side-exit-control),
     [active chain recovery](docs/history/cpu-matched-resource-2026-12-13.md#map-41-with-active-chain-recovery)

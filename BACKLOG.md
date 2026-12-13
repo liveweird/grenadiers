@@ -97,9 +97,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproduces that survival and reaches a timeout with responsive Hard70.
     The [general binding pilot](docs/history/cpu-straight-refuge-pilot-2026-12-13.md)
     wins one map-23 draw but introduces another map-17 loss. Preserve the
-    exact refuge replay and retain the prior combined candidate. Return to
-    the remaining map-29 Hard70 loss and check the same native escape
-    opportunity in the protected Reactive win before altering selection.
+    exact refuge replay and retain the prior combined candidate. The
+    [map-29 native comparison](docs/history/cpu-map29-protected-2026-12-13.md)
+    finds a blocked forward junction beyond the losing route and an open
+    lateral exit beyond the corresponding winning route. Test whether a
+    bounded connectivity check can distinguish these escapes before changing selection.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

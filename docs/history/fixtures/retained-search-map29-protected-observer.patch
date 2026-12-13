@@ -1,0 +1,102 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_map17_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_map17_native_tests.rs
+@@ -137,0 +138,45 @@
++}
++
++#[test]
++#[ignore = "opt-in protected map-29 native replays"]
++fn selected_map_29_protected_native_replays() {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            run_protected(
++                ReferenceProfile::Hard70,
++                "HARD70",
++                Expected {
++                    result: "Winner(Two)",
++                    fingerprint: "15be4c82bdf5436c",
++                    running_updates: 8_827,
++                },
++            );
++            run_protected(
++                ReferenceProfile::AggressiveReactive,
++                "REACTIVE",
++                Expected {
++                    result: "Winner(One)",
++                    fingerprint: "413fecd6f0132214",
++                    running_updates: 8_950,
++                },
++            );
++        });
++    });
++}
++
++fn run_protected(reference: ReferenceProfile, label: &'static str, expected: Expected) {
++    let frozen = FrozenCase {
++        label,
++        arena_seed: 29,
++        focal_seat: SeatId::One,
++        reference,
++        control: expected,
++        candidate: expected,
++    };
++    let case = fixed_case(frozen);
++    let captured = capture(case);
++    assert_capture(&captured, case, expected);
++    print_raw(
++        &format!("GRENADIERS_CPU_MAP29_PROTECTED_{label}"),
++        &captured,
++    );
+@@ -259,24 +304 @@
+-    println!(
+-        "{prefix}_REPORT={}",
+-        serde_json::to_string(&captured.report).unwrap()
+-    );
+-    println!(
+-        "{prefix}_STEPS={}",
+-        serde_json::to_string(&captured.native.steps).unwrap()
+-    );
+-    println!(
+-        "{prefix}_COMMANDS={}",
+-        serde_json::to_string(&captured.commands).unwrap()
+-    );
+-    println!(
+-        "{prefix}_INPUTS={}",
+-        serde_json::to_string(&captured.native.inputs).unwrap()
+-    );
+-    println!(
+-        "{prefix}_WAITS={}",
+-        serde_json::to_string(&captured.waits).unwrap()
+-    );
+-    println!(
+-        "{prefix}_HAZARDS={}",
+-        serde_json::to_string(&captured.native.hazard_tail).unwrap()
+-    );
++    print_raw(&prefix, captured);
+@@ -298,0 +321,27 @@
++
++fn print_raw(prefix: &str, captured: &Captured) {
++    println!(
++        "{prefix}_REPORT={}",
++        serde_json::to_string(&captured.report).unwrap()
++    );
++    println!(
++        "{prefix}_COMMANDS={}",
++        serde_json::to_string(&captured.commands).unwrap()
++    );
++    println!(
++        "{prefix}_STEPS={}",
++        serde_json::to_string(&captured.native.steps).unwrap()
++    );
++    println!(
++        "{prefix}_WAITS={}",
++        serde_json::to_string(&captured.waits).unwrap()
++    );
++    println!(
++        "{prefix}_INPUTS={}",
++        serde_json::to_string(&captured.native.inputs).unwrap()
++    );
++    println!(
++        "{prefix}_HAZARDS={}",
++        serde_json::to_string(&captured.native.hazard_tail).unwrap()
++    );
++}

@@ -4,8 +4,8 @@ In the [eight-room paced sample](cpu-paced-search-room-load-2026-12-13.md),
 three Search jobs miss their pre-step and one match ends in a Hard70
 win. This follow-up uses the same map 17, physical seats and seeds. It
 steps the real Driver deterministically with separate manually driven
-Search and Hard70 queues, so withholding Search leaves Hard70's delivery
-schedule intact. The unchanged arm reproduces the one-room paced physical
+Search and Hard70 queues. Hard70 uses the same deterministic delivery
+rule in every arm. The unchanged arm reproduces the one-room paced physical
 fingerprint `fb0934a87dc74b13` and the count of 1,066 admitted human actions.
 
 Each fault withholds one Search job for its exact pre-step and follows

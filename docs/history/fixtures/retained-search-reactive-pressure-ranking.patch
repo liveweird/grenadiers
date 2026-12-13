@@ -1,0 +1,71 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_ranking.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_ranking.rs
+@@ -235 +235 @@
+-fn candidate_evidence(capture: StallCandidateCapture) -> Value {
++pub(super) fn candidate_evidence(capture: StallCandidateCapture) -> Value {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
+@@ -1 +1,4 @@
+-use grenadiers_core::{cpu::experimental::with_ordinary_root_development, game::SeatId};
++use grenadiers_core::{
++    cpu::experimental::{capture_stall_candidates_at, with_ordinary_root_development},
++    game::SeatId,
++};
+@@ -77,0 +81,57 @@
++
++#[test]
++#[ignore = "bounded ranking audit of the last two accepted plants on map 11"]
++fn selected_map11_pickup_plant_ranking() {
++    selected_pickup_plant_ranking(
++        LeagueCase {
++            label: "map11-reactive-plant-ranking",
++            arena_seed: 11,
++            ..CASE
++        },
++        [10924, 10939],
++        "cd538b88e80de304",
++    );
++}
++
++#[test]
++#[ignore = "bounded ranking audit of the last two accepted plants on map 31"]
++fn selected_map31_pickup_plant_ranking() {
++    selected_pickup_plant_ranking(
++        LeagueCase {
++            label: "map31-reactive-plant-ranking",
++            arena_seed: 31,
++            focal_seat: SeatId::One,
++            ..CASE
++        },
++        [10840, 10855],
++        "4d24da5592552420",
++    );
++}
++
++fn selected_pickup_plant_ranking(case: LeagueCase, executions: [u64; 2], fingerprint: &str) {
++    let (((result, _), _), candidates) = capture_stall_candidates_at(&executions, || {
++        with_ordinary_root_development(|| {
++            with_strongest(|| run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 80))
++        })
++    });
++    let report = result.unwrap();
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    super::move_progress_development_tests::assert_ordinary(&report);
++    assert!(!candidates.overflowed);
++    assert_eq!(
++        candidates
++            .decisions
++            .iter()
++            .map(|witness| witness.execution_tick.0)
++            .collect::<Vec<_>>(),
++        executions
++    );
++    println!(
++        "GRENADIERS_CPU_PICKUP_PLANT_RANKING={}",
++        json!({
++            "arena": case.arena_seed,
++            "report": report,
++            "rankings": super::map37_frontier_ranking::candidate_evidence(candidates),
++        })
++    );
++}

@@ -60,6 +60,8 @@ runs one and eight such matches on a pair of shared workers in separate
 fresh processes from the same executable. The [renewal-prefix comparison](../history/cpu-search-renewal-prefix-load-2026-12-13.md)
 measures owner preparation and fallback admissions alongside worker
 delivery with the optional renewal enabled and disabled.
+The [workerless renewal comparison](../history/cpu-search-renewal-workerless-2026-12-13.md)
+tests a full bounded queue and a sender disconnect under controlled service.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

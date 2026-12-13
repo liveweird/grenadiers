@@ -69,6 +69,8 @@ keeps the previous cancelled job pending while two fresh owner-only renewals are
 The [native owner lifecycle experiment](../history/cpu-search-native-owner-lifecycle-2026-12-13.md)
 uses a real roster owner and native worker with paused game time to verify retirement through
 resume, the next round and cleanup.
+The [owner replay proof](../history/cpu-search-native-owner-replay-2026-12-13.md)
+verifies exact Replay43 from those actual accepted operations.
 The [repeated load comparison](../history/cpu-search-renewal-repeated-load-2026-12-13.md)
 samples three fresh eight-room processes per renewal mode. Queue and worker timing still
 describe timely results, and each cohort starts on one synchronized clock.

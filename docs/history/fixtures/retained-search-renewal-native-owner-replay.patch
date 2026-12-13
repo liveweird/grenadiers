@@ -1,0 +1,376 @@
+--- a/server/src/game/rooms/replay_v40/mod.rs
++++ b/server/src/game/rooms/replay_v40/mod.rs
+@@ -13,4 +12,0 @@
+-)]
+-#[expect(
+-    dead_code,
+-    reason = "Replay40 retains the complete private recording facade for exact reconstruction"
+--- a/server/src/game/rooms/replay_v41/mod.rs
++++ b/server/src/game/rooms/replay_v41/mod.rs
+@@ -13,4 +12,0 @@
+-)]
+-#[expect(
+-    dead_code,
+-    reason = "Replay41 retains the complete private recording facade for exact reconstruction"
+--- a/server/src/game/rooms/replay_v42/mod.rs
++++ b/server/src/game/rooms/replay_v42/mod.rs
+@@ -13,4 +12,0 @@
+-)]
+-#[expect(
+-    dead_code,
+-    reason = "Replay42 retains the complete private recording facade for exact reconstruction"
+--- a/server/src/game/rooms/replay_v43/mod.rs
++++ b/server/src/game/rooms/replay_v43/mod.rs
+@@ -13,4 +12,0 @@
+-)]
+-#[expect(
+-    dead_code,
+-    reason = "Replay43 retains the complete private recording facade for exact reconstruction"
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_intervention_replay.rs
+@@ -246,0 +247,5 @@
++        EvaluationOperation::Admit { .. }
++        | EvaluationOperation::Interrupt(_)
++        | EvaluationOperation::InterruptAndDepart { .. } => {
++            return Err("lifecycle operation is outside intervention replay".to_owned());
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -44,0 +45 @@
++            EvaluationOperation::Admit { seat, resume } => shadow.admit(seat, resume)?,
+@@ -80,0 +82,4 @@
++            EvaluationOperation::Interrupt(reason) => shadow.interrupt(reason)?,
++            EvaluationOperation::InterruptAndDepart { reason, departures } => {
++                shadow.interrupt_and_depart(reason, departures)?
++            }
+--- a/server/src/game/rooms/roster_owner/driver.rs
++++ b/server/src/game/rooms/roster_owner/driver.rs
+@@ -57,0 +58,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) lifecycle_recording: Option<super::lifecycle_recording::LifecycleRecording>,
+@@ -97,0 +100,2 @@
++            lifecycle_recording: None,
++            #[cfg(all(test, feature = "cpu-experiments"))]
+@@ -100,0 +105,14 @@
++        }
++    }
++
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) fn sync_lifecycle_recording(&mut self) {
++        if let Some(recording) = &mut self.lifecycle_recording {
++            recording.sync(&mut self.runtime);
++        }
++    }
++
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) fn finish_lifecycle_recording(&mut self) {
++        if let Some(recording) = self.lifecycle_recording.take() {
++            recording.finish(&mut self.runtime);
+--- a/server/src/game/rooms/roster_owner/driver/lifecycle.rs
++++ b/server/src/game/rooms/roster_owner/driver/lifecycle.rs
+@@ -206,0 +207,2 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        self.finish_lifecycle_recording();
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/lifecycle_recording.rs
+@@ -0,0 +1,54 @@
++use std::sync::{Arc, Mutex};
++
++use super::live_cpu_evaluation_recording::{EvaluationRecording, drain_trace};
++use crate::game::rooms::{
++    replay_v43::RecordingRosterRuntime,
++    roster_runtime::{RosterRuntime, RosterRuntimeInspection},
++};
++
++pub(super) type LifecycleRecordingResult = Arc<Mutex<Option<Result<(), String>>>>;
++
++pub(super) struct LifecycleRecording {
++    recording: Option<RecordingRosterRuntime>,
++    result: LifecycleRecordingResult,
++    failure: Option<String>,
++}
++
++impl LifecycleRecording {
++    pub(super) fn select(
++        actual: &mut RosterRuntime,
++        mut recording: RecordingRosterRuntime,
++    ) -> Result<(Self, LifecycleRecordingResult), String> {
++        recording
++            .publish_flush()
++            .map_err(|error| format!("initial recording publication: {error:?}"))?;
++        actual.enable_evaluation_trace_for_test();
++        let result = Arc::new(Mutex::new(None));
++        Ok((
++            Self {
++                recording: Some(recording),
++                result: Arc::clone(&result),
++                failure: None,
++            },
++            result,
++        ))
++    }
++
++    pub(super) fn sync(&mut self, actual: &mut RosterRuntime) {
++        if self.failure.is_some() {
++            return;
++        }
++        if let Err(error) = drain_trace(actual, self.recording.as_mut().unwrap()) {
++            self.failure = Some(error);
++        }
++    }
++
++    pub(super) fn finish(mut self, actual: &mut RosterRuntime) {
++        self.sync(actual);
++        let expected: RosterRuntimeInspection = actual.replay_inspection();
++        let outcome = self
++            .failure
++            .map_or_else(|| self.recording.take().unwrap().verify(&expected), Err);
++        *self.result.lock().unwrap() = Some(outcome);
++    }
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -1 +1,4 @@
+-use grenadiers_core::{game::SeatId, room::DepartureReason};
++use grenadiers_core::{
++    game::SeatId,
++    room::{DepartureReason, InterruptReason},
++};
+@@ -26,0 +30,6 @@
++    fn interrupt(&mut self, reason: InterruptReason) -> Result<(), String>;
++    fn interrupt_and_depart(
++        &mut self,
++        reason: InterruptReason,
++        departures: [Option<DepartureReason>; 4],
++    ) -> Result<(), String>;
+@@ -75,0 +85,14 @@
++            fn interrupt(&mut self, reason: InterruptReason) -> Result<(), String> {
++                self.interrupt(reason)
++                    .map_err(|error| format!("shadow interrupt: {error:?}"))
++            }
++
++            fn interrupt_and_depart(
++                &mut self,
++                reason: InterruptReason,
++                departures: [Option<DepartureReason>; 4],
++            ) -> Result<(), String> {
++                self.interrupt_and_depart(reason, departures)
++                    .map_err(|error| format!("shadow interrupt/depart: {error:?}"))
++            }
++
+@@ -76,0 +100,3 @@
++                if self.runtime().replay_inspection() != *expected {
++                    return Err("shadow state mismatch".to_owned());
++                }
+@@ -115,0 +142 @@
++            EvaluationOperation::Admit { seat, resume } => shadow.admit(seat, resume)?,
+@@ -140,0 +168,4 @@
++            EvaluationOperation::Interrupt(reason) => shadow.interrupt(reason)?,
++            EvaluationOperation::InterruptAndDepart { reason, departures } => {
++                shadow.interrupt_and_depart(reason, departures)?
++            }
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -19,0 +20,2 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod lifecycle_recording;
+@@ -65,0 +68,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                lifecycle_recording: None,
+@@ -67,0 +72,11 @@
++    }
++
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(in crate::game::rooms::roster_owner) fn select_lifecycle_recording(
++        &mut self,
++        recording: super::replay_v43::RecordingRosterRuntime,
++    ) -> Result<lifecycle_recording::LifecycleRecordingResult, String> {
++        let (mode, result) =
++            lifecycle_recording::LifecycleRecording::select(&mut self.runtime, recording)?;
++        self.lifecycle_recording = Some(mode);
++        Ok(result)
+--- a/server/src/game/rooms/roster_owner/native_search_applied_tests.rs
++++ b/server/src/game/rooms/roster_owner/native_search_applied_tests.rs
+@@ -11,2 +11,2 @@
+-    game::{MobNavigationPolicy, SeatId, SimulationSeed, StormCloudConfig},
+-    protocol::{Counter, RoomCode, RoomId},
++    game::{SeatId, StormCloudConfig},
++    protocol::Counter,
+@@ -14,2 +14,2 @@
+-        BoardSize, MatchPhase, RespawnLairTuning, RoomConfiguration, RoomSettings, SeatControl,
+-        SpikePitSettings, SpikePitTuning,
++        BoardSize, LairRoomConfiguration, MatchPhase, RespawnLairTuning, RoomConfiguration,
++        RoomSettings, SeatControl, SpikePitSettings, SpikePitTuning, SpikeRoomConfiguration,
+@@ -29 +29,2 @@
+-        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime, SpikeRuntimeEnvironment},
++        replay_v43::RecordingRosterRuntime,
++        roster_runtime::RosterAction,
+@@ -51,6 +52,2 @@
+-    let room_id = RoomId::new("0000000000000000000000000000c028").unwrap();
+-    let runtime = RosterRuntime::new_spike_v21_rewards_with_navigation(
+-        RosterIdentity {
+-            id: room_id.clone(),
+-            code: RoomCode::new("ABCDEFGH").unwrap(),
+-            registry_serial: 96_010,
++    let replay_configuration = SpikeRoomConfiguration::new(
++        LairRoomConfiguration::new(
+@@ -58 +55,7 @@
+-        },
++            StormCloudConfig::Disabled,
++            RespawnLairTuning::new(false, RespawnLairTuning::DEFAULT.settings()).as_legacy(),
++        ),
++        SpikePitTuning::new(false, SpikePitSettings::DEFAULT),
++    );
++    let recording = RecordingRosterRuntime::new_for_evaluation(
++        replay_configuration,
+@@ -60,6 +62,0 @@
+-        SpikeRuntimeEnvironment {
+-            cloud: StormCloudConfig::Disabled,
+-            lairs: RespawnLairTuning::new(false, RespawnLairTuning::DEFAULT.settings()),
+-            spike_pits: SpikePitTuning::new(false, SpikePitSettings::DEFAULT),
+-            navigation: MobNavigationPolicy::SightEscapeV7,
+-        },
+@@ -70 +67,2 @@
+-        Arc::new(|_| Ok(SimulationSeed::new([101; 32]))),
++        [101; 32],
++        Vec::new(),
+@@ -72,0 +71,2 @@
++    let runtime = recording.runtime().clone();
++    let room_id = runtime.identity().id.clone();
+@@ -85,0 +86 @@
++    let recording_result = prepared.select_lifecycle_recording(recording).unwrap();
+@@ -206,0 +208,7 @@
++    let replay_outcome = recording_result
++        .lock()
++        .unwrap()
++        .as_ref()
++        .expect("owner lifecycle recording did not finish")
++        .clone();
++    replay_outcome.unwrap();
+--- a/server/src/game/rooms/roster_owner/runner.rs
++++ b/server/src/game/rooms/roster_owner/runner.rs
+@@ -29,0 +30 @@
++        driver.lifecycle_recording = owner.lifecycle_recording.take();
+@@ -88,0 +90,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                driver.sync_lifecycle_recording();
+@@ -110,0 +114,2 @@
++                    #[cfg(all(test, feature = "cpu-experiments"))]
++                    driver.sync_lifecycle_recording();
+@@ -138,0 +144,2 @@
++            #[cfg(all(test, feature = "cpu-experiments"))]
++            driver.sync_lifecycle_recording();
+@@ -153,0 +161,2 @@
++            #[cfg(all(test, feature = "cpu-experiments"))]
++            driver.sync_lifecycle_recording();
+@@ -181,0 +191,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                driver.sync_lifecycle_recording();
+--- a/server/src/game/rooms/roster_owner/types.rs
++++ b/server/src/game/rooms/roster_owner/types.rs
+@@ -148,0 +149,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) lifecycle_recording: Option<super::lifecycle_recording::LifecycleRecording>,
+--- a/server/src/game/rooms/roster_runtime/admission_commit.rs
++++ b/server/src/game/rooms/roster_runtime/admission_commit.rs
+@@ -0,0 +1,2 @@
++#[cfg(test)]
++use super::evaluation_trace::EvaluationOperation;
+@@ -4,0 +7,5 @@
++        #[cfg(test)]
++        let operation = EvaluationOperation::Admit {
++            seat: prepared.seat,
++            resume: prepared.is_replacement,
++        };
+@@ -40 +47 @@
+-        self.latch_unsupported_evaluation_operation();
++        self.record_evaluation_operation(operation);
+--- a/server/src/game/rooms/roster_runtime/evaluation_trace.rs
++++ b/server/src/game/rooms/roster_runtime/evaluation_trace.rs
+@@ -3 +3 @@
+-    room::DepartureReason,
++    room::{DepartureReason, InterruptReason},
+@@ -11,0 +12,4 @@
++    Admit {
++        seat: SeatId,
++        resume: bool,
++    },
+@@ -27,0 +32,5 @@
++    Interrupt(InterruptReason),
++    InterruptAndDepart {
++        reason: InterruptReason,
++        departures: [Option<DepartureReason>; 4],
++    },
+@@ -34 +42,0 @@
+-    UnsupportedOperation,
+@@ -61,5 +68,0 @@
+-
+-    fn latch_unsupported_operation(&mut self) {
+-        self.failure
+-            .get_or_insert(EvaluationTraceError::UnsupportedOperation);
+-    }
+@@ -87,6 +89,0 @@
+-
+-    pub(super) fn latch_unsupported_evaluation_operation(&mut self) {
+-        if let Some(trace) = &mut self.evaluation_trace {
+-            trace.latch_unsupported_operation();
+-        }
+-    }
+--- a/server/src/game/rooms/roster_runtime/evaluation_trace_tests.rs
++++ b/server/src/game/rooms/roster_runtime/evaluation_trace_tests.rs
+@@ -168 +168 @@
+-fn replacement_admission_preserves_state_and_rejects_partial_trace() {
++fn replacement_admission_preserves_state_and_records_resume() {
+@@ -189,12 +189,17 @@
+-        traced.drain_evaluation_trace_for_test(),
+-        Err(EvaluationTraceError::UnsupportedOperation)
+-    );
+-    traced.enable_evaluation_trace_for_test();
+-    assert_eq!(
+-        traced.drain_evaluation_trace_for_test(),
+-        Err(EvaluationTraceError::UnsupportedOperation)
+-    );
+-}
+-
+-#[test]
+-fn new_admission_preserves_state_and_rejects_partial_trace() {
++        traced.drain_evaluation_trace_for_test().unwrap(),
++        [
++            EvaluationOperation::HumanAction {
++                seat: SeatId::One,
++                epoch: 1,
++                action: RosterAction::Movement(Some(Direction::South)),
++            },
++            EvaluationOperation::Admit {
++                seat: SeatId::One,
++                resume: true,
++            },
++        ]
++    );
++}
++
++#[test]
++fn new_admission_preserves_state_and_records_join() {
+@@ -213,4 +218,7 @@
+-        traced.drain_evaluation_trace_for_test(),
+-        Err(EvaluationTraceError::UnsupportedOperation)
+-    );
+-}
++        traced.drain_evaluation_trace_for_test().unwrap(),
++        [EvaluationOperation::Admit {
++            seat: SeatId::One,
++            resume: false,
++        }]
++    );
++}
+--- a/server/src/game/rooms/roster_runtime/owner_helpers.rs
++++ b/server/src/game/rooms/roster_runtime/owner_helpers.rs
+@@ -115,0 +116,2 @@
++        #[cfg(test)]
++        self.record_evaluation_operation(EvaluationOperation::Interrupt(reason));
+@@ -139,0 +142,5 @@
++        #[cfg(test)]
++        self.record_evaluation_operation(EvaluationOperation::InterruptAndDepart {
++            reason,
++            departures,
++        });

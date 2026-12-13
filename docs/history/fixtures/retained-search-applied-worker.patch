@@ -1,0 +1,1420 @@
+--- a/server/src/game/rooms/roster_owner/admissions.rs
++++ b/server/src/game/rooms/roster_owner/admissions.rs
+@@ -94,0 +95,2 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        self.advance_applied_search_generation(seat);
+@@ -157,0 +160,2 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        self.advance_applied_search_generation(seat);
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_applied_worker.rs
+@@ -0,0 +1,384 @@
++use std::{
++    cell::RefCell,
++    sync::{Arc, atomic::AtomicBool, mpsc::sync_channel},
++    time::Duration,
++};
++
++use grenadiers_core::{
++    cpu::{ManualIntent, Observation, WorldId, experimental::SelectionKind},
++    game::{SeatId, Tick},
++    room::MatchPhase,
++};
++use serde::Serialize;
++
++use crate::game::rooms::{
++    cpu::{CpuPlanner, SearchShadowJob, SearchShadowReceipt, SearchShadowResult},
++    roster_runtime::{EvaluationOperation, RosterAction},
++};
++
++use super::super::{
++    super::{
++        ControllerDecision,
++        search::{SearchAcceptedReceipts, SearchCommitKey, SearchPreparation},
++    },
++    input::ActionAcceptance,
++};
++use super::{Driver, SearchSide};
++
++const WAIT_FOR_TEST_WORKER: Duration = Duration::from_secs(5);
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++enum Mode {
++    #[default]
++    OnTime,
++    LateAt(Tick),
++    FenceAt(Tick),
++    RejectBombAt(Tick),
++}
++
++#[derive(Default, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct AppliedReport {
++    dispatched: u64,
++    complete: u64,
++    timely: u64,
++    late_rejected: u64,
++    generation_rejected: u64,
++    identity_rejected: u64,
++    accepted_plants: u64,
++    retained_renewals: u64,
++    partial_plants: u64,
++    decision_commits: u64,
++    admitted_inputs: Vec<AdmissionTrace>,
++}
++
++#[derive(Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct AdmissionTrace {
++    execution_tick: u64,
++    decision: String,
++    movement_accepted: bool,
++    bomb_accepted: bool,
++    decision_committed: bool,
++}
++
++struct Staged {
++    receipt: SearchShadowReceipt,
++    commit: SearchCommitKey,
++    decision: ControllerDecision,
++    selected: Option<SelectionKind>,
++    manual: Option<ManualIntent>,
++}
++
++struct Run {
++    planner: CpuPlanner,
++    pending: Option<Staged>,
++    generation: Option<u64>,
++    next_id: u64,
++    mode: Mode,
++    report: AppliedReport,
++}
++
++thread_local! {
++    static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
++    static INPUTS: RefCell<Option<Vec<(Tick, EvaluationOperation)>>> = const { RefCell::new(None) };
++}
++
++struct RunGuard;
++
++impl Drop for RunGuard {
++    fn drop(&mut self) {
++        RUN.with_borrow_mut(|run| {
++            run.take();
++        });
++    }
++}
++
++fn with_worker<T>(mode: Mode, operation: impl FnOnce() -> T) -> (T, AppliedReport) {
++    RUN.with_borrow_mut(|run| {
++        assert!(run.is_none());
++        *run = Some(Run {
++            planner: CpuPlanner::new().expect("start real Search worker threads"),
++            pending: None,
++            generation: None,
++            next_id: 0,
++            mode,
++            report: AppliedReport::default(),
++        });
++    });
++    let guard = RunGuard;
++    let result = operation();
++    let run = RUN.with_borrow_mut(|run| run.take().unwrap());
++    assert!(
++        run.pending.is_none(),
++        "applied fixture left a pending result"
++    );
++    let worker = run.planner.join_and_trace_for_test();
++    assert_eq!(
++        worker.dequeued, 0,
++        "native reference uses the existing deterministic pump"
++    );
++    assert_eq!(worker.search_dequeued as u64, run.report.dispatched);
++    assert_eq!(worker.search_delivered as u64, run.report.complete);
++    assert_eq!(
++        (
++            worker.search_cancelled,
++            worker.search_failed,
++            worker.search_dropped
++        ),
++        (0, 0, 0)
++    );
++    drop(guard);
++    (result, run.report)
++}
++
++pub(super) fn decide(
++    side: &mut SearchSide,
++    owner: &Driver,
++    observation: &Observation,
++) -> Option<ControllerDecision> {
++    RUN.with_borrow_mut(|run| {
++        let run = run.as_mut()?;
++        let parts = observation.parts();
++        let generation = owner.applied_search_generation(parts.recipient);
++        if run.generation.is_some_and(|prior| prior != generation) {
++            side.controller.cancel_queued();
++            side.boundary.clear_after_applied_search_fence();
++            if run.pending.take().is_some() {
++                run.report.generation_rejected += 1;
++            }
++        }
++        run.generation = Some(generation);
++        if let Some(staged) = run.pending.take() {
++            assert!(parts.tick >= staged.receipt.expected_execution_tick);
++            let edge = validate_receipt(staged.receipt, owner, parts.recipient);
++            let reason =
++                edge.expect_err("an earlier result cannot be reused at another publication");
++            discard(side, run, staged.commit, reason);
++        }
++        let prepared = match side
++            .controller
++            .prepare_queued(observation, side.boundary.history())
++        {
++            SearchPreparation::Immediate(decision) => return Some(decision),
++            SearchPreparation::Ready(prepared) => prepared,
++        };
++        run.next_id = run.next_id.checked_add(1).unwrap();
++        let receipt = SearchShadowReceipt {
++            world: parts.world,
++            seat: parts.recipient,
++            epoch: owner.runtime.lifecycle().round_attempt(),
++            request_serial: run.next_id,
++            observation_tick: parts.tick,
++            expected_execution_tick: Tick(parts.tick.0 + 1),
++            receipt_generation: generation,
++        };
++        let (sender, receiver) = sync_channel(1);
++        let worker = SearchShadowJob::new(
++            receipt,
++            observation.clone(),
++            &prepared.history,
++            Arc::new(AtomicBool::new(false)),
++            sender,
++        )
++        .expect("valid queued Search input");
++        assert!(run.planner.try_submit_search(worker));
++        run.report.dispatched += 1;
++        // The deterministic league harness owns this barrier. Actual-clock queue delivery is measured separately.
++        let SearchShadowResult {
++            receipt: result,
++            decision,
++            charged_work,
++            ..
++        } = receiver
++            .recv_timeout(WAIT_FOR_TEST_WORKER)
++            .expect("worker result at controlled pre-step barrier");
++        assert_eq!(result, receipt);
++        run.report.complete += 1;
++        let selected = decision.diagnostics.selected.map(|value| value.kind);
++        let manual = decision
++            .proposal
++            .ok()
++            .and_then(|proposal| proposal.intent.manual);
++        let converted = side
++            .controller
++            .finish_queued(prepared.commit, observation, decision, charged_work)
++            .expect("matching prepared Search request");
++        run.pending = Some(Staged {
++            receipt,
++            commit: prepared.commit,
++            decision: converted,
++            selected,
++            manual,
++        });
++        Some(converted)
++    })
++}
++
++pub(super) enum Admission {
++    Skip,
++    Ordinary(Option<AppliesNow>),
++}
++
++pub(super) struct AppliesNow(Staged);
++
++pub(super) fn before_admission(
++    side: &mut SearchSide,
++    owner: &mut Driver,
++    observed_tick: Tick,
++) -> Admission {
++    RUN.with_borrow_mut(|run| {
++        let Some(run) = run.as_mut() else {
++            return Admission::Ordinary(None);
++        };
++        let Some(staged) = run.pending.as_ref() else {
++            return Admission::Ordinary(None);
++        };
++        let target = staged.receipt.expected_execution_tick;
++        let seat = staged.receipt.seat;
++        assert_eq!(staged.receipt.observation_tick, observed_tick);
++        if run.mode == Mode::LateAt(target) {
++            return Admission::Skip;
++        }
++        if run.mode == Mode::FenceAt(target) {
++            owner.fence_seat_inputs(seat);
++        }
++        if run.mode == Mode::RejectBombAt(target) {
++            assert_eq!(staged.manual, Some(ManualIntent::Bomb));
++            fill_all_but_one_input(owner, seat);
++        }
++        let staged = run.pending.take().unwrap();
++        match validate_receipt(staged.receipt, owner, seat) {
++            Ok(()) => {
++                run.report.timely += 1;
++                Admission::Ordinary(Some(AppliesNow(staged)))
++            }
++            Err(reason) => {
++                discard(side, run, staged.commit, reason);
++                run.generation = Some(owner.applied_search_generation(seat));
++                Admission::Skip
++            }
++        }
++    })
++}
++
++pub(super) fn after_admission(
++    side: &mut SearchSide,
++    due: AppliesNow,
++    observed_tick: Tick,
++    accepted: ActionAcceptance,
++) {
++    let staged = due.0;
++    assert_eq!(staged.receipt.observation_tick, observed_tick);
++    let manual_accepted = staged.manual.is_none()
++        || (staged.manual == Some(ManualIntent::Bomb) && accepted.bomb_accepted);
++    let remembered = side.controller.commit_queued(
++        staged.commit,
++        SearchAcceptedReceipts {
++            execution_tick: staged.receipt.expected_execution_tick,
++            movement_accepted: accepted.movement_accepted,
++            manual_accepted,
++        },
++    );
++    RUN.with_borrow_mut(|run| {
++        let report = &mut run.as_mut().unwrap().report;
++        report.accepted_plants += u64::from(accepted.bomb_accepted);
++        report.retained_renewals +=
++            u64::from(remembered && staged.selected == Some(SelectionKind::RetainedEscape));
++        report.partial_plants += u64::from(
++            staged.manual == Some(ManualIntent::Bomb)
++                && accepted.movement_accepted
++                && !accepted.bomb_accepted,
++        );
++        report.decision_commits += u64::from(remembered);
++        report.admitted_inputs.push(AdmissionTrace {
++            execution_tick: staged.receipt.expected_execution_tick.0,
++            decision: format!("{:?}", staged.decision),
++            movement_accepted: accepted.movement_accepted,
++            bomb_accepted: accepted.bomb_accepted,
++            decision_committed: remembered,
++        });
++    });
++}
++
++fn fill_all_but_one_input(owner: &mut Driver, seat: SeatId) {
++    let round = owner.runtime.lifecycle().round_attempt();
++    for _ in 1..crate::game::rooms::input::COMMANDS_PER_UPDATE {
++        let out = owner
++            .runtime
++            .action(seat, round, RosterAction::Movement(None))
++            .expect("controlled earlier ordinary movement receipt");
++        assert!(out.is_none());
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum StaleResult {
++    Identity,
++    Generation,
++    MissedTick,
++}
++
++fn discard(side: &mut SearchSide, run: &mut Run, commit: SearchCommitKey, reason: StaleResult) {
++    match reason {
++        StaleResult::MissedTick => {
++            run.report.late_rejected += 1;
++            assert!(side.controller.discard_queued(commit));
++        }
++        StaleResult::Identity | StaleResult::Generation => {
++            run.report.identity_rejected += u64::from(reason == StaleResult::Identity);
++            run.report.generation_rejected += u64::from(reason == StaleResult::Generation);
++            side.controller.cancel_queued();
++            side.boundary.clear_after_applied_search_fence();
++        }
++    }
++}
++
++fn validate_receipt(
++    receipt: SearchShadowReceipt,
++    owner: &Driver,
++    seat: SeatId,
++) -> Result<(), StaleResult> {
++    let lifecycle = owner.runtime.lifecycle();
++    let round = lifecycle.round_attempt();
++    let world = WorldId {
++        room_instance: owner.runtime.identity().registry_serial,
++        physical_round: round,
++    };
++    if !matches!(lifecycle.phase(), MatchPhase::Running)
++        || receipt.epoch != round
++        || receipt.world != world
++        || receipt.seat != seat
++    {
++        return Err(StaleResult::Identity);
++    }
++    if receipt.receipt_generation != owner.applied_search_generation(seat) {
++        return Err(StaleResult::Generation);
++    }
++    let now = lifecycle.tick();
++    if now != receipt.observation_tick
++        || Some(receipt.expected_execution_tick.0) != now.0.checked_add(1)
++    {
++        return Err(StaleResult::MissedTick);
++    }
++    Ok(())
++}
++
++#[path = "cpu_challenger_league_applied_worker_tests.rs"]
++mod tests;
++
++pub(in crate::game::rooms::roster_owner) fn observe_trace(
++    tick: Tick,
++    operation: EvaluationOperation,
++) {
++    INPUTS.with_borrow_mut(|inputs| {
++        if let Some(inputs) = inputs
++            && matches!(
++                operation,
++                EvaluationOperation::HumanAction { .. } | EvaluationOperation::InputFence(_)
++            )
++        {
++            inputs.push((tick, operation));
++        }
++    });
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_applied_worker_tests.rs
+@@ -0,0 +1,337 @@
++use super::*;
++use crate::game::rooms::roster_owner::cpu_challenger::league::{
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, ReferenceProfile, run,
++};
++use grenadiers_core::cpu::experimental::{
++    FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++    with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++    with_frontier_late_turn_filter, with_lateral_recovery_development,
++    with_move_progress_experiment, with_rival_stop_plant_experiment,
++};
++use serde_json::{Value, json};
++
++const MARKER: &str = "GRENADIERS_CPU_APPLIED_SEARCH_WORKER=";
++const EARLY_CAP: u64 = 420;
++const FIRST_PLANT: Tick = Tick(196);
++const FIRST_RENEWAL: Tick = Tick(199);
++
++type InputTrace = Vec<(Tick, EvaluationOperation)>;
++
++struct TraceGuard;
++
++impl Drop for TraceGuard {
++    fn drop(&mut self) {
++        INPUTS.with_borrow_mut(|inputs| {
++            inputs.take();
++        });
++    }
++}
++
++fn capture<T>(operation: impl FnOnce() -> T) -> (T, InputTrace) {
++    INPUTS.with_borrow_mut(|inputs| {
++        assert!(inputs.is_none());
++        *inputs = Some(Vec::new());
++    });
++    let guard = TraceGuard;
++    let outcome = operation();
++    let trace = INPUTS.with_borrow_mut(|inputs| inputs.take().unwrap());
++    drop(guard);
++    (outcome, trace)
++}
++
++fn case() -> LeagueCase {
++    LeagueCase {
++        label: "applied-worker-map17",
++        arena_seed: 17,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++    }
++}
++
++fn frozen<T>(operation: impl FnOnce() -> T) -> T {
++    let (((((result, _lateral), _chain), _connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(operation)
++                        })
++                    })
++                })
++            })
++        });
++    result
++}
++
++fn verify_replay(report: &LeagueReport) {
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert_eq!(report.cpu_actions, 0);
++    assert!(report.human_actions > 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++}
++
++fn normalize(value: &mut Value) {
++    match value {
++        Value::Object(object) => {
++            for key in [
++                "controllerTimeNanos",
++                "evaluatorTimeNanos",
++                "timeNanos",
++                "waitMetricStartCaptureTimeNanos",
++            ] {
++                object.remove(key);
++            }
++            for child in object.values_mut() {
++                normalize(child);
++            }
++        }
++        Value::Array(children) => children.iter_mut().for_each(normalize),
++        _ => {}
++    }
++}
++
++fn differences(path: &str, before: &Value, after: &Value, found: &mut Vec<String>) {
++    if before == after || found.len() == 8 {
++        return;
++    }
++    match (before, after) {
++        (Value::Object(left), Value::Object(right)) if left.keys().eq(right.keys()) => {
++            for (key, value) in left {
++                differences(&format!("{path}.{key}"), value, &right[key], found);
++            }
++        }
++        (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
++            for (index, (one, two)) in left.iter().zip(right).enumerate() {
++                differences(&format!("{path}[{index}]"), one, two, found);
++            }
++        }
++        _ => found.push(format!(
++            "{path}: {} -> {}",
++            abbreviated(before),
++            abbreviated(after)
++        )),
++    }
++}
++
++fn abbreviated(value: &Value) -> String {
++    value.to_string().chars().take(100).collect()
++}
++
++fn input_present(
++    trace: &InputTrace,
++    before: u64,
++    predicate: impl Fn(EvaluationOperation) -> bool,
++) -> bool {
++    trace
++        .iter()
++        .any(|(tick, operation)| tick.0 == before && predicate(*operation))
++}
++
++fn our_bomb(operation: EvaluationOperation) -> bool {
++    matches!(
++        operation,
++        EvaluationOperation::HumanAction {
++            seat: SeatId::One,
++            action: RosterAction::Bomb(_),
++            ..
++        }
++    )
++}
++
++fn our_stop(operation: EvaluationOperation) -> bool {
++    matches!(
++        operation,
++        EvaluationOperation::HumanAction {
++            seat: SeatId::One,
++            action: RosterAction::Movement(None),
++            ..
++        }
++    )
++}
++
++#[test]
++#[ignore = "controlled native-worker application on one supported map17 match"]
++fn applied_worker_matches_sync_for_a_complete_episode() {
++    let (control, control_inputs) = capture(|| frozen(|| run(case(), LEAGUE_UPDATE_CAP).unwrap()));
++    let ((actual, application), actual_inputs) = capture(|| {
++        frozen(|| with_worker(Mode::OnTime, || run(case(), LEAGUE_UPDATE_CAP).unwrap()))
++    });
++    verify_replay(&control);
++    verify_replay(&actual);
++    assert!(actual.terminal && !actual.censored);
++    assert_eq!(control_inputs, actual_inputs);
++    assert_eq!(application.timely, application.complete);
++    assert_eq!(application.complete, application.dispatched);
++    assert!(application.accepted_plants > 0 && application.retained_renewals > 0);
++    assert_eq!(actual.sides[0].bombs_admitted, application.accepted_plants);
++    assert!(actual.sides[0].bombs_placed > 0 && actual.sides[0].bombs_detonated > 0);
++    let mut baseline = serde_json::to_value(&control).unwrap();
++    let mut treated = serde_json::to_value(&actual).unwrap();
++    normalize(&mut baseline);
++    normalize(&mut treated);
++    if baseline != treated {
++        let mut fields = Vec::new();
++        differences("report", &baseline, &treated, &mut fields);
++        panic!("queued and synchronous report differ outside clocks in {fields:?}");
++    }
++    println!(
++        "{MARKER}{}",
++        json!({"arm":"on-time", "application":application,
++        "report":actual,"exactAdmittedInputs":actual_inputs.len(),"normalizedReportExact":true})
++    );
++}
++
++#[test]
++#[ignore = "controlled late, fence and partial-admission Search worker application"]
++fn applied_worker_rejects_late_fenced_and_partial_plant_authority() {
++    for (mode, arm) in [
++        (Mode::LateAt(FIRST_PLANT), "late-plant"),
++        (Mode::FenceAt(FIRST_PLANT), "input-fence"),
++        (Mode::RejectBombAt(FIRST_PLANT), "partial-bomb"),
++        (Mode::LateAt(FIRST_RENEWAL), "late-renewal"),
++    ] {
++        let ((actual, application), inputs) =
++            capture(|| frozen(|| with_worker(mode, || run(case(), EARLY_CAP).unwrap())));
++        verify_replay(&actual);
++        let first = application
++            .admitted_inputs
++            .iter()
++            .find(|row| row.execution_tick == FIRST_PLANT.0);
++        let plant = input_present(&inputs, FIRST_PLANT.0 - 1, our_bomb);
++        if mode == Mode::LateAt(FIRST_RENEWAL) {
++            assert!(plant);
++            assert_eq!(application.late_rejected, 1);
++            assert!(
++                !application
++                    .admitted_inputs
++                    .iter()
++                    .any(|row| row.execution_tick == FIRST_RENEWAL.0)
++            );
++            assert!(input_present(&inputs, FIRST_RENEWAL.0 - 1, our_stop));
++        } else {
++            assert!(!plant && !input_present(&inputs, FIRST_PLANT.0, our_bomb));
++            match mode {
++                Mode::LateAt(_) => {
++                    assert_eq!(application.late_rejected, 1);
++                    assert!(first.is_none());
++                }
++                Mode::FenceAt(_) => {
++                    assert_eq!(application.generation_rejected, 1);
++                    assert!(first.is_none());
++                    assert!(input_present(
++                        &inputs,
++                        FIRST_PLANT.0 - 1,
++                        |operation| operation == EvaluationOperation::InputFence(SeatId::One)
++                    ));
++                }
++                Mode::RejectBombAt(_) => {
++                    assert_eq!(application.partial_plants, 1);
++                    let first = first.expect("movement admission survived rejected manual action");
++                    assert!(
++                        first.movement_accepted
++                            && !first.bomb_accepted
++                            && !first.decision_committed
++                    );
++                }
++                _ => unreachable!(),
++            }
++        }
++        println!(
++            "{MARKER}{}",
++            json!({"arm":arm, "application":application,
++            "report":actual, "ordinaryTraceLength":inputs.len()})
++        );
++    }
++}
++
++#[test]
++fn actual_same_round_resume_invalidates_a_ready_search_receipt() {
++    use crate::game::rooms::roster_owner::tests::{binding, owner};
++    use grenadiers_core::{
++        protocol::Counter,
++        room::{COUNTDOWN_TICKS, SeatControl},
++    };
++    use tokio::{sync::oneshot, time::Instant};
++
++    let (_handle, prepared) = owner(&[SeatControl::Human; 2], None);
++    let mut driver = Driver::new(
++        prepared.runtime,
++        prepared.initial,
++        prepared.notices,
++        Instant::now() + Duration::from_secs(30),
++        prepared.random_fill,
++        prepared.cpus,
++    );
++    let (creator_reply, creator_result) = oneshot::channel();
++    driver
++        .join(true, binding(1), Counter::new(1).unwrap(), creator_reply)
++        .unwrap();
++    let mut creator = creator_result.blocking_recv().unwrap().unwrap();
++    let (second_reply, second_result) = oneshot::channel();
++    driver
++        .join(false, binding(2), Counter::new(1).unwrap(), second_reply)
++        .unwrap();
++    let _second = second_result.blocking_recv().unwrap().unwrap();
++    for seat in [SeatId::One, SeatId::Two] {
++        let round = driver.runtime.lifecycle().round_attempt();
++        if let Some(notice) = driver
++            .runtime
++            .action(
++                seat,
++                round,
++                RosterAction::Ready {
++                    ready: true,
++                    settings_revision: 1,
++                },
++            )
++            .unwrap()
++        {
++            driver.publish(notice);
++        }
++    }
++    for _ in 0..COUNTDOWN_TICKS {
++        driver.tick(Instant::now()).unwrap();
++    }
++    let state = driver.runtime.lifecycle();
++    assert_eq!(state.phase(), MatchPhase::Running);
++    let tick = state.tick();
++    let round = state.round_attempt();
++    let receipt = SearchShadowReceipt {
++        world: WorldId {
++            room_instance: driver.runtime.identity().registry_serial,
++            physical_round: round,
++        },
++        seat: SeatId::One,
++        epoch: round,
++        request_serial: 1,
++        observation_tick: tick,
++        expected_execution_tick: Tick(tick.0 + 1),
++        receipt_generation: driver.applied_search_generation(SeatId::One),
++    };
++    assert_eq!(validate_receipt(receipt, &driver, SeatId::One), Ok(()));
++    let (resume_reply, resume_result) = oneshot::channel();
++    driver
++        .resume(
++            binding(3),
++            Counter::new(2).unwrap(),
++            &creator.room_id,
++            &creator.resume_token,
++            resume_reply,
++        )
++        .unwrap();
++    let replacement = resume_result.blocking_recv().unwrap().unwrap();
++    assert_eq!(replacement.seat, SeatId::One);
++    creator.replaced.try_recv().unwrap();
++    assert_eq!(driver.runtime.lifecycle().round_attempt(), round);
++    assert_eq!(driver.runtime.lifecycle().tick(), tick);
++    assert_eq!(
++        validate_receipt(receipt, &driver, SeatId::One),
++        Err(StaleResult::Generation)
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_input.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_input.rs
+@@ -36,0 +37,6 @@
++    }
++
++    #[cfg(test)]
++    pub(super) fn clear_after_applied_search_fence(&mut self) {
++        self.history = AcceptedHistory::new(self.seat);
++        self.lease = None;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_publish.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_publish.rs
+@@ -40 +40 @@
+-        .map(|side| side.decide(&observations[case.focal_seat.index()]));
++        .map(|side| side.decide(driver, &observations[case.focal_seat.index()]));
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -19,0 +20,4 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_applied_worker.rs"]
++pub(super) mod applied_worker;
++
+@@ -39 +43,5 @@
+-    pub(super) fn decide(&mut self, observation: &Observation) -> ControllerDecision {
++    pub(super) fn decide(
++        &mut self,
++        driver: &Driver,
++        observation: &Observation,
++    ) -> ControllerDecision {
+@@ -42 +50,8 @@
+-        let decision = self.controller.decide(observation, self.boundary.history());
++        #[cfg(not(test))]
++        let _ = driver;
++        #[cfg(test)]
++        let queued = applied_worker::decide(self, driver, observation);
++        #[cfg(not(test))]
++        let queued = None;
++        let decision =
++            queued.unwrap_or_else(|| self.controller.decide(observation, self.boundary.history()));
+@@ -98,0 +114,5 @@
++        #[cfg(test)]
++        let commit = match applied_worker::before_admission(self, driver, observed_tick) {
++            applied_worker::Admission::Skip => return Ok(()),
++            applied_worker::Admission::Ordinary(commit) => commit,
++        };
+@@ -105,0 +126,4 @@
++        #[cfg(test)]
++        if let Some(commit) = commit {
++            applied_worker::after_admission(self, commit, observed_tick, acceptance);
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -28,0 +29,5 @@
++        #[cfg(test)]
++        super::search_side::applied_worker::observe_trace(
++            shadow.runtime().lifecycle().tick(),
++            operation,
++        );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -4 +4 @@
+-        experimental::{History, HistoryError, NoPlan, Objective, OwnAdmission, decide},
++        experimental::{History, HistoryError, OwnAdmission, decide},
+@@ -26,0 +27,6 @@
++
++#[path = "cpu_challenger_search_applied.rs"]
++mod applied;
++pub(in crate::game::rooms::roster_owner) use applied::{
++    SearchAcceptedReceipts, SearchCommitKey, SearchPreparation,
++};
+@@ -84,0 +91,2 @@
++    pending_preparation: Option<applied::PendingSearchPreparation>,
++    next_preparation_serial: u64,
+@@ -121,0 +130 @@
++        self.pending_preparation = None;
+@@ -137,0 +147 @@
++        self.pending_preparation = None;
+@@ -231,4 +240,0 @@
+-        let current_position = trace::own_position(observation);
+-        let repeated_position =
+-            current_position.is_some() && current_position == self.last_planned_position;
+-        self.last_planned_position = current_position;
+@@ -249,64 +255 @@
+-        self.last_core_diagnostics = Some(decision.diagnostics);
+-        self.last_continuation = Some(decision.continuation.is_some());
+-        self.history
+-            .as_mut()
+-            .expect("ingested search history")
+-            .remember_decision(&decision);
+-        if repeated_position
+-            && decision.diagnostics.completed_candidates > 0
+-            && self.repeated_stall_traces.len() < MAX_STALL_TRACES
+-            && let Ok(proposal) = decision.proposal
+-            && let Some(units) = trace::required_work(observation)
+-            && work.try_take(units).is_ok()
+-            && let Some(trace) = trace::capture(
+-                observation,
+-                &proposal,
+-                decision.diagnostics,
+-                self.diagnostics.unsupported_scene_refusals,
+-                self.diagnostics.no_completed_candidate_refusals,
+-            )
+-        {
+-            self.repeated_stall_traces.push(trace);
+-        }
+-        self.diagnostics.planning_decisions += 1;
+-        self.diagnostics.post_plant_planning_decisions += u64::from(self.observed_physical_plant);
+-        self.diagnostics.planning_work_spent += u64::from(work.spent());
+-        self.diagnostics.combined_work_spent += u64::from(work.spent());
+-        self.diagnostics.max_planning_work_spent =
+-            self.diagnostics.max_planning_work_spent.max(work.spent());
+-        self.diagnostics.completed_candidates +=
+-            u64::from(decision.diagnostics.completed_candidates);
+-        self.diagnostics.model_updates += u64::from(decision.diagnostics.model_updates);
+-        self.diagnostics.unsupported_branches +=
+-            u64::from(decision.diagnostics.unsupported_branches);
+-        self.diagnostics.score_exhaustions += u64::from(decision.diagnostics.score_exhaustions);
+-        match decision.diagnostics.objective {
+-            Objective::None => self.diagnostics.no_objectives += 1,
+-            Objective::Rival => self.diagnostics.rival_objectives += 1,
+-            Objective::Pickup => self.diagnostics.pickup_objectives += 1,
+-            Objective::Frontier => self.diagnostics.frontier_objectives += 1,
+-        }
+-        self.diagnostics.rival_unreachable_decisions +=
+-            u64::from(!decision.diagnostics.rival_reachable);
+-        match decision.proposal {
+-            Ok(proposal) => ControllerDecision::Proposal(ControllerProposal {
+-                intent: proposal.intent,
+-                hold_updates: HOLD_UPDATES,
+-            }),
+-            Err(NoPlan::UnconfirmedStop) => {
+-                self.diagnostics.basis_stops += 1;
+-                Self::stop()
+-            }
+-            Err(NoPlan::UnsupportedScene) => {
+-                self.diagnostics.unsupported_scene_refusals += 1;
+-                ControllerDecision::Refusal(ControllerRefusal::UnsupportedScene)
+-            }
+-            Err(NoPlan::NoCompletedCandidate) => {
+-                self.diagnostics.no_completed_candidate_refusals += 1;
+-                ControllerDecision::Refusal(ControllerRefusal::Strategic)
+-            }
+-            Err(NoPlan::WorkExhausted) => {
+-                self.diagnostics.work_exhaustions += 1;
+-                ControllerDecision::Refusal(ControllerRefusal::WorkExhausted)
+-            }
+-        }
++        self.finish_decision(observation, decision, &mut work, true)
+@@ -326,7 +269,4 @@
+-        let key = MemoryKey {
+-            world: observation.parts().world,
+-            cpu_seat: observation.parts().recipient,
+-        };
+-        if self.key.is_none() {
+-            self.initialize(key, accepted, false);
+-            return Self::stop();
++        self.pending_preparation = None;
++        match self.prepare_basis(observation, accepted) {
++            Ok(_) => self.plan(observation),
++            Err(decision) => decision,
+@@ -334,24 +273,0 @@
+-        if self.key != Some(key) || accepted.seat() != key.cpu_seat {
+-            self.initialize(key, accepted, true);
+-            return Self::stop();
+-        }
+-        if self
+-            .last_observation_tick
+-            .is_some_and(|tick| observation.parts().tick <= tick)
+-        {
+-            self.diagnostics.stale_observation_resets += 1;
+-            self.reset_after_failure(key, accepted);
+-            return Self::stop();
+-        }
+-        if let Err(error) = self.ingest(observation, accepted) {
+-            self.diagnostics.admission_queue_resets += 1;
+-            if error == HistoryError::RegressingTick {
+-                self.diagnostics.chronology_resets += 1;
+-            }
+-            if error == HistoryError::WorkExhausted {
+-                self.diagnostics.work_exhaustions += 1;
+-            }
+-            self.reset_after_failure(key, accepted);
+-            return Self::stop();
+-        }
+-        self.plan(observation)
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search_applied.rs
+@@ -0,0 +1,315 @@
++use grenadiers_core::{
++    cpu::{
++        MemoryKey, Observation, WorkBudget,
++        experimental::{Decision, History, HistoryError, NoPlan, Objective},
++    },
++    game::Tick,
++};
++
++use super::{
++    AcceptedHistory, ControllerDecision, ControllerProposal, ControllerRefusal, HOLD_UPDATES,
++    MAX_STALL_TRACES, PLANNING_WORK_LIMIT, SearchController, trace,
++};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) struct SearchCommitKey {
++    world: grenadiers_core::cpu::WorldId,
++    seat: grenadiers_core::game::SeatId,
++    observation_tick: Tick,
++    serial: u64,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) struct SearchPrepared {
++    pub commit: SearchCommitKey,
++    pub history: History,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) enum SearchPreparation {
++    Ready(SearchPrepared),
++    Immediate(ControllerDecision),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) struct SearchAcceptedReceipts {
++    pub execution_tick: Tick,
++    pub movement_accepted: bool,
++    pub manual_accepted: bool,
++}
++
++pub(super) struct PendingSearchPreparation {
++    key: SearchCommitKey,
++    decision: Option<Decision>,
++}
++
++impl SearchController {
++    pub(in crate::game::rooms::roster_owner) fn convert_queued_decision(
++        decision: Decision,
++    ) -> ControllerDecision {
++        decision_to_controller(decision)
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn prepare_queued(
++        &mut self,
++        observation: &Observation,
++        accepted: &AcceptedHistory,
++    ) -> SearchPreparation {
++        self.pending_preparation = None;
++        let key = match self.prepare_basis(observation, accepted) {
++            Ok(key) => key,
++            Err(decision) => return SearchPreparation::Immediate(decision),
++        };
++        self.next_preparation_serial = self
++            .next_preparation_serial
++            .checked_add(1)
++            .expect("bounded Search preparation serial");
++        let commit = SearchCommitKey {
++            world: key.world,
++            seat: key.cpu_seat,
++            observation_tick: observation.parts().tick,
++            serial: self.next_preparation_serial,
++        };
++        let history = self
++            .history
++            .as_ref()
++            .expect("ingested Search history")
++            .clone();
++        self.pending_preparation = Some(PendingSearchPreparation {
++            key: commit,
++            decision: None,
++        });
++        SearchPreparation::Ready(SearchPrepared { commit, history })
++    }
++
++    pub(super) fn prepare_basis(
++        &mut self,
++        observation: &Observation,
++        accepted: &AcceptedHistory,
++    ) -> Result<MemoryKey, ControllerDecision> {
++        let key = MemoryKey {
++            world: observation.parts().world,
++            cpu_seat: observation.parts().recipient,
++        };
++        if self.key.is_none() {
++            self.initialize(key, accepted, false);
++            return Err(Self::stop());
++        }
++        if self.key != Some(key) || accepted.seat() != key.cpu_seat {
++            self.initialize(key, accepted, true);
++            return Err(Self::stop());
++        }
++        if self
++            .last_observation_tick
++            .is_some_and(|tick| observation.parts().tick <= tick)
++        {
++            self.diagnostics.stale_observation_resets += 1;
++            self.reset_after_failure(key, accepted);
++            return Err(Self::stop());
++        }
++        if let Err(error) = self.ingest(observation, accepted) {
++            self.record_ingest_failure(error);
++            self.reset_after_failure(key, accepted);
++            return Err(Self::stop());
++        }
++        Ok(key)
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn finish_queued(
++        &mut self,
++        commit: SearchCommitKey,
++        observation: &Observation,
++        decision: Decision,
++        charged_work: u32,
++    ) -> Option<ControllerDecision> {
++        let pending = self.pending_preparation.as_ref()?;
++        if pending.key != commit
++            || pending.decision.is_some()
++            || commit.world != observation.parts().world
++            || commit.seat != observation.parts().recipient
++            || commit.observation_tick != observation.parts().tick
++        {
++            return None;
++        }
++        let mut work = WorkBudget::new(PLANNING_WORK_LIMIT);
++        if work.try_take(charged_work).is_err() {
++            self.pending_preparation = None;
++            return None;
++        }
++        let controller = self.finish_decision(observation, decision, &mut work, false);
++        self.pending_preparation
++            .as_mut()
++            .expect("validated Search preparation")
++            .decision = Some(decision);
++        Some(controller)
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn commit_queued(
++        &mut self,
++        commit: SearchCommitKey,
++        receipts: SearchAcceptedReceipts,
++    ) -> bool {
++        if self
++            .pending_preparation
++            .as_ref()
++            .is_none_or(|pending| pending.key != commit)
++        {
++            return false;
++        }
++        let pending = self
++            .pending_preparation
++            .take()
++            .expect("matched Search preparation");
++        let Some(decision) = pending.decision else {
++            return false;
++        };
++        let due = commit.observation_tick.0.checked_add(1).map(Tick);
++        if due != Some(receipts.execution_tick) {
++            return false;
++        }
++        let proposal = match Self::convert_queued_decision(decision) {
++            ControllerDecision::Proposal(proposal) => proposal,
++            ControllerDecision::Refusal(_) => {
++                self.history
++                    .as_mut()
++                    .expect("prepared Search history")
++                    .remember_decision(&decision);
++                return false;
++            }
++        };
++        if !receipts.movement_accepted {
++            return false;
++        }
++        let accepted_manual = proposal.intent.manual.is_none() || receipts.manual_accepted;
++        if !accepted_manual {
++            return false;
++        }
++        self.history
++            .as_mut()
++            .expect("prepared Search history")
++            .remember_decision(&decision);
++        true
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn cancel_queued(&mut self) {
++        self.pending_preparation = None;
++        self.key = None;
++        self.history = None;
++        self.accepted_snapshot.clear();
++        self.last_observation_tick = None;
++        self.last_planned_position = None;
++        self.observed_physical_plant = false;
++        self.last_core_diagnostics = None;
++        self.last_continuation = None;
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn discard_queued(
++        &mut self,
++        commit: SearchCommitKey,
++    ) -> bool {
++        if self
++            .pending_preparation
++            .as_ref()
++            .is_none_or(|pending| pending.key != commit)
++        {
++            return false;
++        }
++        self.pending_preparation = None;
++        true
++    }
++
++    fn record_ingest_failure(&mut self, error: HistoryError) {
++        self.diagnostics.admission_queue_resets += 1;
++        self.diagnostics.chronology_resets += u64::from(error == HistoryError::RegressingTick);
++        self.diagnostics.work_exhaustions += u64::from(error == HistoryError::WorkExhausted);
++    }
++
++    pub(super) fn finish_decision(
++        &mut self,
++        observation: &Observation,
++        decision: Decision,
++        work: &mut WorkBudget,
++        remember: bool,
++    ) -> ControllerDecision {
++        let current_position = trace::own_position(observation);
++        let repeated = current_position.is_some() && current_position == self.last_planned_position;
++        self.last_planned_position = current_position;
++        self.last_core_diagnostics = Some(decision.diagnostics);
++        self.last_continuation = Some(decision.continuation.is_some());
++        if remember {
++            self.history
++                .as_mut()
++                .expect("ingested Search history")
++                .remember_decision(&decision);
++        }
++        if repeated
++            && decision.diagnostics.completed_candidates > 0
++            && self.repeated_stall_traces.len() < MAX_STALL_TRACES
++            && let Ok(proposal) = decision.proposal
++            && let Some(units) = trace::required_work(observation)
++            && work.try_take(units).is_ok()
++            && let Some(stall) = trace::capture(
++                observation,
++                &proposal,
++                decision.diagnostics,
++                self.diagnostics.unsupported_scene_refusals,
++                self.diagnostics.no_completed_candidate_refusals,
++            )
++        {
++            self.repeated_stall_traces.push(stall);
++        }
++        self.record_decision_diagnostics(decision, work.spent());
++        Self::convert_queued_decision(decision)
++    }
++
++    fn record_decision_diagnostics(&mut self, decision: Decision, spent: u32) {
++        let diagnostics = decision.diagnostics;
++        self.diagnostics.planning_decisions += 1;
++        self.diagnostics.post_plant_planning_decisions += u64::from(self.observed_physical_plant);
++        self.diagnostics.planning_work_spent += u64::from(spent);
++        self.diagnostics.combined_work_spent += u64::from(spent);
++        self.diagnostics.max_planning_work_spent =
++            self.diagnostics.max_planning_work_spent.max(spent);
++        self.diagnostics.completed_candidates += u64::from(diagnostics.completed_candidates);
++        self.diagnostics.model_updates += u64::from(diagnostics.model_updates);
++        self.diagnostics.unsupported_branches += u64::from(diagnostics.unsupported_branches);
++        self.diagnostics.score_exhaustions += u64::from(diagnostics.score_exhaustions);
++        match diagnostics.objective {
++            Objective::None => self.diagnostics.no_objectives += 1,
++            Objective::Rival => self.diagnostics.rival_objectives += 1,
++            Objective::Pickup => self.diagnostics.pickup_objectives += 1,
++            Objective::Frontier => self.diagnostics.frontier_objectives += 1,
++        }
++        self.diagnostics.rival_unreachable_decisions += u64::from(!diagnostics.rival_reachable);
++        match decision.proposal {
++            Err(NoPlan::UnconfirmedStop) => self.diagnostics.basis_stops += 1,
++            Err(NoPlan::UnsupportedScene) => self.diagnostics.unsupported_scene_refusals += 1,
++            Err(NoPlan::NoCompletedCandidate) => {
++                self.diagnostics.no_completed_candidate_refusals += 1
++            }
++            Err(NoPlan::WorkExhausted) => self.diagnostics.work_exhaustions += 1,
++            Ok(_) => {}
++        }
++    }
++}
++
++fn decision_to_controller(decision: Decision) -> ControllerDecision {
++    match decision.proposal {
++        Ok(proposal) => ControllerDecision::Proposal(ControllerProposal {
++            intent: proposal.intent,
++            hold_updates: HOLD_UPDATES,
++        }),
++        Err(NoPlan::UnconfirmedStop) => SearchController::stop(),
++        Err(NoPlan::UnsupportedScene) => {
++            ControllerDecision::Refusal(ControllerRefusal::UnsupportedScene)
++        }
++        Err(NoPlan::NoCompletedCandidate) => {
++            ControllerDecision::Refusal(ControllerRefusal::Strategic)
++        }
++        Err(NoPlan::WorkExhausted) => ControllerDecision::Refusal(ControllerRefusal::WorkExhausted),
++    }
++}
++
++#[cfg(test)]
++#[path = "cpu_challenger_search_applied_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search_applied_tests.rs
+@@ -0,0 +1,145 @@
++use grenadiers_core::{
++    cpu::{
++        Intent, ManualIntent, MemoryKey, WorldId,
++        experimental::{Decision, Diagnostics, History, NoPlan, Proposal},
++    },
++    game::{SeatId, Tick},
++};
++
++use super::{PendingSearchPreparation, SearchAcceptedReceipts, SearchCommitKey, SearchController};
++use crate::game::rooms::roster_owner::cpu_challenger::{ControllerDecision, ControllerProposal};
++
++fn key() -> SearchCommitKey {
++    SearchCommitKey {
++        world: WorldId {
++            room_instance: 7,
++            physical_round: 3,
++        },
++        seat: SeatId::One,
++        observation_tick: Tick(12),
++        serial: 1,
++    }
++}
++
++fn decision(manual: Option<ManualIntent>) -> Decision {
++    Decision {
++        proposal: Ok(Proposal {
++            intent: Intent {
++                movement: Intent::STOP.movement,
++                manual,
++            },
++            hold_ticks: 3,
++            execution_tick: Tick(13),
++        }),
++        continuation: None,
++        diagnostics: Diagnostics::default(),
++    }
++}
++
++fn refusal() -> Decision {
++    Decision {
++        proposal: Err(NoPlan::UnsupportedScene),
++        continuation: None,
++        diagnostics: Diagnostics::default(),
++    }
++}
++
++fn controller_with(decision: Option<Decision>) -> SearchController {
++    let commit = key();
++    SearchController {
++        key: Some(MemoryKey {
++            world: commit.world,
++            cpu_seat: commit.seat,
++        }),
++        history: Some(History::new(MemoryKey {
++            world: commit.world,
++            cpu_seat: commit.seat,
++        })),
++        pending_preparation: Some(PendingSearchPreparation {
++            key: commit,
++            decision,
++        }),
++        ..SearchController::default()
++    }
++}
++
++#[test]
++fn conversion_preserves_proposal_intent_and_hold() {
++    let core = decision(Some(ManualIntent::Bomb));
++    assert_eq!(
++        SearchController::convert_queued_decision(core),
++        ControllerDecision::Proposal(ControllerProposal {
++            intent: core.proposal.unwrap().intent,
++            hold_updates: 3,
++        })
++    );
++}
++
++#[test]
++fn partial_or_late_receipts_never_commit_and_are_consumed() {
++    let core = decision(Some(ManualIntent::Bomb));
++    for receipts in [
++        SearchAcceptedReceipts {
++            execution_tick: Tick(13),
++            movement_accepted: true,
++            manual_accepted: false,
++        },
++        SearchAcceptedReceipts {
++            execution_tick: Tick(14),
++            movement_accepted: true,
++            manual_accepted: true,
++        },
++    ] {
++        let mut controller = controller_with(Some(core));
++        let before = controller.history.clone();
++        assert!(!controller.commit_queued(key(), receipts));
++        assert_eq!(controller.history, before);
++        assert!(!controller.commit_queued(key(), receipts));
++    }
++}
++
++#[test]
++fn exact_complete_receipts_commit_only_after_a_finished_decision() {
++    let receipts = SearchAcceptedReceipts {
++        execution_tick: Tick(13),
++        movement_accepted: true,
++        manual_accepted: true,
++    };
++    assert!(!controller_with(None).commit_queued(key(), receipts));
++    assert!(
++        controller_with(Some(decision(Some(ManualIntent::Bomb)))).commit_queued(key(), receipts)
++    );
++}
++
++#[test]
++fn discard_consumes_only_the_matching_pending_token() {
++    let mut controller = controller_with(Some(decision(None)));
++    let history = controller.history.clone();
++    let mut wrong = key();
++    wrong.serial += 1;
++    assert!(!controller.discard_queued(wrong));
++    assert!(controller.discard_queued(key()));
++    assert_eq!(controller.history, history);
++    assert!(!controller.discard_queued(key()));
++}
++
++#[test]
++fn exact_due_refusal_invalidates_once_without_claiming_acceptance() {
++    let receipts = SearchAcceptedReceipts {
++        execution_tick: Tick(13),
++        movement_accepted: false,
++        manual_accepted: true,
++    };
++    let mut controller = controller_with(Some(refusal()));
++    assert!(!controller.commit_queued(key(), receipts));
++    assert!(!controller.commit_queued(key(), receipts));
++
++    let mut late = controller_with(Some(refusal()));
++    assert!(!late.commit_queued(
++        key(),
++        SearchAcceptedReceipts {
++            execution_tick: Tick(14),
++            ..receipts
++        }
++    ));
++}
+--- a/server/src/game/rooms/roster_owner/driver.rs
++++ b/server/src/game/rooms/roster_owner/driver.rs
+@@ -55,0 +56,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    applied_search_generation: [u64; 4],
+@@ -90,0 +93,2 @@
++            #[cfg(all(test, feature = "cpu-experiments"))]
++            applied_search_generation: [0; 4],
+--- a/server/src/game/rooms/roster_owner/driver/lifecycle.rs
++++ b/server/src/game/rooms/roster_owner/driver/lifecycle.rs
+@@ -19 +19,23 @@
+-        self.clear_movement_receipt_for_fence(seat);
++        {
++            self.clear_movement_receipt_for_fence(seat);
++            self.advance_applied_search_generation(seat);
++        }
++    }
++
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(in crate::game::rooms::roster_owner) const fn applied_search_generation(
++        &self,
++        seat: SeatId,
++    ) -> u64 {
++        self.applied_search_generation[seat.index()]
++    }
++
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(in crate::game::rooms::roster_owner) fn advance_applied_search_generation(
++        &mut self,
++        seat: SeatId,
++    ) {
++        let generation = &mut self.applied_search_generation[seat.index()];
++        *generation = generation
++            .checked_add(1)
++            .expect("test-only binding generation exhausted");

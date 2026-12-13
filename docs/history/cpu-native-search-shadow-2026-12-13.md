@@ -58,8 +58,8 @@ Among timely decisions, p99 queue time is 4.781 ms in one room and
 respectively. These distributions describe successful arrivals and
 leave the latency of missed decisions unmeasured. The results show
 how often this fixed replay workload reached the next live update on
-one host. Applied Search admission and broader workloads remain
-separate verification steps.
+one host. The [controlled application follow-up](cpu-applied-search-worker-2026-12-13.md)
+verifies ordinary Search admission separately.
 
 ## Verification
 

@@ -49,8 +49,10 @@ The [native Hard70 reference](../history/cpu-native-owner-load-2026-12-13.md)
 runs one and eight real roster owners on a shared pair of planning threads.
 The [Search shadow experiment](../history/cpu-native-search-shadow-2026-12-13.md)
 adds frozen Search decisions to that worker topology and measures delivery
-at the next live update. The candidate's applied workload remains the
-subject of the runtime acceptance decision.
+at the next live update. The [controlled application](../history/cpu-applied-search-worker-2026-12-13.md)
+compares ordinary admission on native Search workers against synchronous
+Search with a per-result barrier. The candidate's paced, applied workload
+remains the subject of the runtime acceptance decision.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

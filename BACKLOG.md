@@ -48,8 +48,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     development cases before selecting a held-out candidate.
   - Cover remaining material stalls and ineffective cycles, including the
     [map-23 retained escape cycle](docs/history/cpu-map23-stalls-2026-12-13.md) and
-    [map-37 corridor](docs/history/cpu-map37-retained-2026-12-12.md). Review strategic refusals
-    with Search-specific diagnostics. Preserve proven escapes and actual useful progress.
+    [map-37 corridor](docs/history/cpu-map37-retained-2026-12-12.md). The
+    [map-17 Reactive traces](docs/history/cpu-map17-structural-stalls-2026-12-13.md#directional-contact-against-reactive)
+    attribute the material increase to directional contact during accepted recovery.
+    Require a witnessed safe alternate before changing movement. Review strategic
+    refusals with Search-specific diagnostics and preserve proven escapes.
   - Complete [resource acceptance](docs/game/cpu-resource-assessment.md) for the frozen
     candidate before held-out selection. Existing [matched Hard70](docs/history/cpu-matched-resource-2026-12-13.md)
     and [optimized map-37](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#elapsed-time-in-the-map-37-hard70-match)

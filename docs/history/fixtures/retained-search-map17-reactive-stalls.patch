@@ -1,0 +1,368 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -78,0 +79,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map17_reactive_stall_tests.rs"]
++mod map17_reactive_stall_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_reactive_stall_tests.rs
+@@ -0,0 +1,359 @@
++use std::collections::{BTreeMap, BTreeSet};
++
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, LateralRecoveryDevelopmentSummary, MoveProgressExperiment,
++        RivalStopPlantExperiment, with_chain_recovery_development,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_lateral_recovery_development, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++use serde::Serialize;
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map23_stall_tests::{WaitWitnessRow, capture_waits},
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++
++#[derive(Clone, Copy)]
++struct Expected {
++    control_fingerprint: &'static str,
++    full_fingerprint: &'static str,
++    control_stationary: u64,
++    full_stationary: u64,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Window {
++    start: u64,
++    end: u64,
++    updates: u64,
++    position: [i64; 2],
++    receipt: Option<String>,
++    commands: Vec<serde_json::Value>,
++    steps: Vec<serde_json::Value>,
++}
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<CommandWitness>,
++    waits: Vec<WaitWitnessRow>,
++}
++
++#[test]
++#[ignore = "opt-in map-17 Reactive directional stationary diagnostic"]
++fn selected_map_17_reactive_directional_stalls() {
++    run_seat(
++        SeatId::One,
++        Expected {
++            control_fingerprint: "88b244e16d1e1f6b",
++            full_fingerprint: "8f195ef0c6cfa144",
++            control_stationary: 20,
++            full_stationary: 101,
++        },
++    );
++    run_seat(
++        SeatId::Two,
++        Expected {
++            control_fingerprint: "5b03b5646ea56ba1",
++            full_fingerprint: "760af652710904bf",
++            control_stationary: 66,
++            full_stationary: 115,
++        },
++    );
++}
++
++fn run_seat(seat: SeatId, expected: Expected) {
++    let control = strongest(false, fixed_case(seat)).0;
++    let (full, lateral) = strongest(true, fixed_case(seat));
++    assert_capture(
++        &control,
++        seat,
++        expected.control_fingerprint,
++        expected.control_stationary,
++    );
++    assert_capture(
++        &full,
++        seat,
++        expected.full_fingerprint,
++        expected.full_stationary,
++    );
++    let lateral = lateral.expect("full lateral summary");
++    assert_eq!(
++        lateral.selected, 0,
++        "diagnostic cases must not select lateral recovery"
++    );
++    let control_counts = counts(&control.waits);
++    let full_counts = counts(&full.waits);
++    let windows = longest_windows(&full, 2);
++    println!(
++        "GRENADIERS_CPU_MAP17_REACTIVE_STALL={}",
++        serde_json::json!({
++            "case": {"arenaSeed":17,"focalSeat":super::seat_name(seat),
++                "simulationSeed":101,"focalSeed":47,"referenceSeed":31,
++                "referenceIdentity":"aggressive-reactive-v2"},
++            "control": compact_report(&control.report, &control_counts),
++            "fullStrongest": compact_report(&full.report, &full_counts),
++            "attributedDirectionalStationaryExcess":
++                expected.full_stationary - expected.control_stationary,
++            "fullLateralSummary": {
++                "examined":lateral.examined,"eligible":lateral.eligible,
++                "qualified":lateral.qualified,"selected":lateral.selected,
++                "extraPlanningWork":lateral.extra_planning_work,
++                "firstSelectedTick":lateral.first_selected_tick.map(|tick| tick.0),
++            },
++            "fullStrongestLargestWindows": windows,
++        })
++    );
++}
++
++fn strongest(
++    full: bool,
++    case: LeagueCase,
++) -> (Captured, Option<LateralRecoveryDevelopmentSummary>) {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            if full {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            let (captured, summary) =
++                                with_lateral_recovery_development(|| capture(case));
++                            (captured, Some(summary))
++                        })
++                        .0
++                    })
++                    .0
++                })
++                .0
++            } else {
++                let (captured, _) = with_fresh_bomb_connectivity_development(|| capture(case));
++                (captured, None)
++            }
++        })
++        .0
++    })
++}
++
++fn capture(case: LeagueCase) -> Captured {
++    let (((report, native), commands), waits) = capture_waits(case.focal_seat, || {
++        capture_commands(case.focal_seat, true, || {
++            map41_survival_capture::capture(case.focal_seat, || {
++                run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++            })
++        })
++    });
++    Captured {
++        report: report.expect("map-17 Reactive native replay"),
++        native,
++        commands,
++        waits,
++    }
++}
++
++fn fixed_case(seat: SeatId) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 17
++                && case.focal_seat == seat
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::AggressiveReactive
++        })
++        .expect("fixed map-17 Reactive case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_capture(captured: &Captured, seat: SeatId, fingerprint: &str, stationary: u64) {
++    let report = &captured.report;
++    let focal = &report.sides[seat.index()];
++    let metrics = focal.finite_wait_metrics.as_ref().unwrap();
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(metrics.non_exempt_stationary_updates, stationary);
++    assert_eq!(captured.native.steps.len(), 10_800);
++    assert_eq!(captured.waits.len(), 10_800);
++    assert_eq!(captured.commands.len() as u64, focal.decisions);
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++}
++
++fn counts(waits: &[WaitWitnessRow]) -> BTreeMap<String, u64> {
++    let rows = serde_json::to_value(waits).unwrap();
++    let mut counts = BTreeMap::new();
++    let mut positions = BTreeSet::new();
++    let mut windows: Vec<(u64, u64, String, String)> = Vec::new();
++    for row in rows.as_array().unwrap() {
++        let category = row["category"].as_str().unwrap();
++        let stationary = row["stationary"].as_bool().unwrap();
++        *counts
++            .entry(format!(
++                "{category}:{}",
++                if stationary { "stationary" } else { "moving" }
++            ))
++            .or_insert(0) += 1;
++        if category == "knownDirectional" && stationary {
++            positions.insert(row["startPosition"].to_string());
++            let tick = row["executionTick"].as_u64().unwrap();
++            let position = row["startPosition"].to_string();
++            let receipt = row["receiptMovement"].to_string();
++            if let Some(last) = windows.last_mut()
++                && last.1 + 1 == tick
++                && last.2 == position
++                && last.3 == receipt
++            {
++                last.1 = tick;
++            } else {
++                windows.push((tick, tick, position, receipt));
++            }
++        }
++    }
++    counts.insert(
++        "directionalStationaryDistinctPositions".to_owned(),
++        positions.len() as u64,
++    );
++    counts.insert(
++        "directionalStationaryWindows".to_owned(),
++        windows.len() as u64,
++    );
++    counts.insert(
++        "directionalStationaryTransientWindows".to_owned(),
++        windows
++            .iter()
++            .filter(|(start, end, _, _)| start == end)
++            .count() as u64,
++    );
++    counts.insert(
++        "directionalStationarySustainedWindows".to_owned(),
++        windows
++            .iter()
++            .filter(|(start, end, _, _)| start < end)
++            .count() as u64,
++    );
++    counts.insert(
++        "directionalStationarySustainedUpdates".to_owned(),
++        windows
++            .iter()
++            .filter(|(start, end, _, _)| start < end)
++            .map(|(start, end, _, _)| end - start + 1)
++            .sum(),
++    );
++    counts.insert(
++        "directionalStationaryLongestWindow".to_owned(),
++        windows
++            .iter()
++            .map(|(start, end, _, _)| end - start + 1)
++            .max()
++            .unwrap_or(0),
++    );
++    counts
++}
++
++fn longest_windows(captured: &Captured, limit: usize) -> Vec<Window> {
++    let waits = serde_json::to_value(&captured.waits).unwrap();
++    let mut raw: Vec<(u64, u64, [i64; 2], Option<String>)> = Vec::new();
++    for row in waits
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| row["category"] == "knownDirectional" && row["stationary"] == true)
++    {
++        let tick = row["executionTick"].as_u64().unwrap();
++        let position = [
++            row["startPosition"][0].as_i64().unwrap(),
++            row["startPosition"][1].as_i64().unwrap(),
++        ];
++        let receipt = row["receiptMovement"].as_str().map(str::to_owned);
++        if let Some(last) = raw.last_mut()
++            && last.1 + 1 == tick
++            && last.2 == position
++            && last.3 == receipt
++        {
++            last.1 = tick;
++        } else {
++            raw.push((tick, tick, position, receipt));
++        }
++    }
++    raw.sort_by_key(|(start, end, _, _)| (std::cmp::Reverse(end - start + 1), *start));
++    raw.into_iter()
++        .take(limit)
++        .map(|(start, end, position, receipt)| Window {
++            start,
++            end,
++            updates: end - start + 1,
++            position,
++            receipt,
++            commands: command_landmarks(&captured.commands, start, end),
++            steps: step_landmarks(&captured.native, start, end),
++        })
++        .collect()
++}
++
++fn command_landmarks(commands: &[CommandWitness], start: u64, end: u64) -> Vec<serde_json::Value> {
++    let rows = serde_json::to_value(commands).unwrap();
++    let mut output = Vec::new();
++    let mut previous = None;
++    for row in rows.as_array().unwrap().iter().filter(|row| {
++        row["observedTick"]
++            .as_u64()
++            .is_some_and(|tick| tick + 1 >= start && tick < end)
++    }) {
++        let key = (
++            row["movement"].clone(),
++            row["manual"].clone(),
++            row["refusal"].clone(),
++            row["selected"]["kind"].clone(),
++            row["core"]["renewal"]["status"].clone(),
++        );
++        if previous.as_ref() != Some(&key) {
++            output.push(row.clone());
++            previous = Some(key);
++        }
++        if output.len() == 12 {
++            break;
++        }
++    }
++    output
++}
++
++fn step_landmarks(native: &Map41SurvivalCapture, start: u64, end: u64) -> Vec<serde_json::Value> {
++    native
++        .steps
++        .iter()
++        .filter(|step| step.tick + 1 >= start && step.tick <= end + 1)
++        .filter(|step| !step.events.is_empty() || step.tick + 1 == start || step.tick == end + 1)
++        .take(12)
++        .map(|step| serde_json::to_value(step).unwrap())
++        .collect()
++}
++
++fn compact_report(report: &LeagueReport, counts: &BTreeMap<String, u64>) -> serde_json::Value {
++    serde_json::json!({
++        "fingerprint":report.physical_subset_fingerprint,"result":report.round_result,
++        "runningUpdates":report.running_updates,"humanActions":report.human_actions,
++        "queue":report.queue,"scheduleRecords":report.schedule.len(),
++        "shadowExact":report.shadow_exact,"replayExact":report.replay_exact,
++        "waitCounts":counts,
++    })
++}

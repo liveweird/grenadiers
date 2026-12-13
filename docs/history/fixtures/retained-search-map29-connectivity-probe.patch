@@ -1,0 +1,515 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/fresh_bomb_connectivity_probe.rs
+@@ -0,0 +1,191 @@
++use std::cell::RefCell;
++
++use crate::game::Tick;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FreshBombConnectivityWitness {
++    pub execution_tick: Tick,
++    pub best_completed: bool,
++    pub search_exhausted: bool,
++    pub work_exhausted: bool,
++    pub cumulative_work_spent: u32,
++    pub geometry_prefilter_passed: Option<bool>,
++    pub alternate_completed: bool,
++    pub score_guard_passed: bool,
++    pub selected: bool,
++}
++
++#[derive(Default)]
++struct Probe {
++    execution_tick: Option<Tick>,
++    witness: Option<FreshBombConnectivityWitness>,
++    decision_seen: bool,
++}
++
++thread_local! {
++    static PROBE: RefCell<Probe> = RefCell::new(Probe::default());
++}
++
++struct ProbeGuard;
++
++impl Drop for ProbeGuard {
++    fn drop(&mut self) {
++        PROBE.with(|probe| *probe.borrow_mut() = Probe::default());
++    }
++}
++
++#[doc(hidden)]
++pub fn with_fresh_bomb_connectivity_probe<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<FreshBombConnectivityWitness>) {
++    PROBE.with(|probe| {
++        let mut probe = probe.borrow_mut();
++        assert!(
++            probe.execution_tick.is_none(),
++            "fresh-bomb connectivity probe cannot be nested"
++        );
++        probe.execution_tick = Some(execution_tick);
++    });
++    let guard = ProbeGuard;
++    let result = operation();
++    let witness = PROBE.with(|probe| probe.borrow_mut().witness.take());
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn enabled_at(execution_tick: Tick) -> bool {
++    PROBE.with(|probe| probe.borrow().execution_tick == Some(execution_tick))
++}
++
++pub(super) fn record_search_gate(
++    execution_tick: Tick,
++    best_completed: bool,
++    search_exhausted: bool,
++    work_exhausted: bool,
++    cumulative_work_spent: u32,
++) {
++    PROBE.with(|probe| {
++        let mut probe = probe.borrow_mut();
++        if probe.execution_tick == Some(execution_tick) && probe.witness.is_none() {
++            probe.witness = Some(FreshBombConnectivityWitness {
++                execution_tick,
++                best_completed,
++                search_exhausted,
++                work_exhausted,
++                cumulative_work_spent,
++                geometry_prefilter_passed: None,
++                alternate_completed: false,
++                score_guard_passed: false,
++                selected: false,
++            });
++        }
++    });
++}
++
++pub(super) fn record_geometry(execution_tick: Tick, passed: bool) {
++    PROBE.with(|probe| {
++        let mut probe = probe.borrow_mut();
++        if probe.execution_tick == Some(execution_tick)
++            && let Some(witness) = probe.witness.as_mut()
++        {
++            witness.geometry_prefilter_passed = Some(passed);
++        }
++    });
++}
++
++pub(super) fn select(
++    execution_tick: Tick,
++    same_plant: bool,
++    typed_score_guard_passed: bool,
++) -> bool {
++    PROBE.with(|probe| {
++        let mut probe = probe.borrow_mut();
++        if probe.execution_tick != Some(execution_tick) || probe.decision_seen {
++            return false;
++        }
++        probe.decision_seen = true;
++        let Some(mut witness) = probe.witness else {
++            return false;
++        };
++        witness.alternate_completed = true;
++        witness.score_guard_passed = witness.geometry_prefilter_passed == Some(true)
++            && same_plant
++            && typed_score_guard_passed;
++        witness.selected = witness.score_guard_passed;
++        probe.witness = Some(witness);
++        witness.selected
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++
++    #[test]
++    fn exact_tick_complete_geometry_and_only_one_upgrade_trade_selects_once() {
++        let (_, witness) = with_fresh_bomb_connectivity_probe(Tick(41), || {
++            assert!(!enabled_at(Tick(40)) && enabled_at(Tick(41)));
++            record_search_gate(Tick(41), true, false, false, 40_000);
++            record_geometry(Tick(41), true);
++            assert!(select(Tick(41), true, true));
++            assert!(!select(Tick(41), true, true));
++        });
++        assert_eq!(
++            witness,
++            Some(FreshBombConnectivityWitness {
++                execution_tick: Tick(41),
++                best_completed: true,
++                search_exhausted: false,
++                work_exhausted: false,
++                cumulative_work_spent: 40_000,
++                geometry_prefilter_passed: Some(true),
++                alternate_completed: true,
++                score_guard_passed: true,
++                selected: true,
++            })
++        );
++        assert!(!enabled_at(Tick(41)));
++    }
++
++    #[test]
++    fn geometry_same_plant_and_typed_score_result_are_all_required() {
++        for (same_plant, typed_score_guard_passed) in [(false, true), (true, false)] {
++            let (_, witness) = with_fresh_bomb_connectivity_probe(Tick(41), || {
++                record_search_gate(Tick(41), true, false, false, 40_000);
++                record_geometry(Tick(41), true);
++                assert!(!select(Tick(41), same_plant, typed_score_guard_passed));
++            });
++            assert!(!witness.unwrap().selected);
++        }
++        let (_, witness) = with_fresh_bomb_connectivity_probe(Tick(41), || {
++            record_search_gate(Tick(41), true, false, false, 40_000);
++            record_geometry(Tick(41), false);
++            assert!(!select(Tick(41), true, true));
++        });
++        assert_eq!(witness.unwrap().geometry_prefilter_passed, Some(false));
++    }
++
++    #[test]
++    fn exhausted_search_is_observed_without_enabling_a_fallback_override() {
++        let (_, witness) = with_fresh_bomb_connectivity_probe(Tick(41), || {
++            record_search_gate(Tick(41), true, true, true, 48_764);
++            assert!(enabled_at(Tick(41)));
++        });
++        let witness = witness.unwrap();
++        assert!(witness.best_completed && witness.search_exhausted && witness.work_exhausted);
++        assert_eq!(witness.geometry_prefilter_passed, None);
++        assert!(!witness.alternate_completed && !witness.selected);
++    }
++
++    #[test]
++    fn scope_resets_after_panic() {
++        let _ = catch_unwind(AssertUnwindSafe(|| {
++            with_fresh_bomb_connectivity_probe(Tick(41), || panic!("expected"));
++        }));
++        assert!(!enabled_at(Tick(41)));
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -11,0 +12 @@
++mod fresh_bomb_connectivity_probe;
+@@ -44,0 +46,4 @@
++};
++#[doc(hidden)]
++pub use fresh_bomb_connectivity_probe::{
++    FreshBombConnectivityWitness, with_fresh_bomb_connectivity_probe,
+--- a/core/src/cpu/experimental/move_progress_experiment.rs
++++ b/core/src/cpu/experimental/move_progress_experiment.rs
+@@ -60 +60,4 @@
+-pub(super) fn side_exit_refinement_enabled() -> bool {
++pub(super) fn side_exit_refinement_enabled(execution_tick: Tick) -> bool {
++    if super::fresh_bomb_connectivity_probe::enabled_at(execution_tick) {
++        return true;
++    }
+@@ -124,3 +127,3 @@
+-            assert!(!side_exit_refinement_enabled());
+-        });
+-        assert!(side_exit_refinement_enabled());
++            assert!(!side_exit_refinement_enabled(Tick(9_000)));
++        });
++        assert!(side_exit_refinement_enabled(Tick(9_000)));
+@@ -144 +147 @@
+-            assert!(side_exit_refinement_enabled());
++            assert!(side_exit_refinement_enabled(SOUTH_STALL_START));
+@@ -176 +179 @@
+-            assert!(!side_exit_refinement_enabled());
++            assert!(!side_exit_refinement_enabled(Tick(1)));
+@@ -188 +191 @@
+-        assert!(side_exit_refinement_enabled());
++        assert!(side_exit_refinement_enabled(Tick(1)));
+@@ -200 +203 @@
+-            assert!(!side_exit_refinement_enabled());
++            assert!(!side_exit_refinement_enabled(Tick(1)));
+@@ -211 +214 @@
+-                    assert!(!side_exit_refinement_enabled());
++                    assert!(!side_exit_refinement_enabled(Tick(1)));
+@@ -217,4 +220,4 @@
+-            assert!(!side_exit_refinement_enabled());
+-        });
+-    }
+-}
++            assert!(!side_exit_refinement_enabled(Tick(1)));
++        });
++    }
++}
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -36,0 +37,9 @@
++}
++
++pub(super) fn fresh_connectivity_trade(candidate: Score, original: Score) -> bool {
++    candidate.worst_terminal >= original.worst_terminal
++        && candidate.winning_hypotheses >= original.winning_hypotheses
++        && candidate.own_demolition >= original.own_demolition
++        && candidate.own_upgrade.checked_add(1) == Some(original.own_upgrade)
++        && candidate.worst_committed_progress >= original.worst_committed_progress
++        && candidate.safe_approach >= original.safe_approach
+@@ -104,0 +114,51 @@
++
++#[cfg(test)]
++mod connectivity_tests {
++    use super::*;
++
++    const ORIGINAL: Score = Score {
++        worst_terminal: 1,
++        winning_hypotheses: 4,
++        own_demolition: 2,
++        own_upgrade: 3,
++        worst_committed_progress: 5,
++        safe_approach: -8,
++    };
++
++    #[test]
++    fn connectivity_trade_allows_exactly_one_upgrade_for_preserved_combat_and_approach() {
++        let candidate = Score {
++            own_upgrade: 2,
++            ..ORIGINAL
++        };
++        assert!(fresh_connectivity_trade(candidate, ORIGINAL));
++        for rejected in [
++            Score {
++                worst_terminal: 0,
++                ..candidate
++            },
++            Score {
++                winning_hypotheses: 3,
++                ..candidate
++            },
++            Score {
++                own_demolition: 1,
++                ..candidate
++            },
++            Score {
++                own_upgrade: 1,
++                ..candidate
++            },
++            Score {
++                worst_committed_progress: 4,
++                ..candidate
++            },
++            Score {
++                safe_approach: -9,
++                ..candidate
++            },
++        ] {
++            assert!(!fresh_connectivity_trade(rejected, ORIGINAL));
++        }
++    }
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -265,0 +266,7 @@
++    super::fresh_bomb_connectivity_probe::record_search_gate(
++        execution_tick,
++        best.is_some(),
++        exhausted,
++        work.exhausted(),
++        work.spent(),
++    );
+@@ -272 +279,3 @@
+-                && super::move_progress_experiment::side_exit_refinement_enabled() =>
++                && super::move_progress_experiment::side_exit_refinement_enabled(
++                    execution_tick,
++                ) =>
+--- a/core/src/cpu/experimental/side_exit.rs
++++ b/core/src/cpu/experimental/side_exit.rs
+@@ -12 +12,3 @@
+-use super::scoring::{score_diagnostic, side_exit_checks, side_exit_not_worse};
++use super::scoring::{
++    fresh_connectivity_trade, score_diagnostic, side_exit_checks, side_exit_not_worse,
++};
+@@ -57,0 +60,7 @@
++    let original_score = score_diagnostic(original.score);
++    let alternate_score = score_diagnostic(candidate.score);
++    let connectivity_selected = super::fresh_bomb_connectivity_probe::select(
++        execution_tick,
++        same_plant,
++        fresh_connectivity_trade(candidate.score, original.score),
++    );
+@@ -60,2 +69,2 @@
+-        original_score: score_diagnostic(original.score),
+-        alternate_score: score_diagnostic(candidate.score),
++        original_score,
++        alternate_score,
+@@ -71,11 +80,13 @@
+-    let forced_south = super::map29_south_choice::apply(
+-        execution_tick,
+-        original.selected,
+-        candidate.selected,
+-        same_plant,
+-        terminal_preserved,
+-        wins_preserved,
+-        early_score_not_worse,
+-    );
+-    if selected_alternate || forced_south {
+-        candidate
++    let connectivity_active = super::fresh_bomb_connectivity_probe::enabled_at(execution_tick);
++    let forced_south = !connectivity_active
++        && super::map29_south_choice::apply(
++            execution_tick,
++            original.selected,
++            candidate.selected,
++            same_plant,
++            terminal_preserved,
++            wins_preserved,
++            early_score_not_worse,
++        );
++    let selected = if connectivity_active {
++        connectivity_selected
+@@ -83,2 +94,3 @@
+-        original
+-    }
++        selected_alternate || forced_south
++    };
++    if selected { candidate } else { original }
+@@ -142 +154,3 @@
+-    if !should_mirror(original_arm, alternate_arm) {
++    let geometry_eligible = should_mirror(original_arm, alternate_arm);
++    super::fresh_bomb_connectivity_probe::record_geometry(execution_tick, geometry_eligible);
++    if !geometry_eligible {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -18,0 +19,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_fresh_bomb_connectivity_tests.rs"]
++mod fresh_bomb_connectivity_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_fresh_bomb_connectivity_tests.rs
+@@ -0,0 +1,129 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        MoveProgressExperiment, RivalStopPlantExperiment, capture_side_exit_at,
++        with_fresh_bomb_connectivity_probe, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
++    },
++    game::{SeatId, Tick},
++};
++
++use super::{Focal, LeagueCase, ReferenceProfile, cases::development_cases, run};
++
++const HARD_TICK: Tick = Tick(8_557);
++const REACTIVE_TICK: Tick = Tick(8_434);
++
++#[test]
++#[ignore = "opt-in map-29 one-decision fresh-bomb connectivity probe"]
++fn selected_map_29_fresh_bomb_connectivity_probe() {
++    probe(
++        ReferenceProfile::Hard70,
++        HARD_TICK,
++        "15be4c82bdf5436c",
++        true,
++    );
++    probe(
++        ReferenceProfile::AggressiveReactive,
++        REACTIVE_TICK,
++        "413fecd6f0132214",
++        false,
++    );
++}
++
++fn probe(
++    reference: ReferenceProfile,
++    execution_tick: Tick,
++    protected_fingerprint: &str,
++    expect_selection: bool,
++) {
++    let case = selected_case(reference);
++    let (((report, decision), connectivity), rival_witness) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_probe(execution_tick, || {
++                    capture_side_exit_at(execution_tick, || run(case, super::LEAGUE_UPDATE_CAP))
++                })
++            })
++        });
++    let report = report.expect("map-29 connectivity probe native replay");
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    let (scores, alternate_incremental_work) = if expect_selection {
++        let decision = decision.expect("exact-tick complete side-exit comparison");
++        let connectivity = connectivity.expect("exact-tick connectivity geometry witness");
++        assert_eq!(connectivity.geometry_prefilter_passed, Some(true));
++        assert!(connectivity.score_guard_passed && connectivity.selected);
++        assert!(decision.same_plant && decision.terminal_preserved && decision.wins_preserved);
++        assert!(!decision.early_score_not_worse && !decision.selected_alternate);
++        assert_eq!(decision.alternate_score[3] + 1, decision.original_score[3]);
++        assert!(decision.alternate_score[2] >= decision.original_score[2]);
++        assert!(decision.alternate_score[4] >= decision.original_score[4]);
++        assert!(decision.alternate_score[5] >= decision.original_score[5]);
++        assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++        assert_eq!(report.physical_subset_fingerprint, "0efc3ffd2a204659");
++        assert_eq!(report.running_updates, super::LEAGUE_UPDATE_CAP);
++        (
++            Some((decision.original_score, decision.alternate_score)),
++            Some(decision.work_spent),
++        )
++    } else {
++        assert_eq!(decision, None);
++        let connectivity = connectivity.expect("exact-tick search-gate witness");
++        assert!(!connectivity.selected && !connectivity.alternate_completed);
++        assert!(connectivity.best_completed);
++        assert!(!connectivity.search_exhausted && !connectivity.work_exhausted);
++        assert_eq!(connectivity.cumulative_work_spent, 42_774);
++        assert_eq!(connectivity.geometry_prefilter_passed, Some(false));
++        assert_eq!(report.round_result.as_deref(), Some("Winner(One)"));
++        assert_eq!(report.physical_subset_fingerprint, protected_fingerprint);
++        assert_eq!(report.running_updates, 8_950);
++        (None, None)
++    };
++
++    println!(
++        "GRENADIERS_CPU_MAP29_CONNECTIVITY_PROBE={}",
++        serde_json::json!({
++            "reference": reference.identity(),
++            "protectedFingerprint": protected_fingerprint,
++            "executionTick": execution_tick.0,
++            "comparisonCompleted": scores.is_some(),
++            "scores": scores,
++            "alternateIncrementalWork": alternate_incremental_work,
++            "probeWitness": format!("{connectivity:?}"),
++            "rivalStopWitness": format!("{rival_witness:?}"),
++            "roundResult": report.round_result,
++            "fingerprint": report.physical_subset_fingerprint,
++            "runningUpdates": report.running_updates,
++            "shadowExact": report.shadow_exact,
++            "replayExact": report.replay_exact,
++        })
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_CONNECTIVITY_REPORT_{}={}",
++        if expect_selection {
++            "HARD70"
++        } else {
++            "REACTIVE"
++        },
++        serde_json::to_string(&report).unwrap()
++    );
++}
++
++fn selected_case(reference: ReferenceProfile) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 29
++                && case.simulation_seed == 101
++                && case.focal_seed == 47
++                && case.reference_seed == 31
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.reference == reference
++        })
++        .expect("fixed map-29 connectivity case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}

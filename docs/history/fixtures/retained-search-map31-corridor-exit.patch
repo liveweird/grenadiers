@@ -1,0 +1,1223 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/corridor_exit_trace.rs
+@@ -0,0 +1,147 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::ForecastFailure;
++use crate::cpu::{BombKnowledge, Observation, ObservedActor};
++use crate::game::geometry::position_overlaps_cell;
++use crate::game::{Direction, EntityId, Position, SeatId, Tick};
++
++use super::evaluation::Completed;
++use super::program::OwnProgram;
++use super::{NoPlan, SelectedProgramDiagnostic};
++
++#[derive(Debug, Default)]
++pub struct CorridorExitTrace {
++    pub forecasts: Vec<CorridorForecastFailure>,
++    pub rejected_overlaps: Vec<(Tick, EntityId, EntityId, Vec<EntityId>)>,
++    pub roots: Vec<CorridorMovementRoot>,
++}
++
++#[derive(Debug)]
++pub struct CorridorForecastFailure {
++    pub execution: Tick,
++    pub owned: bool,
++    pub error: ForecastFailure,
++    pub own: Position,
++    pub overlaps: Vec<(EntityId, EntityId, EntityId)>,
++}
++
++#[derive(Debug)]
++pub struct CorridorMovementRoot {
++    pub execution: Tick,
++    pub direction: Direction,
++    pub result: Result<Option<SelectedProgramDiagnostic>, NoPlan>,
++    pub score: Option<[i64; 6]>,
++}
++
++thread_local! {
++    static TRACE: RefCell<Option<CorridorExitTrace>> = const { RefCell::new(None) };
++}
++
++pub fn with_map31_corridor_exit_trace<T>(run: impl FnOnce() -> T) -> (T, CorridorExitTrace) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            TRACE.with(|trace| *trace.borrow_mut() = None);
++        }
++    }
++    TRACE.with(|trace| {
++        assert!(
++            trace
++                .borrow_mut()
++                .replace(CorridorExitTrace::default())
++                .is_none()
++        );
++    });
++    let _reset = Reset;
++    let result = run();
++    (
++        result,
++        TRACE.with(|trace| trace.borrow_mut().take().unwrap()),
++    )
++}
++
++pub(super) fn forecast_failed(observation: &Observation, owned: bool, error: ForecastFailure) {
++    let parts = observation.parts();
++    let execution = Tick(parts.tick.0.saturating_add(1));
++    if parts.recipient != SeatId::One || !(7_500..=7_798).contains(&execution.0) {
++        return;
++    }
++    TRACE.with(|trace| {
++        let mut trace = trace.borrow_mut();
++        let Some(trace) = trace.as_mut() else { return };
++        let mut actors = parts.actors.iter().filter_map(|actor| match actor {
++            ObservedActor::Visible(actor) => Some(actor),
++            ObservedActor::Hidden { .. } => None,
++        });
++        let Some(own) = actors
++            .clone()
++            .find(|actor| actor.seat == SeatId::One && actor.id == EntityId(1))
++        else {
++            return;
++        };
++        let mut overlaps = Vec::new();
++        if let BombKnowledge::Visible(bombs) = &parts.bombs {
++            for actor in &mut actors {
++                for bomb in bombs {
++                    if position_overlaps_cell(actor.position, bomb.cell) {
++                        overlaps.push((actor.id, bomb.id, bomb.owner));
++                    }
++                }
++            }
++        }
++        trace.forecasts.push(CorridorForecastFailure {
++            execution,
++            owned,
++            error,
++            own: own.position,
++            overlaps,
++        });
++    });
++}
++
++pub(crate) fn rejected_overlap(
++    observation: &Observation,
++    bomb: EntityId,
++    owner: EntityId,
++    overlaps: &[EntityId],
++) {
++    let parts = observation.parts();
++    let execution = Tick(parts.tick.0.saturating_add(1));
++    if parts.recipient != SeatId::One || !(7_500..=7_798).contains(&execution.0) {
++        return;
++    }
++    TRACE.with(|trace| {
++        if let Some(trace) = trace.borrow_mut().as_mut() {
++            trace
++                .rejected_overlaps
++                .push((execution, bomb, owner, overlaps.to_vec()));
++        }
++    });
++}
++
++pub(super) fn root(
++    observation: &Observation,
++    execution: Tick,
++    program: OwnProgram,
++    result: Result<Option<Completed>, NoPlan>,
++) {
++    let OwnProgram::Move(direction) = program else {
++        return;
++    };
++    if observation.parts().recipient != SeatId::One || !(7_500..=7_650).contains(&execution.0) {
++        return;
++    }
++    TRACE.with(|trace| {
++        if let Some(trace) = trace.borrow_mut().as_mut() {
++            trace.roots.push(CorridorMovementRoot {
++                execution,
++                direction,
++                result: result.map(|completed| completed.map(|completed| completed.selected)),
++                score: result
++                    .ok()
++                    .flatten()
++                    .map(|completed| super::scoring::score_diagnostic(completed.score)),
++            });
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/corridor_exit_trial.rs
+@@ -0,0 +1,141 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, Intent, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
++
++const EXECUTION: Tick = Tick(7_558);
++const END_WEST: Tick = Tick(7_579);
++const HAZARD_END: Tick = Tick(7_591);
++const START: Position = Position { x: 7_680, y: 5_547 };
++
++#[derive(Clone, Copy, Debug)]
++pub struct CorridorExitTrialWitness {
++    pub execution: Tick,
++    pub west_until: Tick,
++    pub proved_until: Tick,
++    pub result: Result<Proposal, NoPlan>,
++    pub work: u32,
++    pub model_updates: u32,
++    pub original: EscapeContinuation,
++}
++
++thread_local! {
++    static TRIAL: RefCell<Option<Option<CorridorExitTrialWitness>>> = const { RefCell::new(None) };
++}
++
++pub fn with_map31_corridor_exit_trial<T>(
++    run: impl FnOnce() -> T,
++) -> (T, Option<CorridorExitTrialWitness>) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            TRIAL.with(|trial| *trial.borrow_mut() = None);
++        }
++    }
++    TRIAL.with(|trial| assert!(trial.borrow_mut().replace(None).is_none()));
++    let _reset = Reset;
++    let result = run();
++    (
++        result,
++        TRIAL.with(|trial| trial.borrow_mut().take().unwrap()),
++    )
++}
++
++pub(super) fn renew(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> (Result<Proposal, NoPlan>, EscapeContinuation, bool) {
++    let ordinary = super::recovery::search_continuation(
++        observation,
++        scene,
++        active,
++        execution,
++        work,
++        diagnostics,
++    );
++    if !(execution == EXECUTION
++        && TRIAL.with(|trial| matches!(*trial.borrow(), Some(None)))
++        && eligible(observation, scene, active)
++        && ordinary.is_ok_and(|proposal| proposal.intent == Intent::moving(Direction::South)))
++    {
++        return (ordinary, active, false);
++    }
++    let west = EscapeContinuation {
++        started_at: execution,
++        root: Direction::West,
++        turn: Direction::West,
++        switch_at: END_WEST,
++        end_at: END_WEST,
++        initial_residual: scene.residual,
++        ..active
++    };
++    let before = work.spent();
++    let mut trial_diagnostics = Diagnostics::default();
++    let result = super::recovery::search_continuation(
++        observation,
++        scene,
++        west,
++        execution,
++        work,
++        &mut trial_diagnostics,
++    );
++    TRIAL.with(|trial| {
++        *trial.borrow_mut().as_mut().unwrap() = Some(CorridorExitTrialWitness {
++            execution,
++            west_until: END_WEST,
++            proved_until: west.retire_at,
++            result,
++            work: work.spent().saturating_sub(before),
++            model_updates: trial_diagnostics.model_updates,
++            original: active,
++        });
++    });
++    diagnostics.model_updates = diagnostics
++        .model_updates
++        .saturating_add(trial_diagnostics.model_updates);
++    diagnostics.unsupported_branches = diagnostics
++        .unsupported_branches
++        .saturating_add(trial_diagnostics.unsupported_branches);
++    diagnostics.completed_candidates = diagnostics
++        .completed_candidates
++        .saturating_add(trial_diagnostics.completed_candidates);
++    if result.is_ok() {
++        (result, west, true)
++    } else {
++        (ordinary, active, false)
++    }
++}
++
++fn eligible(observation: &Observation, scene: &TacticalScene, active: EscapeContinuation) -> bool {
++    let parts = observation.parts();
++    parts.tick == Tick(EXECUTION.0 - 1)
++        && parts.recipient == SeatId::One
++        && scene.own.id == EntityId(1)
++        && scene.own.position == START
++        && scene.own.heading == Direction::South
++        && active.retire_at == HAZARD_END
++        && active.owner == EntityId(2)
++        && active.bomb_cell == CellId::new(9, 6)
++        && active.bomb_range == 2
++        && active.placed_at == Tick(7_381)
++        && active.started_at == Tick(7_516)
++        && active.initial_residual == 0
++        && active.observed_bomb == Some(EntityId(71))
++        && active.root == Direction::South
++        && active.turn == Direction::South
++        && active.switch_at == Tick(7_592)
++        && active.end_at == Tick(7_592)
++        && active.expected_detonation.is_none()
++        && active.speed == scene.own.speed
++        && parts.flames.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if matches!(bombs.as_slice(), [bomb]
++            if bomb.id == EntityId(71) && bomb.owner == EntityId(2) && bomb.cell == CellId::new(9, 6)
++                && bomb.trigger == (ObservedBombTrigger::Timed { remaining_ticks: 4, paused: false })))
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -9,0 +10,2 @@
++pub(super) mod corridor_exit_trace;
++mod corridor_exit_trial;
+@@ -70,0 +73,4 @@
++pub use corridor_exit_trace::{CorridorExitTrace, with_map31_corridor_exit_trace};
++#[doc(hidden)]
++pub use corridor_exit_trial::{CorridorExitTrialWitness, with_map31_corridor_exit_trial};
++#[doc(hidden)]
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -31 +31 @@
+-        match evaluate_root(
++        let result = evaluate_root(
+@@ -43 +43,3 @@
+-        ) {
++        );
++        super::corridor_exit_trace::root(observation, execution_tick, program, result);
++        match result {
+--- a/core/src/cpu/experimental/scenario_build.rs
++++ b/core/src/cpu/experimental/scenario_build.rs
+@@ -73 +73 @@
+-    .map_err(map_forecast)
++    .map_err(|error| map_forecast(observation, placements, false, error))
+@@ -98 +98 @@
+-    .map_err(map_forecast)
++    .map_err(|error| map_forecast(observation, placements, true, error))
+@@ -108 +108,9 @@
+-fn map_forecast(error: ForecastFailure) -> NoPlan {
++fn map_forecast(
++    observation: &Observation,
++    placements: &[HypotheticalPlacement],
++    owned: bool,
++    error: ForecastFailure,
++) -> NoPlan {
++    if placements.is_empty() {
++        super::corridor_exit_trace::forecast_failed(observation, owned, error);
++    }
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -3,0 +4 @@
++use super::corridor_exit_trial::renew;
+@@ -8 +8,0 @@
+-use super::recovery::search_continuation;
+@@ -45 +45 @@
+-        let proposal = search_continuation(
++        let (proposal, continuation, changed) = renew(
+@@ -72 +72 @@
+-        if let Ok(renewed) = proposal
++        if let Some(renewed) = proposal.ok().filter(|_| !changed)
+@@ -90 +90 @@
+-        if proposal.is_ok()
++        if proposal.ok().is_some_and(|_| !changed)
+--- a/core/src/cpu/forecast/scenario_input.rs
++++ b/core/src/cpu/forecast/scenario_input.rs
+@@ -131,0 +132,11 @@
++        let rejects_overlap =
++            !overlaps.is_empty() && !owned_overlap_allowed && !rival_overlap_allowed;
++        #[cfg(feature = "cpu-experiments")]
++        if rejects_overlap {
++            crate::cpu::experimental::corridor_exit_trace::rejected_overlap(
++                observation,
++                bomb.id,
++                bomb.owner,
++                &overlaps,
++            );
++        }
+@@ -142 +153 @@
+-            || (!overlaps.is_empty() && !owned_overlap_allowed && !rival_overlap_allowed)
++            || rejects_overlap
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_diagnostics.rs
+@@ -93 +93 @@
+-            limit: limit.clamp(1, 80),
++            limit: limit.clamp(1, 128),
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -18,0 +19,4 @@
++#[path = "cpu_challenger_league_map31_corridor_exit_diagnostic_tests.rs"]
++mod map31_corridor_exit_diagnostic_tests;
++#[path = "cpu_challenger_league_map31_corridor_exit_west_tests.rs"]
++mod map31_corridor_exit_west_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map31_corridor_exit_diagnostic_tests.rs
+@@ -0,0 +1,182 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        BreachAdvanceArm, CorridorExitTrace, CorridorPlantWitness, with_breach_advance,
++        with_map31_corridor_exit_trace, with_map31_corridor_plant_review,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport, map41_survival_capture, map41_survival_tests,
++    move_progress_development_tests, runtime,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++#[path = "cpu_challenger_league_map31_corridor_exit_projection.rs"]
++mod projection;
++
++const INTERVENTION: u64 = 7_600;
++const WINDOW_START: u64 = 7_500;
++const WINDOW_END: u64 = 7_798;
++const DIAGNOSTIC_LIMIT: usize = 128;
++const HAZARD_TAIL_STEPS: usize = 320;
++const CONTROL_FINGERPRINT: &str = "200bf3fad0e7eb29";
++const OMITTED_FINGERPRINT: &str = "b413e8b2270d1a1b";
++
++struct Captured {
++    report: LeagueReport,
++    native: map41_survival_capture::Map41SurvivalCapture,
++    commands: Vec<map41_survival_tests::CommandWitness>,
++    witness: Option<CorridorPlantWitness>,
++    exit_trace: CorridorExitTrace,
++}
++
++#[test]
++#[ignore = "opt-in map31 corridor-exit trajectory diagnostic"]
++fn selected_map31_corridor_exit_trajectory_diagnostic() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let control = capture(simulation_seed, false);
++    let omitted = capture(simulation_seed, true);
++    assert_capture(&control, CONTROL_FINGERPRINT);
++    assert_capture(&omitted, OMITTED_FINGERPRINT);
++    assert_eq!(admission(&control, INTERVENTION)["manual"], "Bomb");
++    assert!(admission(&omitted, INTERVENTION)["manual"].is_null());
++    let witness = omitted.witness.as_ref().expect("matched omitted plant");
++    assert_eq!(witness.execution.0, INTERVENTION);
++    assert!(witness.replacement_applied);
++    assert!(projection::diagnostics_cover(
++        &control,
++        WINDOW_START,
++        WINDOW_END
++    ));
++    assert!(projection::diagnostics_cover(
++        &omitted,
++        WINDOW_START,
++        WINDOW_END
++    ));
++    assert!(!projection::corridor_terrain(&control, WINDOW_START, WINDOW_END).is_empty());
++    assert!(!projection::corridor_terrain(&omitted, WINDOW_START, WINDOW_END).is_empty());
++    emit(simulation_seed, "ORIGINAL_RECOMPUTE", &control);
++    emit(simulation_seed, "OMITTED_PLANT", &omitted);
++}
++
++fn capture(simulation_seed: u8, omit_plant: bool) -> Captured {
++    let case = league_case(simulation_seed);
++    let ((base, witness), exit_trace) = with_map31_corridor_exit_trace(|| {
++        if omit_plant {
++            with_map31_corridor_plant_review(|| capture_recompute(case))
++        } else {
++            (capture_recompute(case), None)
++        }
++    });
++    let (((report, native), commands), _breach) = base;
++    Captured {
++        report: report.expect("frozen corridor-exit diagnostic replay"),
++        native,
++        commands,
++        witness,
++        exit_trace,
++    }
++}
++
++fn capture_recompute(
++    case: LeagueCase,
++) -> (
++    (
++        (
++            Result<LeagueReport, String>,
++            map41_survival_capture::Map41SurvivalCapture,
++        ),
++        Vec<map41_survival_tests::CommandWitness>,
++    ),
++    grenadiers_core::cpu::experimental::BreachAdvanceSummary,
++) {
++    with_breach_advance(BreachAdvanceArm::Recompute, || {
++        map41_survival_tests::capture_commands(SeatId::One, true, || {
++            map41_survival_capture::capture_blocks_with_hazard_tail(
++                SeatId::One,
++                HAZARD_TAIL_STEPS,
++                || {
++                    with_strongest(|| {
++                        runtime::run(case, LEAGUE_UPDATE_CAP, Some(DIAGNOSTIC_LIMIT), true)
++                    })
++                    .0
++                },
++            )
++        })
++    })
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map31-corridor-exit-diagnostic",
++        arena_seed: 31,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++    }
++}
++
++fn assert_capture(captured: &Captured, fingerprint: &str) {
++    move_progress_development_tests::assert_ordinary(&captured.report);
++    assert!(captured.report.shadow_exact && captured.report.replay_exact);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++    assert_eq!(captured.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(
++        captured.native.steps.len() as u64,
++        captured.report.running_updates
++    );
++    assert_eq!(
++        captured.commands.len() as u64,
++        captured.report.sides[SeatId::One.index()].decisions,
++    );
++    assert!(captured.commands.iter().all(|row| row.admission_recorded()));
++    assert!(captured.native.hazard_tail.first().unwrap().tick <= WINDOW_START);
++    assert_eq!(
++        captured.native.hazard_tail.last().unwrap().tick,
++        captured.native.steps.last().unwrap().tick,
++    );
++}
++
++fn admission(captured: &Captured, execution: u64) -> serde_json::Value {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["selected"]["executionTick"] == execution)
++        .expect("ordinary intervention admission")
++        .clone()
++}
++
++fn emit(simulation_seed: u8, label: &str, captured: &Captured) {
++    println!(
++        "GRENADIERS_CPU_MAP31_SEED{simulation_seed}_CORRIDOR_EXIT_{label}={}",
++        json!({
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "admission7600": admission(captured, INTERVENTION),
++            "witness": captured.witness.as_ref().map(|witness| format!("{witness:?}")),
++            "exitTrace": format!("{:?}", captured.exit_trace),
++            "timeline": projection::timeline(captured, WINDOW_START, WINDOW_END),
++            "commands": projection::commands(captured, WINDOW_START, WINDOW_END),
++            "corridorTerrain": projection::corridor_terrain(captured, WINDOW_START, WINDOW_END),
++        })
++    );
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map31_corridor_exit_projection.rs
+@@ -0,0 +1,189 @@
++use std::collections::BTreeMap;
++
++use serde_json::{Value, json};
++
++use super::Captured;
++
++pub(super) fn timeline(captured: &Captured, start: u64, end: u64) -> Vec<Value> {
++    let mut previous_actors = None;
++    let mut previous_tiles = None;
++    let mut rows = Vec::new();
++    for step in captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++    {
++        let tile_state = tile_state(captured, step.tick);
++        let actor_changed = previous_actors != Some(step.actors);
++        let tile_changed = previous_tiles.as_ref() != Some(&tile_state);
++        let removed = captured
++            .native
++            .removed_soft_cells
++            .iter()
++            .filter(|row| row.tick == step.tick && corridor(row.cell))
++            .collect::<Vec<_>>();
++        if actor_changed || tile_changed || !step.events.is_empty() || !removed.is_empty() {
++            rows.push(json!({
++                "tick": step.tick,
++                "actors": step.actors,
++                "events": step.events,
++                "tiles": tile_state.clone(),
++                "removedSoftCells": removed,
++            }));
++        }
++        previous_actors = Some(step.actors);
++        previous_tiles = Some(tile_state);
++    }
++    rows
++}
++
++fn tile_state(captured: &Captured, tick: u64) -> Value {
++    let hazard = captured
++        .native
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick == tick);
++    json!({
++        "bombs": hazard.map(|row| row.bombs.iter().filter(|bomb| corridor(bomb.cell)).collect::<Vec<_>>()),
++        "flames": hazard.map(|row| row.flames.iter().filter(|flame| corridor(flame.cell)).collect::<Vec<_>>()),
++    })
++}
++
++pub(super) fn commands(captured: &Captured, start: u64, end: u64) -> Vec<Value> {
++    let command_rows = serde_json::to_value(&captured.commands).unwrap();
++    let diagnostic_rows = captured
++        .report
++        .decision_diagnostics
++        .as_ref()
++        .and_then(|rows| serde_json::to_value(rows).ok())
++        .unwrap_or_else(|| Value::Array(Vec::new()));
++    command_rows
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter_map(|command| {
++            let observed = command["observedTick"].as_u64()?;
++            let execution = command["selected"]["executionTick"]
++                .as_u64()
++                .unwrap_or(observed + 1);
++            if !(start..=end).contains(&execution) {
++                return None;
++            }
++            let diagnostic = diagnostic_rows
++                .as_array()
++                .unwrap()
++                .iter()
++                .find(|row| row["observedTick"] == observed);
++            let observed_actor = actor_at(captured, observed);
++            Some(json!({
++                "observed": observed,
++                "execution": execution,
++                "observedPosition": observed_actor,
++                "adjacentDirectionCell": adjacent_direction_cell(command, observed_actor.and_then(|actor| actor.cell)),
++                "actualAtExecution": actor_at(captured, execution),
++                "movement": command["movement"],
++                "manual": command["manual"],
++                "movementAccepted": command["movementAccepted"],
++                "bombAccepted": command["bombAccepted"],
++                "visibleBombs": diagnostic.map(|row| &row["visibleBombs"]),
++                "refusal": command["refusal"],
++                "reason": diagnostic.map(|row| &row["refusal"]),
++                "continuation": diagnostic.map(|row| &row["continuation"]),
++                "selected": command["selected"],
++                "core": command["core"],
++            }))
++        })
++        .collect()
++}
++
++fn actor_at(
++    captured: &Captured,
++    tick: u64,
++) -> Option<super::super::super::map41_survival_capture::Map41Actor> {
++    captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == tick)
++        .map(|step| step.actors[0])
++}
++
++fn adjacent_direction_cell(command: &Value, cell: Option<[u16; 2]>) -> Option<Value> {
++    let [mut column, mut row] = cell?;
++    match command["selected"]["movement"].as_str()? {
++        "north" => row = row.saturating_sub(1),
++        "south" => row = row.saturating_add(1),
++        "west" => column = column.saturating_sub(1),
++        "east" => column = column.saturating_add(1),
++        "stop" => {}
++        _ => return None,
++    }
++    Some(
++        json!({"cell": [column, row], "basis": "selected direction only; not a solver prediction"}),
++    )
++}
++
++pub(super) fn diagnostics_cover(captured: &Captured, start: u64, end: u64) -> bool {
++    let diagnostics = captured
++        .report
++        .decision_diagnostics
++        .as_ref()
++        .and_then(|rows| serde_json::to_value(rows).ok())
++        .and_then(|rows| rows.as_array().cloned())
++        .unwrap_or_default();
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    commands.as_array().unwrap().iter().all(|command| {
++        let Some(observed) = command["observedTick"].as_u64() else {
++            return false;
++        };
++        let execution = command["selected"]["executionTick"]
++            .as_u64()
++            .unwrap_or(observed + 1);
++        !(start..=end).contains(&execution)
++            || diagnostics
++                .iter()
++                .any(|row| row["observedTick"] == observed)
++    })
++}
++
++pub(super) fn corridor_terrain(captured: &Captured, start: u64, end: u64) -> Vec<Value> {
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let mut terrain = BTreeMap::<(u64, u64), Value>::new();
++    for command in commands.as_array().unwrap() {
++        let Some(observed) = command["observedTick"].as_u64() else {
++            continue;
++        };
++        if !(start.saturating_sub(1)..=end).contains(&observed) {
++            continue;
++        }
++        let Some(scene) = command["scene"].as_array() else {
++            continue;
++        };
++        for value in scene {
++            let Some(cell) = value["cell"].as_array() else {
++                continue;
++            };
++            let Some(column) = cell[0].as_u64() else {
++                continue;
++            };
++            let Some(row) = cell[1].as_u64() else {
++                continue;
++            };
++            if corridor_u64([column, row]) {
++                terrain
++                    .entry((column, row))
++                    .or_insert_with(|| json!({"cell": [column, row], "terrain": value["terrain"]}));
++            }
++        }
++    }
++    terrain.into_values().collect()
++}
++
++fn corridor(cell: [u16; 2]) -> bool {
++    (5..=9).contains(&cell[0]) && (4..=9).contains(&cell[1])
++}
++
++fn corridor_u64(cell: [u64; 2]) -> bool {
++    (5..=9).contains(&cell[0]) && (4..=9).contains(&cell[1])
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map31_corridor_exit_west_summary.rs
+@@ -0,0 +1,151 @@
++use grenadiers_core::game::SeatId;
++use serde_json::{Value, json};
++
++use super::{Captured, EXECUTION};
++
++const SAMPLE_TICKS: [u64; 6] = [7_561, 7_570, 7_591, 7_618, 7_780, 7_798];
++const FULL_FOOTPRINT_WEST_X: i32 = 6_848;
++
++pub(super) fn admission(captured: &Captured, execution: u64) -> Value {
++    admission_optional(captured, execution).expect("focal command at trial execution")
++}
++
++pub(super) fn admission_optional(captured: &Captured, execution: u64) -> Option<Value> {
++    serde_json::to_value(&captured.commands)
++        .ok()?
++        .as_array()?
++        .iter()
++        .find(|row| {
++            row["selected"]["executionTick"]
++                .as_u64()
++                .unwrap_or_else(|| row["observedTick"].as_u64().unwrap() + 1)
++                == execution
++        })
++        .cloned()
++}
++
++pub(super) fn admissions(captured: &Captured, first: u64, last: u64) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            let execution = row["selected"]["executionTick"]
++                .as_u64()
++                .unwrap_or_else(|| row["observedTick"].as_u64().unwrap() + 1);
++            (first..=last).contains(&execution)
++        })
++        .cloned()
++        .collect()
++}
++
++pub(super) fn first_out(
++    captured: &Captured,
++) -> Option<(u64, super::super::super::map41_survival_capture::Map41Actor)> {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= EXECUTION)
++        .find(|step| {
++            let actor = step.actors[SeatId::One.index()];
++            actor.alive && actor.x <= FULL_FOOTPRINT_WEST_X
++        })
++        .map(|step| (step.tick, step.actors[SeatId::One.index()]))
++}
++
++pub(super) fn trajectory(captured: &Captured) -> Value {
++    let first_out = first_out(captured).map(|(tick, actor)| json!({"tick": tick, "actor": actor}));
++    let samples = SAMPLE_TICKS
++        .iter()
++        .map(|tick| {
++            let step = captured.native.steps.iter().find(|step| step.tick == *tick);
++            json!({
++                "tick": tick,
++                "actors": step.map(|step| step.actors),
++                "events": step.map(|step| &step.events),
++            })
++        })
++        .collect::<Vec<_>>();
++    let bomb_timeline = bomb_timeline(captured);
++    let terminal = captured.native.steps.last();
++    json!({
++        "firstFullFootprintWestOfColumn7": first_out,
++        "samples": samples,
++        "bombTimelineNearTrap": bomb_timeline,
++        "finalTick": terminal.map(|step| step.tick),
++        "terminalEvents": terminal.map(|step| &step.events),
++        "focalStatus": terminal.map(|step| step.actors[SeatId::One.index()]),
++        "rivalStatus": terminal.map(|step| step.actors[SeatId::Two.index()]),
++    })
++}
++
++pub(super) fn bomb_timeline(captured: &Captured) -> Vec<Value> {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (EXECUTION..=7_798).contains(&step.tick))
++        .flat_map(|step| step.events.iter())
++        .filter(|event| matches!(event.kind, "bombPlaced" | "bombDetonated"))
++        .filter_map(|event| event.bomb.as_ref().map(|bomb| (event, bomb)))
++        .filter(|(_, bomb)| (6..=8).contains(&bomb.cell[0]) && (4..=8).contains(&bomb.cell[1]))
++        .map(|(event, bomb)| {
++            json!({
++                "tick": event.tick,
++                "kind": event.kind,
++                "owner": bomb.owner,
++                "cell": bomb.cell,
++                "range": bomb.range,
++            })
++        })
++        .collect()
++}
++
++pub(super) fn divergence(control: &Captured, trial: &Captured) -> Value {
++    let (step, input) = divergence_ticks(control, trial);
++    json!({"stepTick": step, "inputDrainTick": input})
++}
++
++pub(super) fn divergence_ticks(control: &Captured, trial: &Captured) -> (Option<u64>, Option<u64>) {
++    let step = control
++        .native
++        .steps
++        .iter()
++        .zip(&trial.native.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick))
++        .or_else(|| tail_step(control, trial));
++    let input = control
++        .native
++        .inputs
++        .iter()
++        .zip(&trial.native.inputs)
++        .find_map(|(left, right)| (left != right).then_some(left.drained_at_tick))
++        .or_else(|| tail_input(control, trial));
++    (step, input)
++}
++
++fn tail_step(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.steps.len() != trial.native.steps.len()).then(|| {
++        control
++            .native
++            .steps
++            .get(trial.native.steps.len())
++            .or_else(|| trial.native.steps.get(control.native.steps.len()))
++            .unwrap()
++            .tick
++    })
++}
++
++fn tail_input(control: &Captured, trial: &Captured) -> Option<u64> {
++    (control.native.inputs.len() != trial.native.inputs.len()).then(|| {
++        control
++            .native
++            .inputs
++            .get(trial.native.inputs.len())
++            .or_else(|| trial.native.inputs.get(control.native.inputs.len()))
++            .unwrap()
++            .drained_at_tick
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map31_corridor_exit_west_tests.rs
+@@ -0,0 +1,280 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        BreachAdvanceArm, CorridorExitTrace, CorridorExitTrialWitness, CorridorPlantWitness,
++        with_breach_advance, with_map31_corridor_exit_trace, with_map31_corridor_exit_trial,
++        with_map31_corridor_plant_review,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport, map41_survival_capture, map41_survival_tests,
++    move_progress_development_tests, run,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++#[path = "cpu_challenger_league_map31_corridor_exit_west_summary.rs"]
++mod summary;
++
++const EXECUTION: u64 = 7_558;
++const PREFIX_LAST: u64 = 7_557;
++const HAZARD_TAIL_STEPS: usize = 320;
++const CONTROL_FINGERPRINT: &str = "200bf3fad0e7eb29";
++const OMITTED_FINGERPRINT: &str = "b413e8b2270d1a1b";
++const WEST_FINGERPRINT: &str = "1a3c24a0d1e07dca";
++
++#[derive(Clone, Copy)]
++enum Arm {
++    Original,
++    OmittedPlant,
++    West,
++}
++
++struct Captured {
++    report: LeagueReport,
++    native: map41_survival_capture::Map41SurvivalCapture,
++    commands: Vec<map41_survival_tests::CommandWitness>,
++    plant_witness: Option<CorridorPlantWitness>,
++    west_witness: Option<CorridorExitTrialWitness>,
++    exit_trace: CorridorExitTrace,
++}
++
++#[test]
++#[ignore = "opt-in map31 corridor-exit West native trial"]
++fn selected_map31_corridor_exit_west_native() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let original = capture(simulation_seed, Arm::Original);
++    let omitted = capture(simulation_seed, Arm::OmittedPlant);
++    let west = capture(simulation_seed, Arm::West);
++    emit(simulation_seed, "ORIGINAL_RECOMPUTE", &original, None);
++    emit(simulation_seed, "OMITTED_PLANT", &omitted, None);
++    emit(simulation_seed, "WEST_TRIAL", &west, Some(&original));
++    assert_capture(&original);
++    assert_capture(&omitted);
++    assert_capture(&west);
++    assert_eq!(
++        original.report.physical_subset_fingerprint,
++        CONTROL_FINGERPRINT
++    );
++    assert_eq!(
++        omitted.report.physical_subset_fingerprint,
++        OMITTED_FINGERPRINT
++    );
++    assert_prefix(&original, &west);
++    assert_west_success(&original, &west);
++}
++
++fn capture(simulation_seed: u8, arm: Arm) -> Captured {
++    let case = league_case(simulation_seed);
++    let (((base, plant_witness), west_witness), exit_trace) =
++        with_map31_corridor_exit_trace(|| match arm {
++            Arm::Original => ((capture_recompute(case), None), None),
++            Arm::OmittedPlant => (
++                with_map31_corridor_plant_review(|| capture_recompute(case)),
++                None,
++            ),
++            Arm::West => with_map31_corridor_exit_trial(|| (capture_recompute(case), None)),
++        });
++    let (((report, native), commands), _breach) = base;
++    Captured {
++        report: report.expect("frozen corridor-exit West replay"),
++        native,
++        commands,
++        plant_witness,
++        west_witness,
++        exit_trace,
++    }
++}
++
++fn capture_recompute(
++    case: LeagueCase,
++) -> (
++    (
++        (
++            Result<LeagueReport, String>,
++            map41_survival_capture::Map41SurvivalCapture,
++        ),
++        Vec<map41_survival_tests::CommandWitness>,
++    ),
++    grenadiers_core::cpu::experimental::BreachAdvanceSummary,
++) {
++    with_breach_advance(BreachAdvanceArm::Recompute, || {
++        map41_survival_tests::capture_commands(SeatId::One, false, || {
++            map41_survival_capture::capture_blocks_with_hazard_tail(
++                SeatId::One,
++                HAZARD_TAIL_STEPS,
++                || with_strongest(|| run(case, LEAGUE_UPDATE_CAP)).0,
++            )
++        })
++    })
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map31-corridor-exit-west",
++        arena_seed: 31,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++    }
++}
++
++fn assert_capture(captured: &Captured) {
++    move_progress_development_tests::assert_ordinary(&captured.report);
++    assert!(captured.report.shadow_exact && captured.report.replay_exact);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++    assert_eq!(
++        captured.native.steps.len() as u64,
++        captured.report.running_updates
++    );
++    assert_eq!(
++        captured.commands.len() as u64,
++        captured.report.sides[SeatId::One.index()].decisions,
++    );
++    assert!(captured.commands.iter().all(|row| row.admission_recorded()));
++}
++
++fn assert_prefix(control: &Captured, trial: &Captured) {
++    assert_eq!(
++        control
++            .native
++            .steps
++            .iter()
++            .take_while(|row| row.tick <= PREFIX_LAST)
++            .collect::<Vec<_>>(),
++        trial
++            .native
++            .steps
++            .iter()
++            .take_while(|row| row.tick <= PREFIX_LAST)
++            .collect::<Vec<_>>(),
++    );
++    fn inputs(capture: &Captured) -> impl Iterator<Item = &map41_survival_capture::Map41Input> {
++        capture
++            .native
++            .inputs
++            .iter()
++            .take_while(|row| row.drained_at_tick + 1 <= PREFIX_LAST)
++    }
++    assert!(inputs(control).eq(inputs(trial)));
++}
++
++fn assert_west_success(control: &Captured, captured: &Captured) {
++    let witness = captured.west_witness.as_ref().expect("matched West trial");
++    assert!(witness.result.is_ok());
++    assert_eq!(witness.execution.0, EXECUTION);
++    assert_eq!((witness.work, witness.model_updates), (4_524, 71));
++    assert_eq!(
++        (witness.west_until.0, witness.proved_until.0),
++        (7_579, 7_591)
++    );
++    for execution in [7_558, 7_561, 7_564, 7_567, 7_570, 7_573, 7_576] {
++        assert_west_admission(captured, execution);
++    }
++    let stop = summary::admission(captured, 7_579);
++    assert_eq!(stop["movement"], "Stop");
++    assert_eq!(stop["movementAccepted"], true);
++    assert_eq!(
++        summary::divergence_ticks(control, captured),
++        (Some(7_559), Some(7_557))
++    );
++    let (tick, actor) = summary::first_out(captured).expect("West footprint exit");
++    assert_eq!(
++        (tick, actor.cell, actor.x, actor.y),
++        (7_575, Some([6, 5]), 6_843, 5_632)
++    );
++    assert_eq!(captured.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(captured.report.running_updates, 7_594);
++    assert_eq!(
++        captured.report.physical_subset_fingerprint,
++        WEST_FINGERPRINT
++    );
++    let at_7618 = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == 7_618)
++        .unwrap();
++    assert!(at_7618.actors.iter().all(|actor| actor.alive));
++    let bombs = summary::bomb_timeline(captured);
++    let focal_id = captured.native.steps.first().unwrap().actors[SeatId::One.index()].id;
++    assert_eq!(bombs.len(), 2);
++    assert_eq!(
++        (
++            bombs[0]["kind"].as_str(),
++            bombs[0]["tick"].as_u64(),
++            &bombs[0]["cell"]
++        ),
++        (Some("bombPlaced"), Some(7_594), &json!([6, 5]))
++    );
++    assert_eq!(
++        (
++            bombs[1]["kind"].as_str(),
++            bombs[1]["tick"].as_u64(),
++            &bombs[1]["cell"]
++        ),
++        (Some("bombDetonated"), Some(7_774), &json!([6, 5]))
++    );
++    assert!(
++        bombs
++            .iter()
++            .all(|bomb| bomb["owner"].as_u64() == Some(u64::from(focal_id)))
++    );
++    let terminal = captured.native.steps.last().unwrap();
++    assert_eq!(terminal.tick, 7_774);
++    assert!(terminal.actors[SeatId::One.index()].alive);
++    assert!(!terminal.actors[SeatId::Two.index()].alive);
++}
++
++fn assert_west_admission(captured: &Captured, execution: u64) {
++    let admission = summary::admission(captured, execution);
++    assert!(admission["refusal"].is_null());
++    assert_eq!(admission["movement"], "Direction(West)");
++    assert_eq!(admission["movementAccepted"], true);
++    assert!(admission["manual"].is_null());
++    assert_eq!(admission["bombAccepted"], false);
++}
++
++fn emit(simulation_seed: u8, label: &str, captured: &Captured, basis: Option<&Captured>) {
++    println!(
++        "GRENADIERS_CPU_MAP31_SEED{simulation_seed}_CORRIDOR_EXIT_WEST_{label}={}",
++        json!({
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "admission7558": summary::admission_optional(captured, EXECUTION),
++            "admissions7558Through7591": summary::admissions(captured, EXECUTION, 7_591),
++            "plantWitness": captured.plant_witness.as_ref().map(|value| format!("{value:?}")),
++            "westWitness": captured.west_witness.as_ref().map(|value| format!("{value:?}")),
++            "westCue": captured.west_witness.as_ref().map(|value| json!({
++                "execution": value.execution.0,
++                "westUntil": value.west_until.0,
++                "provedUntil": value.proved_until.0,
++                "result": format!("{:?}", value.result),
++                "work": value.work,
++                "modelUpdates": value.model_updates,
++            })),
++            "exitTrace": format!("{:?}", captured.exit_trace),
++            "trajectory": summary::trajectory(captured),
++            "firstDivergence": basis.map(|basis| summary::divergence(basis, captured)),
++            "controllerWork": captured.report.sides[SeatId::One.index()].controller_work,
++            "queueWork": captured.report.queue.work,
++            "stationarity": captured.report.sides[SeatId::One.index()].finite_wait_metrics,
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -107,0 +108 @@
++    hazard_tail_steps: usize,
+@@ -112 +113 @@
+-    fn new(focal_seat: SeatId, capture_blocks: bool) -> Self {
++    fn new(focal_seat: SeatId, capture_blocks: bool, hazard_tail_steps: usize) -> Self {
+@@ -120,0 +122 @@
++            hazard_tail_steps,
+@@ -142 +144 @@
+-    capture_inner(focal_seat, false, operation)
++    capture_inner(focal_seat, false, HAZARD_TAIL_STEPS, operation)
+@@ -149 +151,9 @@
+-    capture_inner(focal_seat, true, operation)
++    capture_inner(focal_seat, true, HAZARD_TAIL_STEPS, operation)
++}
++
++pub(super) fn capture_blocks_with_hazard_tail<T>(
++    focal_seat: SeatId,
++    hazard_tail_steps: usize,
++    operation: impl FnOnce() -> T,
++) -> (T, Map41SurvivalCapture) {
++    capture_inner(focal_seat, true, hazard_tail_steps, operation)
+@@ -154,0 +165 @@
++    hazard_tail_steps: usize,
+@@ -163 +174,2 @@
+-        *capture = Some(Capture::new(focal_seat, capture_blocks));
++        assert!((1..=MAX_STEPS).contains(&hazard_tail_steps));
++        *capture = Some(Capture::new(focal_seat, capture_blocks, hazard_tail_steps));
+@@ -257 +269 @@
+-        if capture.hazard_tail.len() == HAZARD_TAIL_STEPS {
++        if capture.hazard_tail.len() == capture.hazard_tail_steps {

@@ -96,7 +96,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     restores the escape through two or three independently validated misses.
     The [occupied mailbox comparison](docs/history/cpu-search-renewal-occupied-mailbox-2026-12-13.md)
     preserves the exact escape across two cadences while one cancelled job still holds
-    the worker slot. Repeat paced load against the combined option before judging its cost.
+    the worker slot. The [repeated load comparison](docs/history/cpu-search-renewal-repeated-load-2026-12-13.md)
+    sees variable misses and no queue denials or occupied mailbox publications. Separate
+    missed-job timing from timely results and compare synchronized and independently phased rooms.
     Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.

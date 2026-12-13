@@ -66,6 +66,9 @@ The [consecutive renewal comparison](../history/cpu-search-renewal-consecutive-2
 tests whether two or three fresh checks preserve the same escape under repeated misses.
 The [occupied mailbox comparison](../history/cpu-search-renewal-occupied-mailbox-2026-12-13.md)
 keeps the previous cancelled job pending while two fresh owner-only renewals are admitted.
+The [repeated load comparison](../history/cpu-search-renewal-repeated-load-2026-12-13.md)
+samples three fresh eight-room processes per renewal mode. Queue and worker timing still
+describe timely results, and each cohort starts on one synchronized clock.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

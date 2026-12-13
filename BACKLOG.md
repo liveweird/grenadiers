@@ -35,6 +35,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     has 59 points from 96 cases versus 58 for authentic Hard70. The paired map interval
     crosses zero and the gain is below the promotion threshold. Prioritize converting
     safe draws into wins, especially the six distinct Reactive matchups that Hard70 wins.
+    The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
+    North/South loop at a reached frontier. Require productive movement from the fair
+    view and preserve ordinary safe bombing choices.
   - Use the [56-point side-exit screen](docs/history/cpu-connectivity-development-2026-12-13.md)
     as the safer development control. The [optimized structural candidate](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     scores 59 out of 96 versus 52 for retained Search. Its map-clustered interval includes
@@ -45,6 +48,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     lowers stationary time and trades four map-43 wins for four map-37 wins under paired
     seed labels. The [first-choice audit](docs/history/cpu-map17-structural-stalls-2026-12-13.md#first-sideways-choices-in-the-gains-and-regressions)
     reproduces useful early movement and matching modeled endpoints in gains and regressions.
+    The [map-43 follow-up](docs/history/cpu-map17-structural-stalls-2026-12-13.md#map-43-wins-from-the-rivals-own-bombs)
+    traces both traded wins to rival self-eliminations after the matches diverge.
     Keep both variants as development comparisons. Preserve the [map-29 protected win](docs/history/cpu-map29-protected-2026-12-13.md),
     both map-41 recoveries ([Standard62](docs/history/cpu-map41-rival-stop-2026-12-12.md)
     and [Reactive](docs/history/cpu-map41-late-chain-2026-12-13.md)),

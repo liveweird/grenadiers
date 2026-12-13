@@ -307,3 +307,34 @@ in `target/cpu-lateral-ranking-audit/`.
 | Source proof | `e791fa29af4dce4f6b8b709e74f392e7aaf3d0d4733c86b4d5e3ab1cde3c4753` |
 | Native traces | `7b7d3cbd0938bdd4be082ef249326b896c168c7620019713cc7e36432fb41a72` |
 | Assessment | `f8cd490c66518391a13458539af0c68e34c3aec471c08dc77620335d7287bcb6` |
+
+## Map-43 wins from the rival's own bombs
+
+In both structural controls, the rival is killed by the bomb it planted.
+Against Hard70, the rival plants bomb 32 at `(11,5)` at tick 8275 and
+remains at `(10,5)` when it detonates at 8455. Against Standard62, the
+rival plants bomb 24 at `(9,5)` at 5428 and remains at `(9,7)` when it
+detonates at 5608. Search is away from both blast cells.
+
+The sideways cases have different physical trajectories and reach
+timeout. Both expose later clear lines to the rival from potential plant
+cells. At the later focal detonations checked, the rival is outside
+every blast. The visible geometry supports investigating pressure, while
+a forced win or a reusable change to side-route ranking remains unproven.
+
+Apply the [lost-wins audit delta](fixtures/retained-search-map43-lost-wins-audit.patch)
+after the [lateral ranking audit delta](fixtures/retained-search-lateral-ranking-audit.patch).
+It changes or adds four files and preserves 2,841 byte for byte. Build with
+Rust 1.99.1 and `cpu-experiments`. Resolve `selected_map43_lost_wins_audit`
+using `--list` and pass `--exact --ignored --nocapture`. The four reports
+match the saved ranking audit outside four elapsed fields. Every arm has
+ordinary admission and exact shadow and Replay43. Local evidence is in
+`target/cpu-map43-lost-wins-audit/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `506bc6257178cecd4fe89566a3fd7bef25ba8f2f61e9644c9237a4e3345e9eb9` |
+| Source proof | `ce914b02cfa43584381a743562900a411e7e671985a7d7dbb77a289f22e5a8ff` |
+| Cargo build | `a5acfd693f536a98ba5cceaaea3e28d6f017a81d5c7ba58b055708157f3d29b3` |
+| Native audit log | `f0d0793eb0d9f4da1599d9573f6b39d5f53598076e792f22920c62b1743ef115` |
+| Decisive windows and pressure summary | `cfae155e1f9c7c081dbc9406fc558d2526d450b4030ed89e4d0e60850935dc3b` |

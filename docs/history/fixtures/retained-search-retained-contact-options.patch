@@ -1,0 +1,160 @@
+--- a/core/src/cpu/experimental/lateral_candidates.rs
++++ b/core/src/cpu/experimental/lateral_candidates.rs
+@@ -12,0 +13 @@
++const RETAINED_CONTACT: [u64; 1] = [1_843];
+@@ -31,0 +33,9 @@
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub bends: Vec<LateralBendAttempt>,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralBendAttempt {
++    pub root: &'static str,
++    pub stage: &'static str,
+@@ -42,0 +53,10 @@
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub death: Option<LateralDeath>,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralDeath {
++    pub tick: u64,
++    pub position: [i32; 2],
++    pub cell: Option<[u16; 2]>,
+@@ -60,0 +81 @@
++    ticks: &'static [u64],
+@@ -78,0 +100,13 @@
++    operation: impl FnOnce() -> T,
++) -> (T, LateralCandidateCapture) {
++    capture_at(&TICKS, operation)
++}
++
++pub fn capture_retained_contact_candidates<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, LateralCandidateCapture) {
++    capture_at(&RETAINED_CONTACT, operation)
++}
++
++fn capture_at<T>(
++    ticks: &'static [u64],
+@@ -86 +120,4 @@
+-        *capture.borrow_mut() = Some(Capture::default());
++        *capture.borrow_mut() = Some(Capture {
++            ticks,
++            ..Capture::default()
++        });
+@@ -100,4 +137,4 @@
+-    if !TICKS.contains(&execution_tick.0) {
+-        return;
+-    }
+-    with_capture(|capture| {
++    with_capture(|capture| {
++        if !capture.ticks.contains(&execution_tick.0) {
++            return;
++        }
+@@ -114 +151,17 @@
+-        });
++            bends: Vec::new(),
++        });
++    });
++}
++
++pub(super) fn bend(root: Direction, stage: &'static str) {
++    with_capture(|capture| {
++        if capture.ticks != RETAINED_CONTACT {
++            return;
++        }
++        if let Some(snapshot) = capture.active.as_mut() {
++            assert!(snapshot.bends.len() < 4);
++            snapshot.bends.push(LateralBendAttempt {
++                root: direction(root),
++                stage,
++            });
++        }
+@@ -130,0 +184,14 @@
++            death: None,
++        });
++    });
++}
++
++pub(super) fn observed_death(execution_tick: Tick, tick: Tick, pose: Position) {
++    if execution_tick.0 != RETAINED_CONTACT[0] {
++        return;
++    }
++    with_root(|root| {
++        root.death = Some(LateralDeath {
++            tick: tick.0,
++            position: position(pose),
++            cell: cell(pose),
+@@ -180 +247 @@
+-        if capture.output.snapshots.len() == TICKS.len() {
++        if capture.output.snapshots.len() == capture.ticks.len() {
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -95 +95,3 @@
+-pub use lateral_candidates::{LateralCandidateCapture, capture_lateral_candidates};
++pub use lateral_candidates::{
++    LateralCandidateCapture, capture_lateral_candidates, capture_retained_contact_candidates,
++};
+--- a/core/src/cpu/experimental/program.rs
++++ b/core/src/cpu/experimental/program.rs
+@@ -101,0 +102 @@
++        super::lateral_candidates::bend(root, "first_tile_blocked");
+@@ -107,0 +109 @@
++        super::lateral_candidates::bend(root, "no_perpendicular_floor");
+@@ -121,0 +124 @@
++        super::lateral_candidates::bend(root, "turn_too_late");
+@@ -123,0 +127 @@
++    super::lateral_candidates::bend(root, "bend_built");
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -293,0 +294 @@
++            super::lateral_candidates::observed_death(execution_tick, tick, duel.own.position);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_retained_contact_probe.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_retained_contact_probe.rs
+@@ -17,3 +17,6 @@
+-    let (((active, active_trace), active_preference), probe) =
+-        grenadiers_core::cpu::experimental::with_retained_contact_probe(|| {
+-            with_frontier_lane_preference(|| evaluate(case))
++    use grenadiers_core::cpu::experimental::{
++        capture_retained_contact_candidates, with_retained_contact_probe,
++    };
++    let ((((active, active_trace), active_preference), probe), capture) =
++        capture_retained_contact_candidates(|| {
++            with_retained_contact_probe(|| with_frontier_lane_preference(|| evaluate(case)))
+@@ -43,0 +47,31 @@
++    assert!(!capture.overflowed);
++    assert_eq!(capture.snapshots.len(), 1);
++    let candidates = &capture.snapshots[0];
++    assert_eq!(candidates.execution_tick, 1843);
++    let [north, east, south, west] = candidates.roots.as_slice() else {
++        panic!("one straight attempt per direction");
++    };
++    assert_eq!(
++        [north.root, east.root, south.root, west.root],
++        ["north", "east", "south", "west"]
++    );
++    for candidate in [north, south] {
++        assert_eq!(candidate.branches.len(), 2);
++        assert!(candidate.branches.iter().all(|branch| {
++            branch.full_horizon_completed && branch.endpoint_cell == Some([6, 1])
++        }));
++    }
++    assert_eq!(east.stationary_displacement_completed, Some(false));
++    let [west_branch] = west.branches.as_slice() else {
++        panic!("the first West branch rejects before the second");
++    };
++    assert_eq!(west_branch.order, "ownFirst");
++    assert!(!west_branch.full_horizon_completed);
++    let death = west.death.as_ref().expect("modeled West death");
++    assert_eq!((death.tick, death.cell), (1975, Some([4, 1])));
++    assert!(
++        candidates
++            .bends
++            .iter()
++            .any(|bend| bend.root == "west" && bend.stage == "no_perpendicular_floor")
++    );
+@@ -49,0 +84 @@
++            "candidates": candidates,

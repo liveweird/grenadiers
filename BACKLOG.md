@@ -73,9 +73,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [directional stall audit](docs/history/cpu-frontier-lane-stalls-2026-12-13.md)
     locates one retained escape against a soft block in each regressed matchup.
     The [fixed recovery probe](docs/history/cpu-retained-contact-probe-2026-12-13.md)
-    models a North escape on map 17 within the remaining budget. Next, compare
-    the original and alternative prefixes in both movement orders and verify
-    ordinary native admission, displacement and survival through flame retirement.
+    models a North escape on map 17 within the remaining budget. The
+    [native trial](docs/history/cpu-retained-contact-native-2026-12-13.md)
+    survives through flame retirement but stays in the same tile and raises
+    stationary updates from 82 to 94. The root audit finds South also stays in
+    the tile and West fails the blast forecast. Before testing the two remaining
+    contacts, certify a route that changes tiles and survives the complete hazard
+    window on the first map.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

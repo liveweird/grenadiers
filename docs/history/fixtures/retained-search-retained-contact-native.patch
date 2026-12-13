@@ -1,0 +1,552 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -14 +13,0 @@
+-
+@@ -242,0 +242 @@
++    super::retained_contact_native::record_candidate(completed, &branches);
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44,0 +45 @@
++mod retained_contact_native;
+@@ -119,0 +121,5 @@
++};
++#[doc(hidden)]
++pub use retained_contact_native::{
++    RetainedContactBranchWitness, RetainedContactCandidateWitness, RetainedContactNativeWitness,
++    with_retained_contact_native,
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -44,0 +45 @@
++    let mut original_branches = Vec::with_capacity(2);
+@@ -67,0 +69 @@
++        original_branches.push(result);
+@@ -77,0 +80,13 @@
++    );
++    super::retained_contact_native::evaluate(
++        observation,
++        scene,
++        &scenario,
++        continuation,
++        execution_tick,
++        stationary,
++        original_branches
++            .try_into()
++            .expect("two retained Continue movement orders were evaluated"),
++        work,
++        diagnostics,
+--- /dev/null
++++ b/core/src/cpu/experimental/retained_contact_native.rs
+@@ -0,0 +1,284 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan};
++
++const EXECUTION: Tick = Tick(1843);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RetainedContactBranchWitness {
++    pub own_first: bool,
++    pub win: bool,
++    pub own_upgrade: u16,
++    pub committed: Position,
++    pub endpoint: Position,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RetainedContactCandidateWitness {
++    pub movement: MovementIntent,
++    pub continuation: Option<EscapeContinuation>,
++    pub branches: [RetainedContactBranchWitness; 2],
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RetainedContactNativeWitness {
++    pub execution: Tick,
++    pub start: Position,
++    pub original: MovementIntent,
++    pub original_branches: [RetainedContactBranchWitness; 2],
++    pub candidates: Vec<RetainedContactCandidateWitness>,
++    pub selected: Option<MovementIntent>,
++    pub rejection: Option<&'static str>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++struct State {
++    witness: Option<RetainedContactNativeWitness>,
++    candidates: Vec<(Completed, [BranchResult; 2])>,
++    collecting: bool,
++    overflowed: bool,
++    pending: Option<Completed>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_retained_contact_native<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<RetainedContactNativeWitness>) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(state.is_none(), "retained contact native scope cannot nest");
++        *state = Some(State {
++            witness: None,
++            candidates: Vec::with_capacity(8),
++            collecting: false,
++            overflowed: false,
++            pending: None,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().unwrap().witness);
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn record_candidate(completed: Completed, branches: &[BranchResult]) {
++    let Ok(branches) = <[BranchResult; 2]>::try_from(branches) else {
++        return;
++    };
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            if !state.collecting {
++                return;
++            }
++            if state.candidates.len() == 8 {
++                state.overflowed = true;
++                return;
++            }
++            state.candidates.push((completed, branches));
++        }
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn evaluate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    original: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    original_branches: [BranchResult; 2],
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    if execution != EXECUTION
++        || stationary != Some(scene.own.position)
++        || original.movement_at(execution) != MovementIntent::Direction(Direction::East)
++        || !STATE.with(|state| state.borrow().is_some())
++    {
++        return;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.candidates.clear();
++        state.collecting = true;
++        state.overflowed = false;
++    });
++    let work_before = work.spent();
++    let result = StrategicGoal::select(observation, scene, work).and_then(|goal| {
++        super::lateral_recovery_development::without_scope(|| {
++            super::foreign_recovery::search_scenario(
++                observation,
++                scene,
++                scenario,
++                execution,
++                goal,
++                work,
++                diagnostics,
++            )
++        })
++    });
++    STATE.with(|state| state.borrow_mut().as_mut().unwrap().collecting = false);
++    let mut rejection = None;
++    let candidate_count = STATE.with(|state| {
++        let state = state.borrow();
++        let state = state.as_ref().unwrap();
++        if state.overflowed {
++            None
++        } else {
++            u32::try_from(state.candidates.len()).ok()
++        }
++    });
++    if candidate_count.is_none() {
++        rejection = Some("candidate_recording_overflowed");
++    } else if work.try_take(candidate_count.unwrap()).is_err() {
++        rejection = Some("candidate_match_work_exhausted");
++    }
++    let selected = match (rejection, result) {
++        (Some(_), _) => None,
++        (None, Ok(completed)) => {
++            let candidate = STATE.with(|state| {
++                state.borrow().as_ref().unwrap().candidates.iter().find_map(
++                    |(candidate, branches)| {
++                        (candidate.proposal == completed.proposal
++                            && candidate.continuation == completed.continuation)
++                            .then_some((*candidate, *branches))
++                    },
++                )
++            });
++            match candidate {
++                None => {
++                    rejection = Some("selected_candidate_not_recorded");
++                    None
++                }
++                Some((_, _))
++                    if completed.proposal.intent.movement
++                        != MovementIntent::Direction(Direction::North) =>
++                {
++                    rejection = Some("selected_recovery_is_not_north");
++                    None
++                }
++                Some((candidate, _)) if candidate.continuation.is_none() => {
++                    rejection = Some("selected_recovery_is_not_adoptable");
++                    None
++                }
++                Some((_, branches))
++                    if !branches
++                        .iter()
++                        .all(|branch| branch.own_committed_endpoint != scene.own.position) =>
++                {
++                    rejection = Some("selected_recovery_does_not_progress_both_orders");
++                    None
++                }
++                Some((_, branches))
++                    if branches.iter().zip(original_branches).any(|(new, old)| {
++                        (!new.win && old.win) || new.own_upgrade < old.own_upgrade
++                    }) =>
++                {
++                    rejection = Some("selected_recovery_loses_branch_quality");
++                    None
++                }
++                Some((candidate, _)) => Some(candidate),
++            }
++        }
++        (None, Err(NoPlan::WorkExhausted)) => {
++            rejection = Some("work_exhausted");
++            None
++        }
++        (None, Err(NoPlan::UnsupportedScene)) => {
++            rejection = Some("unsupported_scene");
++            None
++        }
++        (None, Err(NoPlan::UnconfirmedStop)) => {
++            rejection = Some("unconfirmed_stop");
++            None
++        }
++        (None, Err(NoPlan::NoCompletedCandidate)) => {
++            rejection = Some("no_completed_candidate");
++            None
++        }
++    };
++    let candidates = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .unwrap()
++            .candidates
++            .iter()
++            .map(|(completed, branches)| RetainedContactCandidateWitness {
++                movement: completed.proposal.intent.movement,
++                continuation: completed.continuation,
++                branches: branch_witnesses(*branches),
++            })
++            .collect()
++    });
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.pending = selected;
++        state.witness = Some(RetainedContactNativeWitness {
++            execution,
++            start: scene.own.position,
++            original: original.movement_at(execution),
++            original_branches: branch_witnesses(original_branches),
++            candidates,
++            selected: selected.map(|completed| completed.proposal.intent.movement),
++            rejection,
++            work_before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++pub(super) fn take(execution: Tick) -> Option<Completed> {
++    (execution == EXECUTION)
++        .then(|| {
++            STATE.with(|state| {
++                state
++                    .borrow_mut()
++                    .as_mut()
++                    .and_then(|state| state.pending.take())
++            })
++        })
++        .flatten()
++}
++
++fn branch_witnesses(branches: [BranchResult; 2]) -> [RetainedContactBranchWitness; 2] {
++    let [own_first, rival_first] = branches;
++    [
++        branch_witness(true, own_first),
++        branch_witness(false, rival_first),
++    ]
++}
++
++fn branch_witness(own_first: bool, branch: BranchResult) -> RetainedContactBranchWitness {
++    RetainedContactBranchWitness {
++        own_first,
++        win: branch.win,
++        own_upgrade: branch.own_upgrade,
++        committed: branch.own_committed_endpoint,
++        endpoint: branch.own_endpoint,
++    }
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -1,3 +0,0 @@
+-use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
+-use crate::game::{Direction, Tick};
+-
+@@ -14 +11,2 @@
+-
++use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Tick};
+@@ -32 +29,0 @@
+-
+@@ -58,0 +56,7 @@
++        if proposal.is_ok()
++            && let Some(completed) = super::retained_contact_native::take(execution_tick)
++        {
++            diagnostics.selected = Some(completed.selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(completed.proposal), completed.continuation, diagnostics);
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -10,0 +11 @@
++const RETAINED_HAZARD_WINDOW: std::ops::RangeInclusive<u64> = 1790..=2006;
+@@ -14,0 +16 @@
++    pub(super) retained_hazard_window: Vec<Map41HazardStep>,
+@@ -104,0 +107 @@
++    retained_hazard_window: Vec<Map41HazardStep>,
+@@ -115,0 +119 @@
++            retained_hazard_window: Vec::with_capacity(RETAINED_HAZARD_WINDOW.count()),
+@@ -164,0 +169 @@
++            retained_hazard_window: capture.retained_hazard_window,
+@@ -236 +241 @@
+-        capture.hazard_tail.push_back(Map41HazardStep {
++        let hazard = Map41HazardStep {
+@@ -247 +252,5 @@
+-        });
++        };
++        if RETAINED_HAZARD_WINDOW.contains(&tick) {
++            capture.retained_hazard_window.push(hazard.clone());
++        }
++        capture.hazard_tail.push_back(hazard);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -271,0 +272,2 @@
++#[path = "cpu_challenger_league_retained_contact_native.rs"]
++mod retained_contact_native;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_retained_contact_native.rs
+@@ -0,0 +1,179 @@
++use grenadiers_core::{
++    cpu::MovementIntent,
++    game::{Direction, SeatId},
++};
++
++use super::*;
++
++#[test]
++#[ignore = "bounded native application at the fixed map-17 retained contact"]
++fn selected_retained_contact_native_application() {
++    let case = LeagueCase {
++        label: "map17-retained-contact-native",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let ((control, control_trace), control_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let ((((active, active_trace), active_preference), witness), decisions) =
++        capture_stall_candidates_at(&[1843, 1846, 1849], || {
++            grenadiers_core::cpu::experimental::with_retained_contact_native(|| {
++                with_frontier_lane_preference(|| evaluate(case))
++            })
++        });
++    let witness = witness.expect("fixed accepted immobile East renewal was reached");
++    assert_eq!(control.physical_subset_fingerprint, "feb05f019e19248b");
++    assert_eq!(witness.execution.0, 1843);
++    assert_eq!(
++        witness.start,
++        grenadiers_core::game::Position { x: 6848, y: 1536 }
++    );
++    assert_eq!(witness.original, MovementIntent::Direction(Direction::East));
++    assert_eq!(
++        witness.selected,
++        Some(MovementIntent::Direction(Direction::North))
++    );
++    assert_eq!(witness.rejection, None);
++    assert_eq!(witness.candidates.len(), 2);
++    assert!(witness.work_after <= 65_536);
++    assert!(witness.work_after > witness.work_before);
++    assert!(
++        witness
++            .original_branches
++            .iter()
++            .all(|branch| branch.committed == witness.start)
++    );
++    let north = witness
++        .candidates
++        .iter()
++        .find(|candidate| candidate.movement == MovementIntent::Direction(Direction::North))
++        .expect("North candidate was fully evaluated");
++    assert!(north.continuation.is_some());
++    for (candidate, original) in north.branches.iter().zip(witness.original_branches) {
++        assert_ne!(candidate.committed, witness.start);
++        assert!(!original.win || candidate.win);
++        assert!(candidate.own_upgrade >= original.own_upgrade);
++    }
++    assert_eq!(
++        control_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 1843)
++            .collect::<Vec<_>>(),
++        active_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 1843)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        control_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < 1842)
++            .collect::<Vec<_>>(),
++        active_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < 1842)
++            .collect::<Vec<_>>()
++    );
++    assert!(active.shadow_exact && active.replay_exact);
++    assert!(!decisions.overflowed);
++    assert_eq!(decisions.decisions.len(), 3);
++    assert!(decisions.decisions.iter().all(|decision| {
++        decision.continuation_present
++            && decision.renewal == grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted
++    }));
++
++    let index = case.focal_seat.index();
++    let native_steps = active_trace
++        .steps
++        .iter()
++        .filter(|step| (1838..=2020).contains(&step.tick))
++        .map(|step| (step.tick, step.actors[index]))
++        .collect::<Vec<_>>();
++    let native_inputs = active_trace
++        .inputs
++        .iter()
++        .filter(|input| (1838..=2020).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    assert!(
++        [(1842, "North"), (1845, "North"), (1848, "North")]
++            .into_iter()
++            .all(|expected| native_inputs.iter().any(|input| {
++                (input.drained_at_tick, input.movement.as_deref()) == (expected.0, Some(expected.1))
++            }))
++    );
++    let first_different_tile = active_trace
++        .steps
++        .iter()
++        .find(|step| step.tick >= 1843 && step.actors[index].cell != Some([6, 1]))
++        .map(|step| step.tick);
++    assert_eq!(first_different_tile, Some(2016));
++    let detonated = active_trace
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| event.kind == "bombDetonated" && event.bomb.as_ref().unwrap().id == 13)
++        .expect("armed bomb 13 detonated");
++    assert_eq!(detonated.tick, 1975);
++    let flame_retirement = active_trace
++        .retained_hazard_window
++        .iter()
++        .find(|step| step.tick == detonated.tick)
++        .unwrap()
++        .flames
++        .iter()
++        .map(|flame| flame.expires_at)
++        .max()
++        .expect("bomb detonation published flames");
++    assert_eq!(flame_retirement, 2005);
++    assert!(
++        active_trace
++            .steps
++            .iter()
++            .filter(|step| { (detonated.tick..=flame_retirement).contains(&step.tick) })
++            .all(|step| step.actors[index].alive)
++    );
++    let control_stalls = control.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    let active_stalls = active.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    assert_eq!((control_stalls, active_stalls), (82, 94));
++    assert!(
++        active_stalls > control_stalls,
++        "North must remain a negative result"
++    );
++    println!(
++        "GRENADIERS_CPU_RETAINED_CONTACT_NATIVE={}",
++        json!({
++            "witness": format!("{witness:#?}"),
++            "controlFingerprint": control.physical_subset_fingerprint,
++            "activeFingerprint": active.physical_subset_fingerprint,
++            "controlResult": control.round_result,
++            "activeResult": active.round_result,
++            "controlStalls": control_stalls,
++            "activeStalls": active_stalls,
++            "firstDifferentTile": first_different_tile,
++            "bomb13Detonation": detonated,
++            "flameRetirement": flame_retirement,
++            "decisionRenewals": decisions.decisions.iter().map(|decision| format!("{:?}", decision.renewal)).collect::<Vec<_>>(),
++            "nativeInputs": native_inputs,
++            "nativeSteps": native_steps,
++            "shadowExact": active.shadow_exact,
++            "replayExact": active.replay_exact,
++            "controllerWork": active.sides[index].controller_work,
++            "controlPreference": format!("{control_preference:?}"),
++            "activePreference": format!("{active_preference:?}"),
++        })
++    );
++}

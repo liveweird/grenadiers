@@ -57,7 +57,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     eligible decisions. The static route supplies an approach to test.
     The [map-31 native probe](docs/history/cpu-map31-frontier-approach-2026-12-13.md)
     completes a South move toward that approach within the remaining work allowance.
-    The alternate move is not applied and supplies no demolition witness.
+    The [native breach trial](docs/history/cpu-map31-breach-native-2026-12-13.md)
+    clears the opening block 240 updates earlier. Recomputing the route
+    gives Search 304 updates within three tiles of Reactive before a
+    two-bomb corridor trap. Omitting the decisive plant delays elimination
+    by 18 updates. Keep the matched draw as the control and evaluate
+    escape routes before Reactive closes the corridor.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

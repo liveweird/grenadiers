@@ -174,8 +174,8 @@ debug seven-case markers agree. Local evidence is in `target/cpu-ordinary-root-d
 The paired audit follows map 23, seat Two against Standard62, using
 simulation seed 101 and controller seeds 47 and 31. It compares the
 sideways development control and the rejected reusable fallback with
-identical recipient observations, accepted history and both seats'
-admitted input through the first different decision.
+identical focal recipient observations, accepted history and admitted
+focal input through the first different decision.
 
 At observed tick 4551, the control chooses the ordinary East plant.
 The variant enters the geometry check on the North root. With a cold
@@ -216,3 +216,68 @@ Evidence is recorded in `target/cpu-ordinary-root-cost-audit/`.
 | Native audit log | `71a2959a1a2c8d90f04aaefcc5b9ecbbeca398188b682b432615ed5e8028eddf` |
 | First divergence summary | `7c3b29f894b3a0749668bad3c915fde5ad528ddf3a50ec08a4ff008301585137` |
 | Saved report comparison | `e423dedb16916e4cc549a4e5582940a5410b3c4149d330911c0b11b7672d24a9` |
+
+## Evaluate ordinary plants before optional work
+
+Complete the four ordinary plant roots with their original straight,
+immediate-bend and long-straight paths. The optional scan runs only in the
+accepted foreign-bomb renewal scope, after all four ordinary plants
+finish without a completion or an exhaustion. It may add one structurally
+eligible bent plant using the same allowance and existing ranking. It
+charges the geometry check and the candidate's branch work. The remaining
+movement roots use the work left in that allowance. The surrounding
+renewal path requires a selected bomb command to supersede the retained
+movement.
+
+In the focused seat-Two Standard62 pair, the East plant at execution
+4552 and the full physical fingerprint `f939210d11f8cf0d` match the control.
+All 6,744 admitted `HumanAction` records from the two seats match in order
+and at the same ticks. Focal observations, accepted history, selected
+commands and physical steps also match, with 110 stationary updates.
+The seven-case screen preserves all five protected map-17 trajectories.
+On map 23, Search in seat One chooses the North-to-East plant at execution
+805 against both authentic opponents. It turns after 36 updates and ends
+after 96. All six modeled branches complete and clear at least two blocks.
+
+The wider release screen still scores the same against the saved sideways
+control. Only two distinct physical trajectories change, each repeated by
+the second seed label. Both matches remain timeout draws.
+
+| Map-23 seat-One opponent | Control stationary updates | Plant-first stationary updates |
+| --- | ---: | ---: |
+| Hard70 | 859 | 146 |
+| Standard62 | 912 | 159 |
+
+The other 92 trajectories match. Of these, 48 match in every compared
+report field outside the four elapsed fields and 44 differ only in
+charged logical work. The 96 cases record 24 attempts, eight selections
+and 16 exhaustion events that prevent later ordinary roots from running.
+No case loses a prior win, adds a loss or increases focal stationary
+updates by over 20%. The stationary measure comes from the finite-wait
+witnesses. Full non-exempt stall and loop coverage, broader mechanics and
+resource acceptance remain separate requirements for candidate selection.
+With the experiment disabled, all 96 reports reproduce outside the four
+elapsed fields on the same release executable. Shadow and Replay43 pass
+throughout.
+
+Apply the [plant-first delta](fixtures/retained-search-ordinary-root-plant-first.patch)
+after the [geometry audit delta](fixtures/retained-search-ordinary-root-cost-audit.patch).
+It changes or adds six files and preserves 2,844 byte for byte. The
+release build uses Rust 1.99.1 and `cpu-experiments`. Resolve these test
+names with `--list` and use `--ignored --nocapture`.
+
+- `selected_ordinary_root_cost_audit_map_23_two_standard_62`
+- `selected_ordinary_root_development_seven_cases`
+- `selected_ordinary_root_assessment_map_` for the eight enabled map partitions
+- `selected_lateral_recovery_development_map_` for the eight inactive partitions
+
+Local evidence is in `target/cpu-ordinary-root-plant-first/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release server executable | `5a4661a801f46e145144a80fd8e9bdceb8aac82a62524a798bfa34b34f087538` |
+| Source proof | `55611bd13b60924300aabba5cbc27e2806a27d6442c59cabc4cdf86ede113511` |
+| Cargo build | `5f0d03a0355ab71dd8c1b7dee751350cab7ad4e57d6cdd849718d225d4b2cd5a` |
+| Focused and development release log | `675b3a508b19e5148a6b3e03c9d68fd586572c66e5c31fb3aa12dcac877b67af` |
+| Development analysis | `2da7e3caee4b832994879d8c8b0a3021432db706f784ed05091e2cf19a9bfbea` |
+| Inactive development log | `418ac91c2bfe2d5f4417a91e0436cc616e427305eb1e0276f9eae65ba5798546` |

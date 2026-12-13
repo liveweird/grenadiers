@@ -53,9 +53,10 @@ verifies all 1,066 and 8,586 typed admitted actions respectively.
 
 Seven of the eight rooms still run at the cutoff. Hard70 wins the other
 match at running update 1,711. Some rooms with zero missed Search slots
-also diverge from the one-room trajectory. This capture leaves the cause
-of the loss open. Resource acceptance still needs a frozen candidate,
-production workload and approved limits.
+also diverge from the one-room trajectory. The [controlled miss follow-up](cpu-paced-miss-diagnosis-2026-12-13.md)
+isolates a Search result omission that causes a loss on the same update.
+Resource acceptance still needs a frozen candidate, production workload
+and approved limits.
 
 ## Reproduction
 

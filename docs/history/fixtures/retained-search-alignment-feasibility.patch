@@ -1,0 +1,394 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -42,0 +43 @@
++mod retained_alignment_development;
+@@ -112,0 +114,5 @@
++};
++#[doc(hidden)]
++pub use retained_alignment_development::{
++    RetainedAlignmentDevelopmentSummary, RetainedAlignmentWallContact,
++    with_retained_alignment_development,
+--- /dev/null
++++ b/core/src/cpu/experimental/retained_alignment_development.rs
+@@ -0,0 +1,173 @@
++use std::cell::{Cell, RefCell};
++
++use serde::Serialize;
++
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{Direction, Position, Terrain};
++
++use super::scene::TacticalScene;
++use super::{EscapeContinuation, Proposal};
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RetainedAlignmentDevelopmentSummary {
++    pub reached: u64,
++    pub directional: u64,
++    pub no_manual_or_grace: u64,
++    pub own_anchor_context: u64,
++    pub wall_contacts: Vec<RetainedAlignmentWallContact>,
++    pub exhausted: u64,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RetainedAlignmentWallContact {
++    pub observation_tick: u64,
++    pub direction: &'static str,
++    pub position: [i32; 2],
++    pub transverse: u32,
++    pub turn_assist: u32,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static SUMMARY: RefCell<RetainedAlignmentDevelopmentSummary> =
++        RefCell::new(RetainedAlignmentDevelopmentSummary::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++    }
++}
++
++pub fn with_retained_alignment_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RetainedAlignmentDevelopmentSummary) {
++    ENABLED.with(|enabled| {
++        assert!(
++            !enabled.get(),
++            "retained-alignment development cannot be nested"
++        );
++        enabled.set(true);
++    });
++    SUMMARY.with(|summary| *summary.borrow_mut() = RetainedAlignmentDevelopmentSummary::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = SUMMARY.with(|summary| summary.borrow().clone());
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn observe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    proposal: Proposal,
++    continuation: EscapeContinuation,
++    work: &mut WorkBudget,
++) {
++    if !ENABLED.with(Cell::get) {
++        return;
++    }
++    update(|summary| summary.reached = summary.reached.saturating_add(1));
++    let MovementIntent::Direction(direction) = proposal.intent.movement else {
++        return;
++    };
++    update(|summary| summary.directional = summary.directional.saturating_add(1));
++    if proposal.intent.manual.is_some() || scene.origin_grace.is_some() {
++        return;
++    }
++    update(|summary| summary.no_manual_or_grace = summary.no_manual_or_grace.saturating_add(1));
++    if continuation.owner != scene.own.id {
++        return;
++    }
++    update(|summary| summary.own_anchor_context = summary.own_anchor_context.saturating_add(1));
++    if work.try_take(2).is_err() {
++        update(|summary| summary.exhausted = summary.exhausted.saturating_add(1));
++        return;
++    }
++    if !hard_wall_contact(observation, scene, direction) {
++        return;
++    }
++    let Some(cell) = scene.own.position.cell() else {
++        return;
++    };
++    let center = Position::center(cell);
++    let transverse = match direction {
++        Direction::North | Direction::South => scene.own.position.y.abs_diff(center.y),
++        Direction::East | Direction::West => scene.own.position.x.abs_diff(center.x),
++    };
++    let contact = RetainedAlignmentWallContact {
++        observation_tick: observation.parts().tick.0,
++        direction: direction_name(direction),
++        position: [scene.own.position.x, scene.own.position.y],
++        transverse,
++        turn_assist: observation
++            .parts()
++            .rules
++            .settings
++            .turn_assist_units()
++            .unsigned_abs(),
++    };
++    update(|summary| summary.wall_contacts.push(contact));
++}
++
++fn hard_wall_contact(
++    observation: &Observation,
++    scene: &TacticalScene,
++    direction: Direction,
++) -> bool {
++    let Some(origin) = scene.own.position.cell() else {
++        return false;
++    };
++    let wall = match direction {
++        Direction::North => origin.row.checked_sub(1).map(|row| (origin.column, row)),
++        Direction::East => origin
++            .column
++            .checked_add(1)
++            .map(|column| (column, origin.row)),
++        Direction::South => origin.row.checked_add(1).map(|row| (origin.column, row)),
++        Direction::West => origin
++            .column
++            .checked_sub(1)
++            .map(|column| (column, origin.row)),
++    };
++    let Some((column, row)) = wall else {
++        return false;
++    };
++    let wall = crate::game::CellId::new(column, row);
++    let terrain = observation
++        .parts()
++        .arena
++        .index(wall)
++        .and_then(|index| observation.parts().arena.terrain.get(index));
++    let edge = match direction {
++        Direction::North => i32::from(origin.row) * UNITS_PER_CELL,
++        Direction::East => i32::from(origin.column + 1) * UNITS_PER_CELL,
++        Direction::South => i32::from(origin.row + 1) * UNITS_PER_CELL,
++        Direction::West => i32::from(origin.column) * UNITS_PER_CELL,
++    };
++    let contact = match direction {
++        Direction::North => scene.own.position.y - HALF_FOOTPRINT == edge,
++        Direction::East => scene.own.position.x + HALF_FOOTPRINT == edge,
++        Direction::South => scene.own.position.y + HALF_FOOTPRINT == edge,
++        Direction::West => scene.own.position.x - HALF_FOOTPRINT == edge,
++    };
++    terrain == Some(&Terrain::Wall) && contact
++}
++
++const fn direction_name(direction: Direction) -> &'static str {
++    match direction {
++        Direction::North => "north",
++        Direction::East => "east",
++        Direction::South => "south",
++        Direction::West => "west",
++    }
++}
++
++fn update(operation: impl FnOnce(&mut RetainedAlignmentDevelopmentSummary)) {
++    SUMMARY.with(|summary| operation(&mut summary.borrow_mut()));
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -120,0 +121,9 @@
++        }
++        if let Ok(renewed) = proposal {
++            super::retained_alignment_development::observe(
++                observation,
++                scene,
++                renewed,
++                continuation,
++                work,
++            );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_development_tests.rs
+@@ -22,0 +23,2 @@
++#[path = "cpu_challenger_league_retained_alignment_development_tests.rs"]
++mod retained_alignment_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_retained_alignment_development_tests.rs
+@@ -0,0 +1,188 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RetainedAlignmentDevelopmentSummary,
++        RivalStopPlantExperiment, with_chain_recovery_development,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_lateral_recovery_development, with_move_progress_experiment,
++        with_ordinary_root_development, with_retained_alignment_development,
++        with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map23_stall_tests::{WaitWitnessRow, capture_waits},
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<CommandWitness>,
++    waits: Vec<WaitWitnessRow>,
++}
++
++#[test]
++#[ignore = "opt-in retained-alignment feasibility proof"]
++fn map_17_reactive_seat_two_is_within_current_turn_assist() {
++    let control = strongest(|| with_ordinary_root_development(|| capture()).0);
++    let (treatment, summary) = strongest(|| {
++        let ((captured, summary), _) =
++            with_ordinary_root_development(|| with_retained_alignment_development(capture));
++        (captured, summary)
++    });
++    println!("retained alignment feasibility summary: {summary:?}");
++    assert_exact(&control, "760af652710904bf");
++    assert_exact(&treatment, "760af652710904bf");
++    assert_unchanged(&control, &treatment);
++    assert_ineligible(&summary);
++    println!(
++        "GRENADIERS_CPU_RETAINED_ALIGNMENT_DEVELOPMENT={}",
++        serde_json::json!({
++            "case":{"arenaSeed":17,"focalSeat":"two","simulationSeed":101,
++                "focalSeed":47,"referenceSeed":31,"referenceIdentity":"aggressive-reactive-v2"},
++            "control":{"fingerprint":control.report.physical_subset_fingerprint,
++                "result":control.report.round_result},
++            "treatment":{"fingerprint":treatment.report.physical_subset_fingerprint,
++                "result":treatment.report.round_result},
++            "development":summary,
++            "conclusion":"no hard-wall renewal exceeds current turn assist",
++        })
++    );
++}
++
++fn assert_ineligible(summary: &RetainedAlignmentDevelopmentSummary) {
++    assert!(summary.reached > 0 && summary.directional > 0);
++    assert_eq!(summary.wall_contacts.len(), 13, "{summary:?}");
++    assert!(summary.wall_contacts.iter().all(|contact| {
++        contact.transverse <= contact.turn_assist && contact.turn_assist == 256
++    }));
++    let checkpoint = summary
++        .wall_contacts
++        .iter()
++        .find(|contact| contact.observation_tick == 9_207)
++        .expect("known map-17 checkpoint is observed after ordinary renewal");
++    assert_eq!(
++        (
++            checkpoint.direction,
++            checkpoint.position,
++            checkpoint.transverse,
++            checkpoint.turn_assist,
++        ),
++        ("north", [7_680, 1_344], 192, 256)
++    );
++    assert_eq!(summary.exhausted, 0);
++}
++
++fn strongest<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_chain_recovery_development(|| {
++                        with_lateral_recovery_development(operation).0
++                    })
++                    .0
++                })
++                .0
++            })
++            .0
++        })
++        .0
++    })
++}
++
++fn capture() -> Captured {
++    let (((report, native), commands), waits) = capture_waits(SeatId::Two, || {
++        capture_commands(SeatId::Two, true, || {
++            map41_survival_capture::capture(SeatId::Two, || {
++                run_with_diagnostics(
++                    fixed_case(),
++                    super::super::LEAGUE_UPDATE_CAP,
++                    DECISION_LIMIT,
++                )
++            })
++        })
++    });
++    Captured {
++        report: report.unwrap(),
++        native,
++        commands,
++        waits,
++    }
++}
++
++fn fixed_case() -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 17
++                && case.focal_seat == SeatId::Two
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::AggressiveReactive
++        })
++        .unwrap();
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_exact(captured: &Captured, fingerprint: &str) {
++    let report = &captured.report;
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(captured.native.steps.len(), 10_800);
++    assert_eq!(captured.waits.len(), 10_800);
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++}
++
++fn assert_unchanged(control: &Captured, treatment: &Captured) {
++    assert_eq!(control.native.steps, treatment.native.steps);
++    assert_eq!(
++        admitted_commands(&control.commands),
++        admitted_commands(&treatment.commands)
++    );
++    assert_eq!(
++        serde_json::to_value(&control.waits).unwrap(),
++        serde_json::to_value(&treatment.waits).unwrap()
++    );
++}
++
++fn admitted_commands(commands: &[CommandWitness]) -> Vec<serde_json::Value> {
++    serde_json::to_value(commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|row| {
++            serde_json::json!({
++                "observedTick":row["observedTick"],
++                "movement":row["movement"],
++                "manual":row["manual"],
++                "movementAccepted":row["movementAccepted"],
++                "bombAccepted":row["bombAccepted"],
++            })
++        })
++        .collect()
++}

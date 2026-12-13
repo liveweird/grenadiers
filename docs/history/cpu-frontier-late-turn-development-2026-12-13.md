@@ -103,3 +103,28 @@ in `target/cpu-frontier-late-trigger/`.
 | Source proof | `c8b5e6adddd7b9098c131b9d5b673b39f251b2de7b3736a71764b0eb7789e2d9` |
 | Raw reports | `2ca836b92ddd52a7e783d139083a581692f9d3de8258628b8178740884e1c22a` |
 | Assessment | `79716f038f1dbab2aa516a76f7f74ca5bcba9a89f9ac50af81585a69763072fb` |
+
+## Identical fair inputs before the map-17 choice
+
+The paired observer compares Search's complete recipient observations
+and bounded accepted-input history at every publication from tick 180
+through tick 417. All 80 observations and histories match between the
+map-17 seat-Two Standard62 and Hard70 controls, including actor abilities
+at the last publication. Both use the same focal seed. The two later-turn
+replays therefore offer the same information for their initial choice.
+Different results emerge as the responsive opponents play out the match.
+
+Apply the [fair-observation delta](fixtures/retained-search-map17-fair-observation.patch)
+after the first-choice observer. It reproduces three changes or additions
+and 2,828 unchanged files. Use the same offline release build and run
+`game::rooms::roster_owner::cpu_challenger::league::map17_fair_observation_tests::selected_map_17_fair_observation_comparison`
+with `--exact --ignored --nocapture --test-threads=1`.
+Both full reports match their saved development controls outside timing.
+Local evidence is in `target/cpu-map17-fair-observation/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `fc110cb86584f223ccf0d7f6149c01d4f10f0d4ea9b58a3a493ec5276cdab305` |
+| Source proof | `2328b0ac5d34709f19fa0bc080bc4b06448e8d293b9cad63274b462c213701f5` |
+| Raw reports | `b456931a4a1a333a1b8cd123f73400e7c87a8ddd129bbba9a7d110a2f11383c9` |
+| Assessment | `517f0c74707f576cfaa0ee04de692272122c2315f633288cdc87ad94c4ccd3e2` |

@@ -1,0 +1,167 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -69,0 +70,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map17_fair_observation_tests.rs"]
++mod map17_fair_observation_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_fair_observation_tests.rs
+@@ -0,0 +1,153 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        Observation,
++        experimental::{
++            MoveProgressExperiment, RivalStopPlantExperiment,
++            with_fresh_bomb_connectivity_development, with_move_progress_experiment,
++            with_rival_stop_plant_experiment,
++        },
++    },
++    game::{SeatId, Tick},
++};
++
++use super::super::AcceptedHistory;
++use super::{Focal, ReferenceProfile, cases::development_cases, run};
++
++const FIRST_OBSERVATION: u64 = 180;
++const COMPARED_OBSERVATION: Tick = Tick(417);
++const MAX_SAMPLES: usize = 80;
++
++struct Sample {
++    observation: Observation,
++    history: AcceptedHistory,
++}
++
++thread_local! {
++    static OBSERVATIONS: RefCell<Option<Vec<Sample>>> = const { RefCell::new(None) };
++}
++
++struct ObservationGuard;
++
++impl Drop for ObservationGuard {
++    fn drop(&mut self) {
++        OBSERVATIONS.with(|observations| *observations.borrow_mut() = None);
++    }
++}
++
++pub(super) fn observe(observation: &Observation, history: &AcceptedHistory) {
++    if observation.parts().tick > COMPARED_OBSERVATION {
++        return;
++    }
++    OBSERVATIONS.with(|observations| {
++        if let Some(samples) = observations.borrow_mut().as_mut() {
++            assert!(samples.len() < MAX_SAMPLES);
++            samples.push(Sample {
++                observation: observation.clone(),
++                history: history.clone(),
++            });
++        }
++    });
++}
++
++#[test]
++#[ignore = "opt-in cross-opponent comparison of the exact fair Search inputs on map 17"]
++fn selected_map_17_fair_observation_comparison() {
++    let standard = capture(ReferenceProfile::Standard62, "e02bf7f8a3ea7efe");
++    let hard = capture(ReferenceProfile::Hard70, "a68302cd6312e1ed");
++    let mut observation_differences = Vec::new();
++    let mut history_differences = Vec::new();
++    for (a, b) in standard.iter().zip(&hard) {
++        let tick = a.observation.parts().tick.0;
++        if a.observation != b.observation {
++            observation_differences.push((tick, fields(&a.observation, &b.observation)));
++        }
++        if a.history != b.history {
++            history_differences.push(tick);
++        }
++    }
++    let a = standard.last().unwrap();
++    let b = hard.last().unwrap();
++    println!(
++        "GRENADIERS_CPU_MAP17_FAIR_OBSERVATIONS={}",
++        serde_json::json!({
++            "comparedPublications": standard.len(),
++            "observationDifferences": observation_differences,
++            "ordinaryHistoryDifferences": history_differences,
++            "targetTick": COMPARED_OBSERVATION.0,
++            "targetFieldsDifferent": fields(&a.observation, &b.observation),
++            "targetHistoryExact": a.history == b.history,
++            "standardTargetActors": format!("{:?}", a.observation.parts().actors),
++            "hardTargetActors": format!("{:?}", b.observation.parts().actors),
++        })
++    );
++}
++
++fn capture(reference: ReferenceProfile, fingerprint: &str) -> Vec<Sample> {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 17
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::Two
++                && case.reference == reference
++                && case.simulation_seed == 101
++        })
++        .expect("frozen map 17 fair-observation case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    OBSERVATIONS.with(|observations| {
++        let mut observations = observations.borrow_mut();
++        assert!(observations.is_none());
++        *observations = Some(Vec::with_capacity(MAX_SAMPLES));
++    });
++    let guard = ObservationGuard;
++    let ((result, _connectivity), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| run(case, super::LEAGUE_UPDATE_CAP))
++            })
++        });
++    let report = result.expect("map 17 fair-observation replay");
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    println!(
++        "GRENADIERS_CPU_MAP17_FAIR_OBSERVATION_REPORT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    let samples = OBSERVATIONS.with(|observations| observations.borrow_mut().take().unwrap());
++    drop(guard);
++    assert_eq!(samples.len(), MAX_SAMPLES);
++    assert!(samples.iter().enumerate().all(|(index, sample)| {
++        sample.observation.parts().tick.0 == FIRST_OBSERVATION + 3 * index as u64
++            && sample.observation.parts().recipient == SeatId::Two
++    }));
++    samples
++}
++
++fn fields(a: &Observation, b: &Observation) -> Vec<&'static str> {
++    let (left, right) = (a.parts(), b.parts());
++    [
++        ("world", left.world != right.world),
++        ("tick", left.tick != right.tick),
++        ("recipient", left.recipient != right.recipient),
++        ("rules", left.rules != right.rules),
++        ("arena", left.arena != right.arena),
++        ("actors", left.actors != right.actors),
++        ("bombs", left.bombs != right.bombs),
++        ("flames", left.flames != right.flames),
++        ("oil", left.oil != right.oil),
++        ("pickups", left.pickups != right.pickups),
++        ("environment", a.environment() != b.environment()),
++        ("lairs", a.lairs() != b.lairs()),
++        ("respawnLairs", a.respawn_lairs() != b.respawn_lairs()),
++        ("spikePits", a.spike_pits() != b.spike_pits()),
++    ]
++    .into_iter()
++    .filter_map(|(name, differs)| differs.then_some(name))
++    .collect()
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -39,0 +40,2 @@
++        #[cfg(test)]
++        super::map17_fair_observation_tests::observe(observation, self.boundary.history());

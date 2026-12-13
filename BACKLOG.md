@@ -118,6 +118,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Four case labels acquire focal deaths. Keep the 56-point side-exit
     candidate as the development comparison. The [first-choice traces](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#first-choices-in-the-gains-and-regressions)
     find identical measured trigger inputs in one gain and one regression.
+    The [paired fair-observation replay](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#identical-fair-inputs-before-the-map-17-choice)
+    confirms that the two map-17 Search controllers receive the same complete
+    observations and accepted-input histories up to the choice.
     Test stricter demolition and committed progress gates, with and
     without a minimum observed time on the same frontier tile.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before

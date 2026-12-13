@@ -1,0 +1,330 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -23,0 +24 @@
++    pub(super) plant_utility_zero: bool,
+@@ -293,0 +295,5 @@
++    let plant_utility_zero = matches!(program, OwnProgram::Plant(_))
++        && super::pickup_move::enabled(observation, goal.objective)
++        && branches
++            .iter()
++            .all(|branch| !branch.win && branch.own_demolition == 0 && branch.own_upgrade == 0);
+@@ -298,0 +305 @@
++        plant_utility_zero,
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -235,0 +236 @@
++        plant_utility_zero: false,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -37,0 +38 @@
++mod pickup_move;
+@@ -108,0 +110,2 @@
++#[doc(hidden)]
++pub use pickup_move::{PickupMoveSummary, PickupMoveWitness, with_pickup_move_preference};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -5,0 +6 @@
++use super::pickup_move::{self, Alternative};
+@@ -25 +26 @@
+-) -> (Option<Completed>, bool) {
++) -> (Option<Completed>, bool, Option<Alternative>) {
+@@ -27,0 +29,2 @@
++    let pickup_move = !occupied && pickup_move::enabled(observation, goal.objective);
++    let mut moves = [None; 4];
+@@ -44,0 +48,3 @@
++                if pickup_move && matches!(program, OwnProgram::Move(_)) {
++                    moves[index] = Some(completed);
++                }
+@@ -81 +87,6 @@
+-    (best, exhausted)
++    let alternative = if pickup_move && !exhausted {
++        best.and_then(|original| pickup_move::alternative(original, moves))
++    } else {
++        None
++    };
++    (best, exhausted, alternative)
+--- /dev/null
++++ b/core/src/cpu/experimental/pickup_move.rs
+@@ -0,0 +1,116 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, ManualIntent, Observation};
++
++use super::evaluation::Completed;
++use super::scoring::score_diagnostic;
++use super::{Objective, SelectionKind};
++
++#[derive(Clone, Debug, Default)]
++pub struct PickupMoveSummary {
++    pub selected: u64,
++    pub first: Option<PickupMoveWitness>,
++}
++
++#[derive(Clone, Debug)]
++pub struct PickupMoveWitness {
++    pub execution_tick: u64,
++    pub plant_score: [i64; 6],
++    pub move_score: [i64; 6],
++}
++
++thread_local! {
++    static SUMMARY: RefCell<Option<PickupMoveSummary>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        SUMMARY.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_pickup_move_preference<T>(operation: impl FnOnce() -> T) -> (T, PickupMoveSummary) {
++    SUMMARY.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "Pickup move preference cannot nest"
++        );
++        *state.borrow_mut() = Some(PickupMoveSummary::default());
++    });
++    let guard = Guard;
++    let value = operation();
++    let summary = SUMMARY.with(|state| state.borrow_mut().take().unwrap());
++    drop(guard);
++    (value, summary)
++}
++
++pub(super) fn enabled(observation: &Observation, objective: Objective) -> bool {
++    objective == Objective::Pickup
++        && observation.parts().flames.is_empty()
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && SUMMARY.with(|state| state.borrow().is_some())
++}
++
++pub(super) struct Alternative {
++    original: Completed,
++    movement: Completed,
++}
++
++pub(super) fn alternative(
++    original: Completed,
++    moves: [Option<Completed>; 4],
++) -> Option<Alternative> {
++    if original.selected.kind != SelectionKind::FreshTimedPlant
++        || original.proposal.intent.manual != Some(ManualIntent::Bomb)
++        || original.continuation.is_some()
++        || original.selected.turn.is_some()
++        || !original.plant_utility_zero
++    {
++        return None;
++    }
++    let plant_score = score_diagnostic(original.score);
++    if plant_score[..4] != [0; 4] || plant_score[4] <= 0 {
++        return None;
++    }
++    let movement = moves.into_iter().flatten().find(|candidate| {
++        candidate.proposal.intent.movement == original.proposal.intent.movement
++            && candidate.proposal.execution_tick == original.proposal.execution_tick
++            && candidate.proposal.hold_ticks == original.proposal.hold_ticks
++            && candidate.proposal.intent.manual.is_none()
++            && score_diagnostic(candidate.score)[..5] == plant_score[..5]
++    })?;
++    Some(Alternative { original, movement })
++}
++
++pub(super) fn select(
++    completed: Completed,
++    alternative: Option<Alternative>,
++    exhausted: bool,
++) -> Completed {
++    let Some(Alternative { original, movement }) = alternative else {
++        return completed;
++    };
++    if exhausted
++        || completed.proposal != original.proposal
++        || completed.score != original.score
++        || completed.continuation != original.continuation
++        || completed.selected != original.selected
++    {
++        return completed;
++    }
++    SUMMARY.with(|state| {
++        let mut state = state.borrow_mut();
++        let summary = state.as_mut().expect("Pickup move preference active");
++        summary.selected += 1;
++        if summary.first.is_none() {
++            summary.first = Some(PickupMoveWitness {
++                execution_tick: completed.proposal.execution_tick.0,
++                plant_score: score_diagnostic(completed.score),
++                move_score: score_diagnostic(movement.score),
++            });
++        }
++    });
++    movement
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -245 +245 @@
+-    let (best, exhausted) = super::ordinary_root_plant_first::evaluate_programs(
++    let (best, exhausted, pickup_move) = super::ordinary_root_plant_first::evaluate_programs(
+@@ -331 +331 @@
+-            Ok(super::frontier_late_turn::replace_if_better(
++            let completed = super::frontier_late_turn::replace_if_better(
+@@ -345 +345,12 @@
+-            ))
++            );
++            Ok(
++                if allow_recovery && allow_approach_turn && !scene.observed_owned_bomb {
++                    super::pickup_move::select(
++                        completed,
++                        pickup_move,
++                        exhausted || work.exhausted(),
++                    )
++                } else {
++                    completed
++                },
++            )
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -14,0 +15,2 @@
++#[path = "cpu_challenger_league_pickup_move_tests.rs"]
++mod pickup_move_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -0,0 +1,136 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        PickupMoveSummary, with_ordinary_root_development, with_pickup_move_preference,
++    },
++    game::SeatId,
++};
++use serde_json::{Value, json};
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport,
++    map41_survival_capture::{Map41SurvivalCapture, capture},
++    run_with_diagnostics,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++macro_rules! pickup_move_map_test {
++    ($(($name:ident, $arena:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in pickup movement preference development partition"]
++        fn $name() {
++            super::move_progress_development_tests::run_map($arena, run_development_case);
++        }
++    )+};
++}
++
++pickup_move_map_test!(
++    (selected_pickup_move_development_map_11, 11),
++    (selected_pickup_move_development_map_17, 17),
++    (selected_pickup_move_development_map_23, 23),
++    (selected_pickup_move_development_map_29, 29),
++    (selected_pickup_move_development_map_31, 31),
++    (selected_pickup_move_development_map_37, 37),
++    (selected_pickup_move_development_map_41, 41),
++    (selected_pickup_move_development_map_43, 43),
++);
++
++fn run_development_case(case: LeagueCase) {
++    let ((), summary) = with_pickup_move_preference(|| super::run_treatment_case(case));
++    println!("GRENADIERS_CPU_PICKUP_MOVE_SELECTIONS={}", summary.selected);
++}
++
++const CASE: LeagueCase = LeagueCase {
++    label: "map11-pickup-move",
++    arena_seed: 11,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::Two,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[test]
++#[ignore = "native pickup movement comparison on map 11"]
++fn selected_pickup_move_map11() {
++    compare(CASE, "cd538b88e80de304");
++}
++
++#[test]
++#[ignore = "native pickup movement comparison on map 31"]
++fn selected_pickup_move_map31() {
++    compare(
++        LeagueCase {
++            label: "map31-pickup-move",
++            arena_seed: 31,
++            focal_seat: SeatId::One,
++            ..CASE
++        },
++        "4d24da5592552420",
++    );
++}
++
++fn compare(case: LeagueCase, baseline_fingerprint: &str) {
++    let (control, baseline) = evaluate(case);
++    let ((treatment, actual), preference) = with_pickup_move_preference(|| evaluate(case));
++    assert_eq!(control.physical_subset_fingerprint, baseline_fingerprint);
++    assert_eq!(control.spawns, treatment.spawns);
++    assert!(preference.selected > 0);
++    println!(
++        "GRENADIERS_CPU_PICKUP_MOVE={}",
++        json!({
++            "map": case.arena_seed,
++            "control": evidence(&control, &baseline, case.focal_seat),
++            "treatment": evidence(&treatment, &actual, case.focal_seat),
++            "preference": summary(&preference),
++        })
++    );
++}
++
++fn evaluate(case: LeagueCase) -> (LeagueReport, Map41SurvivalCapture) {
++    let (((result, _), _), native) = capture(case.focal_seat, || {
++        with_ordinary_root_development(|| {
++            with_strongest(|| run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 80))
++        })
++    });
++    let report = result.unwrap();
++    super::super::move_progress_development_tests::assert_ordinary(&report);
++    (report, native)
++}
++
++fn evidence(report: &LeagueReport, capture: &Map41SurvivalCapture, focal_seat: SeatId) -> Value {
++    let index = focal_seat.index();
++    let closest = capture
++        .steps
++        .iter()
++        .filter_map(|step| {
++            let [own, rival] = [step.actors[index], step.actors[1 - index]];
++            let [x, y] = own.cell?;
++            let [other_x, other_y] = rival.cell?;
++            (own.alive && rival.alive).then_some(x.abs_diff(other_x) + y.abs_diff(other_y))
++        })
++        .min();
++    let own_id = capture.steps[0].actors[index].id;
++    let pickups = capture
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .filter(|event| event.kind == "pickupCollected" && event.actor_id == Some(own_id))
++        .collect::<Vec<_>>();
++    json!({
++        "closest": closest,
++        "pickups": pickups,
++        "report": report,
++    })
++}
++
++fn summary(value: &PickupMoveSummary) -> Value {
++    json!({
++        "selected": value.selected,
++        "first": value.first.as_ref().map(|witness| json!({
++            "executionTick": witness.execution_tick,
++            "plantScore": witness.plant_score,
++            "moveScore": witness.move_score,
++        })),
++    })
++}

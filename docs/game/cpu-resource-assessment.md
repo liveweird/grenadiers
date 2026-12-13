@@ -45,6 +45,10 @@ and cancellation case. Record queue wait, worker execution, result-to-admission 
 owner work separately. The existing runtime tick p99 of at most 8.33 ms and observed
 owner publication lag p99 of at most 50 ms retain their original scope, along with frame
 size, ordinary admission and cleanup limits.
+The [native Hard70 reference](../history/cpu-native-owner-load-2026-12-13.md)
+runs one and eight real roster owners on a shared pair of planning threads.
+Use it to reproduce owner-side load when the experimental controller has a
+native worker path.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

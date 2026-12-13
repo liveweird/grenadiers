@@ -1,0 +1,166 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
+@@ -25,11 +25 @@
+-    let ((hard, _), hard_trace) = capture(CASE.focal_seat, || {
+-        run_strongest(LeagueCase {
+-            focal: Focal::Hard70,
+-            ..CASE
+-        })
+-    });
+-    let (((search, _), _), search_trace) = capture(CASE.focal_seat, || {
+-        with_ordinary_root_development(|| {
+-            with_strongest(|| run_with_diagnostics(CASE, LEAGUE_UPDATE_CAP, 80).unwrap())
+-        })
+-    });
++    let ((hard, hard_trace), (search, search_trace)) = compare(CASE);
+@@ -38,11 +28 @@
+-    assert_eq!(hard.spawns, search.spawns);
+-    for report in [&hard, &search] {
+-        assert!(report.terminal && !report.censored);
+-        super::move_progress_development_tests::assert_ordinary(report);
+-    }
+-    let decisive = hard_trace
+-        .steps
+-        .iter()
+-        .find(|step| step.events.iter().any(|event| event.kind == "roundEnded"))
+-        .expect("Hard70 wins naturally")
+-        .tick;
++    let decisive = terminal_tick(&hard_trace);
+@@ -57,0 +38,135 @@
++}
++
++fn compare(
++    case: LeagueCase,
++) -> (
++    (LeagueReport, Map41SurvivalCapture),
++    (LeagueReport, Map41SurvivalCapture),
++) {
++    let ((hard, _), hard_trace) = capture(case.focal_seat, || {
++        run_strongest(LeagueCase {
++            focal: Focal::Hard70,
++            ..case
++        })
++    });
++    let (((search, _), _), search_trace) = capture(case.focal_seat, || {
++        with_ordinary_root_development(|| {
++            with_strongest(|| run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 80).unwrap())
++        })
++    });
++    assert_eq!(hard.spawns, search.spawns);
++    for report in [&hard, &search] {
++        assert!(report.terminal && !report.censored);
++        super::move_progress_development_tests::assert_ordinary(report);
++    }
++    ((hard, hard_trace), (search, search_trace))
++}
++
++fn terminal_tick(trace: &Map41SurvivalCapture) -> u64 {
++    trace
++        .steps
++        .iter()
++        .find(|step| step.events.iter().any(|event| event.kind == "roundEnded"))
++        .expect("Hard70 wins naturally")
++        .tick
++}
++
++#[test]
++#[ignore = "controlled native pressure comparison against Reactive on map 11"]
++fn selected_map11_seat_two_reactive_pressure() {
++    selected_pressure(
++        LeagueCase {
++            label: "map11-reactive-pressure-audit",
++            arena_seed: 11,
++            ..CASE
++        },
++        "cd538b88e80de304",
++        "b226b0a7f83665f0",
++    );
++}
++
++#[test]
++#[ignore = "controlled native pressure comparison against Reactive on map 31"]
++fn selected_map31_seat_one_reactive_pressure() {
++    selected_pressure(
++        LeagueCase {
++            label: "map31-reactive-pressure-audit",
++            arena_seed: 31,
++            focal_seat: SeatId::One,
++            ..CASE
++        },
++        "4d24da5592552420",
++        "9580b780f543d0c9",
++    );
++}
++
++fn selected_pressure(case: LeagueCase, search_fingerprint: &str, hard_fingerprint: &str) {
++    let ((hard, hard_trace), (search, search_trace)) = compare(case);
++    assert_eq!(search.physical_subset_fingerprint, search_fingerprint);
++    assert_eq!(hard.physical_subset_fingerprint, hard_fingerprint);
++    let terminal = terminal_tick(&hard_trace);
++    println!(
++        "GRENADIERS_CPU_REACTIVE_PRESSURE_AUDIT={}",
++        json!({
++            "arena": case.arena_seed,
++            "focalSeat": super::super::seat_name(case.focal_seat),
++            "hard70Report": hard,
++            "searchReport": search,
++            "hard70": pressure(&hard_trace, case.focal_seat),
++            "search": pressure(&search_trace, case.focal_seat),
++            "hard70Terminal": hard_trace.steps.iter().filter(|step| step.tick + 1 >= terminal).collect::<Vec<_>>(),
++            "hard70TerminalHazards": hard_trace.hazard_tail.iter().filter(|step| step.tick + 1 >= terminal).collect::<Vec<_>>(),
++        })
++    );
++}
++
++fn pressure(trace: &Map41SurvivalCapture, focal_seat: SeatId) -> Value {
++    let index = focal_seat.index();
++    let owner = trace.steps[0].actors[index].id;
++    let mut placements = BTreeMap::new();
++    let mut placement_alignment = 0;
++    let mut detonation_alignment = 0;
++    let mut detonation_count = 0;
++    let mut actor_distance_updates = BTreeMap::new();
++    let mut bomb_events = Vec::new();
++    for step in &trace.steps {
++        let focal = step.actors[index].cell;
++        let rival = step.actors[1 - index].cell;
++        if let (Some([x, y]), Some([rival_x, rival_y])) = (focal, rival) {
++            *actor_distance_updates
++                .entry(x.abs_diff(rival_x) + y.abs_diff(rival_y))
++                .or_insert(0) += 1;
++        }
++        for event in &step.events {
++            let Some(bomb) = event.bomb.as_ref().filter(|bomb| bomb.owner == owner) else {
++                continue;
++            };
++            let [x, y] = bomb.cell;
++            let in_nominal_ray = rival.is_some_and(|[rival_x, rival_y]| {
++                (x == rival_x || y == rival_y)
++                    && x.abs_diff(rival_x) + y.abs_diff(rival_y) <= bomb.range
++            });
++            match event.kind {
++                "bombPlaced" => {
++                    *placements.entry(bomb.cell).or_insert(0) += 1;
++                    placement_alignment += u64::from(in_nominal_ray);
++                }
++                "bombDetonated" => {
++                    detonation_count += 1;
++                    detonation_alignment += u64::from(in_nominal_ray);
++                }
++                _ => continue,
++            }
++            bomb_events.push(
++                json!({ "event": event, "rivalCell": rival, "withinNominalRay": in_nominal_ray }),
++            );
++        }
++    }
++    json!({
++        "placedByCell": placements.into_iter().collect::<Vec<_>>(),
++        "placementsAligned": placement_alignment,
++        "detonations": detonation_count,
++        "detonationsAligned": detonation_alignment,
++        "actorDistanceUpdates": actor_distance_updates,
++        "focalBombEvents": bomb_events,
++    })
+@@ -77,0 +193 @@
++use std::collections::BTreeMap;

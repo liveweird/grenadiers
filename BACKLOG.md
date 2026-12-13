@@ -35,6 +35,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     has 59 points from 96 cases versus 58 for authentic Hard70. The paired map interval
     crosses zero and the gain is below the promotion threshold. Prioritize converting
     safe draws into wins, especially the six distinct Reactive matchups that Hard70 wins.
+    The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
+    finds repeated distant bombing on maps 11 and 31. At the traced quiet Pickup
+    decisions, a completed same-direction move ties the plant through three-update
+    progress and the scripted plant wins on its final approach score. Compare the
+    move preference through the frozen native development cases.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

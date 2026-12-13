@@ -63,6 +63,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)
     replaces two plants with completed moves, then ordinary Search destroys the
     named block after reaching the lane. The match still draws.
+    The [frontier lane screen](docs/history/cpu-frontier-lane-development-2026-12-13.md)
+    improves from 59 to 60 points, loses the map-41 seat-Two win against Reactive,
+    turns its Hard70 draw into a loss, and fails paired progress limits.
+    Keep the plant-first control.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

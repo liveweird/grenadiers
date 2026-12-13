@@ -1,0 +1,417 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -24,0 +25 @@
++    pub(super) frontier_lane_evidence: Option<super::frontier_lane_preference::BranchEvidence>,
+@@ -305,0 +307,11 @@
++        frontier_lane_evidence: if super::frontier_lane_preference::enabled(
++            observation,
++            goal.objective,
++        ) && matches!(
++            program,
++            OwnProgram::Move(_) | OwnProgram::Plant(_)
++        ) {
++            super::frontier_lane_preference::branch_evidence(&branches)
++        } else {
++            None
++        },
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -236,0 +237 @@
++        frontier_lane_evidence: None,
+@@ -246 +246,0 @@
+-
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_lane_preference.rs
+@@ -0,0 +1,264 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, ObservedArena, WorkBudget};
++use crate::game::{CellId, Direction, Position, Terrain};
++
++use super::evaluation::Completed;
++use super::navigation::{StrategicGoal, adjacent};
++use super::pickup_move::Alternative;
++use super::rollout::BranchResult;
++use super::scoring::score_diagnostic;
++use super::{Objective, SelectionKind};
++
++#[derive(Clone, Debug, Default)]
++pub struct FrontierLanePreferenceSummary {
++    pub selected: u32,
++    pub first_tick: Option<u64>,
++    pub geometry_work: u64,
++}
++
++thread_local! {
++    static SUMMARY: RefCell<Option<FrontierLanePreferenceSummary>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        SUMMARY.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_frontier_lane_preference<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierLanePreferenceSummary) {
++    SUMMARY.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(state.is_none(), "frontier lane preference cannot nest");
++        *state = Some(FrontierLanePreferenceSummary::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = SUMMARY.with(|state| state.borrow_mut().take().unwrap());
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn enabled(observation: &Observation, objective: Objective) -> bool {
++    objective == Objective::Frontier
++        && SUMMARY.with(|state| state.borrow().is_some())
++        && observation.parts().flames.is_empty()
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) struct BranchEvidence {
++    wins: [bool; 4],
++    endpoints: [Position; 4],
++}
++
++pub(super) fn branch_evidence(branches: &[BranchResult]) -> Option<BranchEvidence> {
++    let four: &[BranchResult; 4] = branches.try_into().ok()?;
++    four.iter()
++        .all(|branch| branch.own_demolition == 0 && branch.own_upgrade == 0)
++        .then(|| BranchEvidence {
++            wins: four.map(|branch| branch.win),
++            endpoints: four.map(|branch| branch.own_committed_endpoint),
++        })
++}
++
++pub(super) fn alternative(
++    original: Completed,
++    movements: [Option<Completed>; 4],
++) -> Option<Alternative> {
++    if original.selected.kind != SelectionKind::FreshTimedPlant
++        || original.proposal.intent.manual != Some(ManualIntent::Bomb)
++        || original.continuation.is_some()
++        || original.selected.turn.is_some()
++    {
++        return None;
++    }
++    let evidence = original.frontier_lane_evidence?;
++    let plant = score_diagnostic(original.score);
++    if plant[4] <= 0 {
++        return None;
++    }
++    let movement = movements.into_iter().flatten().find(|candidate| {
++        candidate.proposal.intent.manual.is_none()
++            && candidate.proposal.intent.movement == original.proposal.intent.movement
++            && candidate.proposal.hold_ticks == original.proposal.hold_ticks
++            && candidate.proposal.execution_tick == original.proposal.execution_tick
++            && candidate.frontier_lane_evidence == Some(evidence)
++            && score_diagnostic(candidate.score)[..5] == plant[..5]
++    })?;
++    Some(Alternative { original, movement })
++}
++
++pub(super) fn select(
++    observation: &Observation,
++    position: Position,
++    range: u16,
++    goal: StrategicGoal,
++    original: Completed,
++    alternative: Option<Alternative>,
++    work: &mut WorkBudget,
++) -> Completed {
++    let Some(alternative) = alternative.filter(|candidate| {
++        candidate.matches(original)
++            && candidate.original.frontier_lane_evidence == original.frontier_lane_evidence
++    }) else {
++        return original;
++    };
++    let (Some(origin), Some(lane), Some(direction)) = (
++        position.cell(),
++        goal.target.and_then(Position::cell),
++        original.selected.root,
++    ) else {
++        return original;
++    };
++    let before = work.spent();
++    let qualifies = leads_to_useful_blast_lane(
++        &observation.parts().arena,
++        origin,
++        lane,
++        direction,
++        range,
++        work,
++    );
++    SUMMARY.with(|state| {
++        let mut state = state.borrow_mut();
++        let summary = state.as_mut().expect("active frontier lane preference");
++        summary.geometry_work += u64::from(work.spent() - before);
++        if qualifies {
++            summary.selected += 1;
++            summary
++                .first_tick
++                .get_or_insert(original.proposal.execution_tick.0);
++            alternative.movement
++        } else {
++            original
++        }
++    })
++}
++
++fn leads_to_useful_blast_lane(
++    arena: &ObservedArena,
++    origin: CellId,
++    lane: CellId,
++    direction: Direction,
++    range: u16,
++    work: &mut WorkBudget,
++) -> bool {
++    let forward = match direction {
++        Direction::North => lane.column == origin.column && lane.row < origin.row,
++        Direction::East => lane.row == origin.row && lane.column > origin.column,
++        Direction::South => lane.column == origin.column && lane.row > origin.row,
++        Direction::West => lane.row == origin.row && lane.column < origin.column,
++    };
++    if !forward || range == 0 {
++        return false;
++    }
++    let distance = separation(origin, lane);
++    let Ok(units) = u32::try_from(arena.blocks.len().saturating_add(usize::from(distance))) else {
++        return false;
++    };
++    if work.try_take(units).is_err() {
++        return false;
++    }
++    let on_route = |cell: CellId| {
++        u32::from(separation(origin, cell)) + u32::from(separation(cell, lane))
++            == u32::from(distance)
++    };
++    let mut lane_has_useful_block = false;
++    for cell in &arena.blocks {
++        if on_route(*cell) {
++            return false;
++        }
++        let origin_can_hit = (origin.row == cell.row || origin.column == cell.column)
++            && separation(origin, *cell) <= range;
++        lane_has_useful_block |= separation(lane, *cell) == 1 && !origin_can_hit;
++    }
++    if !lane_has_useful_block {
++        return false;
++    }
++    let mut cursor = origin;
++    for _ in 0..distance {
++        let Some(next) = adjacent(cursor, direction) else {
++            return false;
++        };
++        if arena.index(next).and_then(|index| arena.terrain.get(index)) != Some(&Terrain::Floor) {
++            return false;
++        }
++        cursor = next;
++    }
++    cursor == lane
++}
++
++fn separation(first: CellId, second: CellId) -> u16 {
++    first
++        .column
++        .abs_diff(second.column)
++        .saturating_add(first.row.abs_diff(second.row))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const ORIGIN: CellId = CellId::new(5, 1);
++    const LANE: CellId = CellId::new(3, 1);
++    const BARRIER: CellId = CellId::new(3, 2);
++
++    fn arena() -> ObservedArena {
++        ObservedArena {
++            width: 7,
++            height: 5,
++            terrain: vec![Terrain::Floor; 35],
++            blocks: vec![BARRIER],
++        }
++    }
++
++    fn qualifies(arena: &ObservedArena, work: &mut WorkBudget) -> bool {
++        leads_to_useful_blast_lane(arena, ORIGIN, LANE, Direction::West, 2, work)
++    }
++
++    #[test]
++    fn charges_the_straight_open_lane_to_a_new_blast_neighbor() {
++        let mut work = WorkBudget::new(3);
++        assert!(qualifies(&arena(), &mut work));
++        assert_eq!(work.spent(), 3);
++    }
++
++    #[test]
++    fn preserves_ordinary_behavior_without_geometry_allowance() {
++        let mut work = WorkBudget::new(2);
++        assert!(!qualifies(&arena(), &mut work));
++        assert_eq!(work.spent(), 0);
++    }
++
++    #[test]
++    fn rejects_soft_and_solid_corridor_blocks() {
++        let midway = CellId::new(4, 1);
++        let mut soft = arena();
++        soft.blocks.push(midway);
++        assert!(!qualifies(&soft, &mut WorkBudget::new(4)));
++        let mut solid = arena();
++        let index = solid.index(midway).unwrap();
++        solid.terrain[index] = Terrain::Wall;
++        assert!(!qualifies(&solid, &mut WorkBudget::new(3)));
++    }
++
++    #[test]
++    fn preserves_a_plant_that_already_reaches_the_lane_neighbor() {
++        let mut arena = arena();
++        arena.blocks = vec![CellId::new(2, 1)];
++        assert!(!leads_to_useful_blast_lane(
++            &arena,
++            ORIGIN,
++            LANE,
++            Direction::West,
++            3,
++            &mut WorkBudget::new(3),
++        ));
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++mod frontier_lane_preference;
+@@ -70,0 +72,2 @@
++#[doc(hidden)]
++pub use frontier_lane_preference::{FrontierLanePreferenceSummary, with_frontier_lane_preference};
+--- a/core/src/cpu/experimental/navigation.rs
++++ b/core/src/cpu/experimental/navigation.rs
+@@ -206 +206 @@
+-fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++pub(super) fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -29,0 +30,2 @@
++    let frontier_lane =
++        !occupied && super::frontier_lane_preference::enabled(observation, goal.objective);
+@@ -48 +50 @@
+-                if pickup_move && matches!(program, OwnProgram::Move(_)) {
++                if (pickup_move || frontier_lane) && matches!(program, OwnProgram::Move(_)) {
+@@ -87 +89,5 @@
+-    let alternative = if pickup_move && !exhausted {
++    let alternative = if exhausted {
++        None
++    } else if frontier_lane {
++        best.and_then(|original| super::frontier_lane_preference::alternative(original, moves))
++    } else if pickup_move {
+--- a/core/src/cpu/experimental/pickup_move.rs
++++ b/core/src/cpu/experimental/pickup_move.rs
+@@ -57,2 +57,11 @@
+-    original: Completed,
+-    movement: Completed,
++    pub(super) original: Completed,
++    pub(super) movement: Completed,
++}
++
++impl Alternative {
++    pub(super) fn matches(&self, completed: Completed) -> bool {
++        completed.proposal == self.original.proposal
++            && completed.score == self.original.score
++            && completed.continuation == self.original.continuation
++            && completed.selected == self.original.selected
++    }
+@@ -92 +101 @@
+-    let Some(Alternative { original, movement }) = alternative else {
++    let Some(alternative) = alternative.filter(|candidate| candidate.matches(completed)) else {
+@@ -95,6 +104 @@
+-    if exhausted
+-        || completed.proposal != original.proposal
+-        || completed.score != original.score
+-        || completed.continuation != original.continuation
+-        || completed.selected != original.selected
+-    {
++    if exhausted {
+@@ -102,0 +107 @@
++    let movement = alternative.movement;
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -348,5 +348,20 @@
+-                    super::pickup_move::select(
+-                        completed,
+-                        pickup_move,
+-                        exhausted || work.exhausted(),
+-                    )
++                    if !exhausted
++                        && !work.exhausted()
++                        && super::frontier_lane_preference::enabled(observation, goal.objective)
++                    {
++                        super::frontier_lane_preference::select(
++                            observation,
++                            scene.own.position,
++                            scene.own.bomb_range,
++                            goal,
++                            completed,
++                            pickup_move,
++                            work,
++                        )
++                    } else {
++                        super::pickup_move::select(
++                            completed,
++                            pickup_move,
++                            exhausted || work.exhausted(),
++                        )
++                    }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -3 +3,2 @@
+-        PickupMoveSummary, with_ordinary_root_development, with_pickup_move_preference,
++        PickupMoveSummary, with_frontier_lane_preference, with_ordinary_root_development,
++        with_pickup_move_preference,
+@@ -39,0 +41,37 @@
++}
++
++macro_rules! frontier_lane_map_test {
++    ($(($name:ident, $arena:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in frontier lane preference development partition"]
++        fn $name() {
++            super::move_progress_development_tests::run_map($arena, run_frontier_lane_case);
++        }
++    )+};
++}
++
++frontier_lane_map_test!(
++    (selected_frontier_lane_development_map_11, 11),
++    (selected_frontier_lane_development_map_17, 17),
++    (selected_frontier_lane_development_map_23, 23),
++    (selected_frontier_lane_development_map_29, 29),
++    (selected_frontier_lane_development_map_31, 31),
++    (selected_frontier_lane_development_map_37, 37),
++    (selected_frontier_lane_development_map_41, 41),
++    (selected_frontier_lane_development_map_43, 43),
++);
++
++fn run_frontier_lane_case(case: LeagueCase) {
++    let ((), summary) = with_frontier_lane_preference(|| super::run_treatment_case(case));
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LANE_SELECTIONS={}",
++        json!({
++            "map": case.arena_seed,
++            "seat": super::super::seat_name(case.focal_seat),
++            "simulation": case.simulation_seed,
++            "reference": case.reference.identity(),
++            "selected": summary.selected,
++            "firstTick": summary.first_tick,
++            "geometryWork": summary.geometry_work,
++        })
++    );

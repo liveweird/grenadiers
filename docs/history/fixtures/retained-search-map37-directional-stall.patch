@@ -1,0 +1,209 @@
+--- a/core/src/cpu/experimental/retained_tail_capture.rs
++++ b/core/src/cpu/experimental/retained_tail_capture.rs
+@@ -3,2 +3,2 @@
+-use crate::cpu::{BombKnowledge, MemoryKey, Observation, WorkBudget};
+-use crate::game::Tick;
++use crate::cpu::{BombKnowledge, MemoryKey, Observation, ObservedActor, WorkBudget};
++use crate::game::{Direction, Tick};
+@@ -26,0 +27,4 @@
++    pub own_position: Option<[i32; 2]>,
++    pub own_heading: Option<String>,
++    pub own_equipment: Option<String>,
++    pub neighbors: Vec<NeighborFacts>,
+@@ -43,0 +48,11 @@
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct NeighborFacts {
++    pub direction: String,
++    pub cell: Option<[u16; 2]>,
++    pub terrain: Option<String>,
++    pub soft_block: bool,
++    pub actor: bool,
++    pub bomb: bool,
+@@ -115,0 +131,4 @@
++        let own = parts.actors.iter().find_map(|actor| match actor {
++            ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++            _ => None,
++        });
+@@ -120,0 +140,4 @@
++            own_position: own.map(|actor| [actor.position.x, actor.position.y]),
++            own_heading: own.map(|actor| format!("{:?}", actor.heading)),
++            own_equipment: own.and_then(|actor| actor.equipment.map(|item| format!("{item:?}"))),
++            neighbors: own.map_or_else(Vec::new, |actor| neighbors(parts, actor.position.cell())),
+@@ -129,0 +153,35 @@
++}
++
++fn neighbors(
++    parts: &crate::cpu::ObservationParts,
++    origin: Option<crate::game::CellId>,
++) -> Vec<NeighborFacts> {
++    [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++    .into_iter()
++    .map(|direction| {
++        let cell = origin.and_then(|cell| super::quiet_frontier_exit_support::adjacent(cell, direction));
++        let terrain = cell
++            .and_then(|cell| parts.arena.index(cell))
++            .and_then(|index| parts.arena.terrain.get(index))
++            .map(|terrain| format!("{terrain:?}"));
++        NeighborFacts {
++            direction: format!("{direction:?}"),
++            cell: cell.map(|cell| [cell.column, cell.row]),
++            terrain,
++            soft_block: cell.is_some_and(|cell| parts.arena.blocks.contains(&cell)),
++            actor: cell.is_some_and(|cell| {
++                parts.actors.iter().any(|actor| {
++                    matches!(actor, ObservedActor::Visible(actor) if actor.alive && actor.position.cell() == Some(cell))
++                })
++            }),
++            bomb: cell.is_some_and(|cell| {
++                matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.iter().any(|bomb| bomb.cell == cell))
++            }),
++        }
++    })
++    .collect()
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_directional_stall_diagnosis.rs
+@@ -0,0 +1,124 @@
++use super::*;
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct DirectionalSpan {
++    start: u64,
++    end: u64,
++    updates: u64,
++    position: [i32; 2],
++    admissions: Vec<u64>,
++    movements: Vec<String>,
++}
++
++#[test]
++#[ignore = "bounded map37 directional-stationary diagnosis"]
++fn selected_map37_directional_stall_diagnosis() {
++    let control = run_arm(false);
++    let treatment = run_arm(true);
++    let control_spans = directional_spans(&control.rows);
++    let treatment_spans = directional_spans(&treatment.rows);
++    assert_eq!(directional_updates(&control_spans), 70);
++    assert_eq!(directional_updates(&treatment_spans), 127);
++    let treatment_only = treatment_spans
++        .iter()
++        .filter(|span| !control_spans.contains(span))
++        .collect::<Vec<_>>();
++    let span = treatment_only
++        .iter()
++        .copied()
++        .max_by_key(|span| (span.updates, std::cmp::Reverse(span.start)))
++        .expect("treatment-only directional-stationary span");
++    let trace = directional_trace(&treatment.rows, span);
++    let decisions = span_decisions(&treatment.decisions.decisions, span);
++    assert_reports(&control, &treatment);
++    println!(
++        "GRENADIERS_CPU_MAP37_DIRECTIONAL_STALL_DIAGNOSIS={}",
++        serde_json::json!({
++            "label":"map37-directional-stall-diagnosis",
++            "control":summary(&control, &control_spans),
++            "treatment":summary(&treatment, &treatment_spans),
++            "earliestLongestTreatmentOnly":span,
++            "trace":trace,"decisionContext":decisions,
++        })
++    );
++}
++
++fn directional_spans(rows: &[TailRow]) -> Vec<DirectionalSpan> {
++    let mut output = Vec::new();
++    let mut start = 0;
++    while start < rows.len() {
++        if !directional_stationary(&rows[start]) {
++            start += 1;
++            continue;
++        }
++        let mut end = start;
++        while end + 1 < rows.len() && directional_stationary(&rows[end + 1]) {
++            end += 1;
++        }
++        let mut admissions = rows[start..=end]
++            .iter()
++            .filter_map(|row| row.admission_tick)
++            .collect::<Vec<_>>();
++        admissions.dedup();
++        let mut movements = rows[start..=end]
++            .iter()
++            .filter_map(|row| row.movement.clone())
++            .collect::<Vec<_>>();
++        movements.dedup();
++        output.push(DirectionalSpan {
++            start: rows[start].tick,
++            end: rows[end].tick,
++            updates: (end - start + 1) as u64,
++            position: rows[start].start,
++            admissions,
++            movements,
++        });
++        start = end + 1;
++    }
++    output
++}
++
++fn directional_stationary(row: &TailRow) -> bool {
++    row.start_alive
++        && !row.frozen_at_start
++        && row.stationary
++        && row
++            .movement
++            .as_ref()
++            .is_some_and(|movement| movement.starts_with("Direction("))
++}
++
++fn directional_updates(spans: &[DirectionalSpan]) -> u64 {
++    spans.iter().map(|span| span.updates).sum()
++}
++
++fn directional_trace(rows: &[TailRow], span: &DirectionalSpan) -> Vec<TailRow> {
++    rows.iter()
++        .filter(|row| row.tick + 6 >= span.start && row.tick <= span.end + 6)
++        .cloned()
++        .collect()
++}
++
++fn span_decisions<'a>(
++    decisions: &'a [RetainedTailDecision],
++    span: &DirectionalSpan,
++) -> Vec<&'a RetainedTailDecision> {
++    let first = span.admissions[0].saturating_sub(3);
++    let last = span.admissions.last().copied().unwrap() + 4;
++    decisions
++        .iter()
++        .filter(|row| first <= row.execution_tick && row.execution_tick <= last)
++        .collect()
++}
++
++fn summary(arm: &Arm, spans: &[DirectionalSpan]) -> serde_json::Value {
++    serde_json::json!({
++        "fingerprint":arm.report.physical_subset_fingerprint,
++        "nonExemptDirectionalStationary":directional_updates(spans),
++        "spanCount":spans.len(),
++        "longestSpan":spans.iter().map(|span|span.updates).max().unwrap_or(0),
++        "unknownWaitUpdates":arm.report.sides[1].finite_wait_metrics.as_ref().unwrap().unknown_wait_updates,
++        "spans":spans,"shadowExact":arm.report.shadow_exact,"replayExact":arm.report.replay_exact,
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_retained_tail_diagnosis.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_retained_tail_diagnosis.rs
+@@ -23,0 +24,3 @@
++
++#[path = "cpu_challenger_league_map37_directional_stall_diagnosis.rs"]
++mod directional_stall;
+@@ -43,0 +47,2 @@
++    start_alive: bool,
++    frozen_at_start: bool,
+@@ -125,0 +131,2 @@
++            start_alive: start.alive,
++            frozen_at_start: start.frozen,

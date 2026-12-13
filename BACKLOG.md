@@ -49,8 +49,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reaches the adjacent tile but raises full-match non-exempt stationary updates
     from 70 to 127. The [retained-tail audit](docs/history/cpu-map37-retained-tail-2026-12-13.md)
     classifies the added finite waits and shows the first spans a bomb and its
-    flames. Keep those waits and trace why the actor remains stationary during
-    admitted directional movement.
+    flames. The [directional-stall audit](docs/history/cpu-map37-directional-stall-2026-12-13.md)
+    attributes 17 of the 57 additional stationary updates to renewed West commands
+    against a visible soft block. An alternative direction still needs a validated escape.
   - Use the [56-point side-exit screen](docs/history/cpu-connectivity-development-2026-12-13.md)
     as the safer development control. The [optimized structural candidate](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     scores 59 out of 96 versus 52 for retained Search. Its map-clustered interval includes

@@ -124,8 +124,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [narrower filters](docs/history/cpu-frontier-late-turn-filters-2026-12-13.md)
     reach 58 points with stronger demolition and progress checks and 57
     with an added residence requirement. The residence arm introduces a loss.
-    Trace the 58-point arm's remaining map-41 Reactive chain death and
-    reduce repeated evaluation of plants that fail the demolition check.
+    The [early demolition check](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md)
+    removes 95.39% of the added planning work and reproduces all 96
+    structural-filter matches. Trace the remaining map-41 Reactive chain death.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

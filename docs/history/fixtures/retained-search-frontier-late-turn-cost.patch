@@ -1,0 +1,192 @@
+--- a/core/src/cpu/experimental/frontier_late_turn.rs
++++ b/core/src/cpu/experimental/frontier_late_turn.rs
+@@ -1 +1 @@
+-use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++use crate::cpu::{Observation, WorkBudget};
+@@ -12,3 +12 @@
+-use super::{Diagnostics, NoPlan, Objective};
+-
+-const MAX_WORK: u32 = 65_536;
++use super::{Diagnostics, NoPlan};
+@@ -70,0 +69 @@
++    pub early_rejected: u64,
+@@ -205 +204 @@
+-    if !eligible(
++    if !super::frontier_late_turn_guard::eligible(
+@@ -319,21 +317,0 @@
+-fn eligible(
+-    observation: &Observation,
+-    scene: &TacticalScene,
+-    original: Completed,
+-    goal: StrategicGoal,
+-    allow_approach: bool,
+-    search_exhausted: bool,
+-    work: WorkBudget,
+-) -> bool {
+-    allow_approach
+-        && !search_exhausted
+-        && !work.exhausted()
+-        && work.limit() <= MAX_WORK
+-        && original.proposal.intent.manual != Some(ManualIntent::Bomb)
+-        && original.continuation.is_none()
+-        && goal.objective == Objective::Frontier
+-        && goal.target.and_then(crate::game::Position::cell) == scene.own.position.cell()
+-        && observation.parts().flames.is_empty()
+-        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
+-}
+-
+@@ -361,0 +340,17 @@
++pub(super) fn rejects_low_marginal_demolition(program: OwnProgram, demolition: u16) -> bool {
++    let OwnProgram::BentPlant(bend) = program else {
++        return false;
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut().filter(|state| state.active == Some(bend)) else {
++            return false;
++        };
++        if demolition >= 2 || !super::frontier_late_turn_filter::cost_active() {
++            return false;
++        }
++        state.summary.early_rejected = state.summary.early_rejected.saturating_add(1);
++        true
++    })
++}
++
+--- a/core/src/cpu/experimental/frontier_late_turn_filter.rs
++++ b/core/src/cpu/experimental/frontier_late_turn_filter.rs
+@@ -14,0 +15 @@
++    StructuralCost,
+@@ -57,0 +59,7 @@
++#[doc(hidden)]
++pub fn with_frontier_late_turn_cost<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierLateTurnDevelopmentSummary) {
++    with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, operation)
++}
++
+@@ -81,0 +90,9 @@
++}
++
++pub(super) fn cost_active() -> bool {
++    STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.arm == FrontierLateTurnFilterArm::StructuralCost)
++    })
+@@ -140 +157 @@
+-            arm: FrontierLateTurnFilterArm::Structural,
++            arm: FrontierLateTurnFilterArm::Structural | FrontierLateTurnFilterArm::StructuralCost,
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_late_turn_guard.rs
+@@ -0,0 +1,29 @@
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++
++use super::Objective;
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::scene::TacticalScene;
++
++const MAX_WORK: u32 = 65_536;
++
++pub(super) fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: Completed,
++    goal: StrategicGoal,
++    allow_approach: bool,
++    search_exhausted: bool,
++    work: WorkBudget,
++) -> bool {
++    allow_approach
++        && !search_exhausted
++        && !work.exhausted()
++        && work.limit() <= MAX_WORK
++        && original.proposal.intent.manual != Some(ManualIntent::Bomb)
++        && original.continuation.is_none()
++        && goal.objective == Objective::Frontier
++        && goal.target.and_then(crate::game::Position::cell) == scene.own.position.cell()
++        && observation.parts().flames.is_empty()
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -15,0 +16 @@
++mod frontier_late_turn_guard;
+@@ -61 +62,3 @@
+-pub use frontier_late_turn_filter::{FrontierLateTurnFilterArm, with_frontier_late_turn_filter};
++pub use frontier_late_turn_filter::{
++    FrontierLateTurnFilterArm, with_frontier_late_turn_cost, with_frontier_late_turn_filter,
++};
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -125,0 +126,4 @@
++    if super::frontier_late_turn::rejects_low_marginal_demolition(own_program, own_demolition) {
++        super::stall_candidates::reject_branch("late_frontier_low_marginal_demolition", 0, &duel);
++        return Ok(None);
++    }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -24,0 +25,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_late_turn_cost_tests.rs"]
++mod frontier_late_turn_cost_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_late_turn_cost_tests.rs
+@@ -0,0 +1,55 @@
++use grenadiers_core::cpu::experimental::{
++    MoveProgressExperiment, RivalStopPlantExperiment, with_fresh_bomb_connectivity_development,
++    with_frontier_late_turn_cost, with_move_progress_experiment, with_rival_stop_plant_experiment,
++};
++
++use super::{LeagueCase, move_progress_development_tests, run, seat_name};
++
++macro_rules! map_test {
++    ($name:ident, $seed:literal) => {
++        #[test]
++        #[ignore = "opt-in frontier late-turn cost partition"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, run_case);
++        }
++    };
++}
++
++map_test!(selected_late_cost_map_11, 11);
++map_test!(selected_late_cost_map_17, 17);
++map_test!(selected_late_cost_map_23, 23);
++map_test!(selected_late_cost_map_29, 29);
++map_test!(selected_late_cost_map_31, 31);
++map_test!(selected_late_cost_map_37, 37);
++map_test!(selected_late_cost_map_41, 41);
++map_test!(selected_late_cost_map_43, 43);
++
++fn run_case(case: LeagueCase) {
++    let (((report, summary), connectivity), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_frontier_late_turn_cost(|| {
++                        run(case, super::LEAGUE_UPDATE_CAP).expect("fixed late-turn cost case")
++                    })
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(summary.early_rejected <= summary.generated);
++    assert!(summary.selected <= summary.completed);
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_COST={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_COST_SUMMARY={}",
++        serde_json::json!({
++            "arenaSeed": case.arena_seed, "focalSeat": seat_name(case.focal_seat),
++            "simulationSeed": case.simulation_seed, "referenceIdentity": case.reference.identity(),
++            "selected": summary.selected, "earlyRejected": summary.early_rejected,
++            "extraPlanningWork": summary.extra_charged_work,
++            "connectivitySelected": connectivity.selected, "connectivityExtraWork": connectivity.extra_work,
++        })
++    );
++}

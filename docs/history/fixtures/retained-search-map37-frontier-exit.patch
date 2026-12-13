@@ -1,0 +1,568 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_exit_witness.rs
+@@ -0,0 +1,284 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
++
++use super::SelectionKind;
++use super::evaluation::Completed;
++use super::program::OwnProgram;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++
++const START: u64 = 10_744;
++const MAX_END: u64 = START + 9;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct FrontierExitWitnessSummary {
++    pub limit: u8,
++    pub substitutions: u8,
++    pub released_tick: Option<u64>,
++    pub rows: Vec<FrontierExitWitnessRow>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct FrontierExitWitnessRow {
++    pub execution_tick: u64,
++    pub position: [i32; 2],
++    pub cell: Option<[u16; 2]>,
++    pub completed_move_roots: Vec<&'static str>,
++    pub ordinary_root: Option<&'static str>,
++    pub ordinary_score: Option<[i64; 6]>,
++    pub east_score: Option<[i64; 6]>,
++    pub work_spent: u32,
++    pub exhausted: bool,
++    pub work_exhausted: bool,
++    pub substituted: bool,
++    pub reason: &'static str,
++}
++
++#[derive(Default)]
++struct State {
++    active: bool,
++    closed: bool,
++    limit: u8,
++    origin: Option<CellId>,
++    summary: FrontierExitWitnessSummary,
++    draft: Option<Draft>,
++}
++
++struct Draft {
++    execution_tick: Tick,
++    position: Position,
++    supported: bool,
++    completed_move_roots: [bool; 4],
++    east: Option<Completed>,
++}
++
++thread_local! {
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_frontier_exit_witness<T>(
++    limit: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierExitWitnessSummary) {
++    assert!((1..=4).contains(&limit));
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(!state.active, "frontier-exit witness cannot nest");
++        state.active = true;
++        state.limit = limit;
++        state.summary.limit = limit;
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary.clone());
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn begin(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    fresh_scope: bool,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if !state.active
++            || state.closed
++            || execution_tick.0 < START
++            || execution_tick.0 > MAX_END + 3
++        {
++            return;
++        }
++        let cell = scene.own.position.cell();
++        if state.origin.is_none() && execution_tick.0 == START {
++            state.origin = cell;
++        }
++        let supported = fresh_scope && supported_view(observation, scene, state.origin);
++        state.draft = Some(Draft {
++            execution_tick,
++            position: scene.own.position,
++            supported,
++            completed_move_roots: [false; 4],
++            east: None,
++        });
++    });
++}
++
++pub(super) fn completed(program: OwnProgram, completed: Completed) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(draft) = &mut state.draft else {
++            return;
++        };
++        if let OwnProgram::Move(direction) = program {
++            draft.completed_move_roots[direction_index(direction)] = true;
++        }
++        if program == OwnProgram::Move(Direction::East) {
++            draft.east = Some(completed);
++        }
++    });
++}
++
++pub(super) fn finish(
++    original: Option<Completed>,
++    exhausted: bool,
++    work: WorkBudget,
++) -> Option<Completed> {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(draft) = state.draft.take() else {
++            return original;
++        };
++        let ordinary_root = original
++            .and_then(|value| value.selected.root)
++            .map(direction_name);
++        let ordinary_score = original.map(|value| score_diagnostic(value.score));
++        let east_score = draft.east.map(|value| score_diagnostic(value.score));
++        let entered = state
++            .origin
++            .is_some_and(|origin| draft.position.cell() != Some(origin));
++        let (replacement, reason) = if entered {
++            state
++                .summary
++                .released_tick
++                .get_or_insert(draft.execution_tick.0);
++            (None, "originExited")
++        } else if draft.execution_tick.0 > MAX_END {
++            (None, "segmentEnded")
++        } else if state.summary.substitutions >= state.limit {
++            (None, "pulseLimit")
++        } else if !draft.supported {
++            (None, "unsupportedView")
++        } else if exhausted || work.exhausted() {
++            (None, "workExhausted")
++        } else if original.is_none() {
++            (None, "ordinaryMissing")
++        } else if !ordinary_move(original) {
++            (None, "ordinaryNotMove")
++        } else if draft.east.is_none() {
++            (None, "eastMissing")
++        } else if !tactical_preserved(east_score, ordinary_score) {
++            (None, "eastTacticallyWorse")
++        } else {
++            (draft.east, "eastSubstituted")
++        };
++        if replacement.is_some() {
++            state.summary.substitutions = state.summary.substitutions.saturating_add(1);
++        } else {
++            state.closed = true;
++            state
++                .summary
++                .released_tick
++                .get_or_insert(draft.execution_tick.0);
++        }
++        state.summary.rows.push(FrontierExitWitnessRow {
++            execution_tick: draft.execution_tick.0,
++            position: [draft.position.x, draft.position.y],
++            cell: draft.position.cell().map(|cell| [cell.column, cell.row]),
++            completed_move_roots: [
++                Direction::North,
++                Direction::East,
++                Direction::South,
++                Direction::West,
++            ]
++            .into_iter()
++            .filter(|direction| draft.completed_move_roots[direction_index(*direction)])
++            .map(direction_name)
++            .collect(),
++            ordinary_root,
++            ordinary_score,
++            east_score,
++            work_spent: work.spent(),
++            exhausted,
++            work_exhausted: work.exhausted(),
++            substituted: replacement.is_some(),
++            reason,
++        });
++        replacement.or(original)
++    })
++}
++
++fn supported_view(
++    observation: &Observation,
++    scene: &TacticalScene,
++    origin: Option<CellId>,
++) -> bool {
++    if scene.own.live_bomb_count != 0
++        || scene.observed_owned_bomb
++        || !observation.parts().flames.is_empty()
++        || !observation
++            .parts()
++            .actors
++            .iter()
++            .all(|actor| matches!(actor, ObservedActor::Visible(_)))
++        || !matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++    {
++        return false;
++    }
++    let Some(origin) = origin.filter(|origin| scene.own.position.cell() == Some(*origin)) else {
++        return false;
++    };
++    let east = CellId::new(origin.column.saturating_add(1), origin.row);
++    let Some(north_row) = east.row.checked_sub(1) else {
++        return false;
++    };
++    terrain(observation, east) == Some(Terrain::Floor)
++        && !observation.parts().arena.blocks.contains(&east)
++        && observation
++            .parts()
++            .arena
++            .blocks
++            .contains(&CellId::new(east.column, north_row))
++}
++
++fn terrain(observation: &Observation, cell: CellId) -> Option<Terrain> {
++    observation
++        .parts()
++        .arena
++        .index(cell)
++        .and_then(|index| observation.parts().arena.terrain.get(index).copied())
++}
++
++fn ordinary_move(original: Option<Completed>) -> bool {
++    original.is_some_and(|value| {
++        value.selected.kind == SelectionKind::ProjectedMove
++            && value.selected.manual.is_none()
++            && value.proposal.intent.manual != Some(ManualIntent::Bomb)
++    })
++}
++
++fn tactical_preserved(east: Option<[i64; 6]>, original: Option<[i64; 6]>) -> bool {
++    east.zip(original)
++        .is_some_and(|(east, original)| (0..4).all(|index| east[index] >= original[index]))
++}
++
++const fn direction_name(direction: Direction) -> &'static str {
++    match direction {
++        Direction::North => "north",
++        Direction::East => "east",
++        Direction::South => "south",
++        Direction::West => "west",
++    }
++}
++
++const fn direction_index(direction: Direction) -> usize {
++    match direction {
++        Direction::North => 0,
++        Direction::East => 1,
++        Direction::South => 2,
++        Direction::West => 3,
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++mod frontier_exit_witness;
+@@ -69,0 +71,2 @@
++#[doc(hidden)]
++pub use frontier_exit_witness::{FrontierExitWitnessSummary, with_frontier_exit_witness};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -42,0 +43 @@
++                super::frontier_exit_witness::completed(program, completed);
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -244,0 +245,6 @@
++    super::frontier_exit_witness::begin(
++        observation,
++        scene,
++        execution_tick,
++        allow_recovery && allow_approach_turn,
++    );
+@@ -258,0 +265 @@
++    let best = super::frontier_exit_witness::finish(best, exhausted, *work);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -10,0 +11,2 @@
++#[path = "cpu_challenger_league_map37_frontier_exit.rs"]
++pub(super) mod map37_frontier_exit;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_exit.rs
+@@ -0,0 +1,243 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        Observation, ObservedActor,
++        experimental::{
++            FrontierExitWitnessSummary, with_frontier_exit_witness, with_ordinary_root_development,
++        },
++    },
++    game::{CellId, SeatId},
++};
++use serde_json::{Value, json};
++
++use super::super::super::AcceptedHistory;
++use super::super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, map41_survival_capture,
++    move_progress_development_tests, run_with_diagnostics,
++};
++use super::with_strongest;
++
++const OBSERVED: [u64; 7] = [10_740, 10_743, 10_746, 10_749, 10_752, 10_755, 10_758];
++const CASE: LeagueCase = LeagueCase {
++    label: "map37-reactive-offense-audit",
++    arena_seed: 37,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::Two,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[derive(Clone)]
++struct Input {
++    observation: Observation,
++    history: AcceptedHistory,
++}
++
++struct Captured {
++    report: LeagueReport,
++    native: map41_survival_capture::Map41SurvivalCapture,
++    summary: FrontierExitWitnessSummary,
++    inputs: Vec<Input>,
++}
++
++thread_local! {
++    static INPUTS: RefCell<Option<Vec<Input>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        INPUTS.with(|inputs| *inputs.borrow_mut() = None);
++    }
++}
++
++pub(in super::super) fn observe(observation: &Observation, history: &AcceptedHistory) {
++    if !OBSERVED.contains(&observation.parts().tick.0) {
++        return;
++    }
++    INPUTS.with(|inputs| {
++        if let Some(inputs) = inputs.borrow_mut().as_mut() {
++            inputs.push(Input {
++                observation: observation.clone(),
++                history: history.clone(),
++            });
++        }
++    });
++}
++
++#[test]
++#[ignore = "bounded map37 sustained frontier-exit closed-loop witness"]
++fn selected_map37_frontier_exit_witness() {
++    let single = capture(1);
++    let sustained = capture(4);
++    for captured in [&single, &sustained] {
++        move_progress_development_tests::assert_ordinary(&captured.report);
++        assert_eq!(captured.inputs.len(), OBSERVED.len());
++        assert_eq!(
++            captured
++                .inputs
++                .iter()
++                .map(|input| input.observation.parts().tick.0)
++                .collect::<Vec<_>>(),
++            OBSERVED
++        );
++    }
++    assert_eq!(single.summary.substitutions, 1);
++    assert_eq!(sustained.summary.substitutions, 4);
++    let single_entry = first_entry(&single.native);
++    let sustained_entry = first_entry(&sustained.native);
++    assert_eq!(single_entry, None);
++    assert_eq!(sustained_entry, Some(10_754));
++    assert_eq!(sustained.summary.released_tick, Some(10_756));
++    assert_eq!(sustained.summary.rows.len(), 5);
++    assert_eq!(
++        sustained.summary.rows.last().unwrap().reason,
++        "originExited"
++    );
++    assert_eq!(first_own_bomb(&sustained.native), Some((10_756, [9, 11])));
++    assert!(sustained.native.steps.last().unwrap().actors[1].alive);
++    println!(
++        "GRENADIERS_CPU_MAP37_FRONTIER_EXIT={}",
++        json!({
++            "label":"map37-seat2-reactive-frontier-exit",
++            "singlePulse":evidence(&single,single_entry),
++            "sustained":evidence(&sustained,sustained_entry),
++        })
++    );
++}
++
++fn capture(limit: u8) -> Captured {
++    INPUTS.with(|inputs| {
++        assert!(
++            inputs.borrow().is_none(),
++            "map37 exit input capture cannot nest"
++        );
++        *inputs.borrow_mut() = Some(Vec::with_capacity(OBSERVED.len()));
++    });
++    let guard = Guard;
++    let (((((result, native), _lateral), _ordinary), summary), inputs) = {
++        let captured = with_frontier_exit_witness(limit, || {
++            with_ordinary_root_development(|| {
++                with_strongest(|| {
++                    map41_survival_capture::capture(CASE.focal_seat, || {
++                        run_with_diagnostics(CASE, super::super::LEAGUE_UPDATE_CAP, 80)
++                    })
++                })
++            })
++        });
++        let inputs = INPUTS.with(|inputs| inputs.borrow_mut().take().expect("active capture"));
++        (captured, inputs)
++    };
++    drop(guard);
++    Captured {
++        report: result.expect("frozen map37 frontier-exit replay"),
++        native,
++        summary,
++        inputs,
++    }
++}
++
++fn first_entry(native: &map41_survival_capture::Map41SurvivalCapture) -> Option<u64> {
++    native.steps.iter().find_map(|step| {
++        (step.tick >= 10_744 && step.actors[SeatId::Two.index()].cell == Some([9, 11]))
++            .then_some(step.tick)
++    })
++}
++
++fn first_own_bomb(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++) -> Option<(u64, [u16; 2])> {
++    native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find_map(|event| {
++            (event.kind == "bombPlaced")
++                .then_some(event.bomb.as_ref())
++                .flatten()
++                .filter(|bomb| bomb.owner == 2 && bomb.placed_at >= 10_744)
++                .map(|bomb| (bomb.placed_at, bomb.cell))
++        })
++}
++
++fn evidence(captured: &Captured, entry: Option<u64>) -> Value {
++    let steps = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (10_738..=10_800).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let admitted = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| (10_738..=10_800).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    let events = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (10_738..=10_980).contains(&step.tick) && !step.events.is_empty())
++        .collect::<Vec<_>>();
++    json!({
++        "report":{
++            "fingerprint":captured.report.physical_subset_fingerprint,
++            "result":captured.report.round_result,"runningUpdates":captured.report.running_updates,
++            "stationary":captured.report.sides[1].finite_wait_metrics.as_ref()
++                .map(|metrics|metrics.non_exempt_stationary_updates),
++            "shadowExact":captured.report.shadow_exact,"replayExact":captured.report.replay_exact,
++            "pendingQueue":captured.report.pending_queue_after_drain,
++            "outstandingControllers":captured.report.outstanding_controllers,
++        },
++        "witness":captured.summary,"firstEntryTick":entry,
++        "firstOwnBombAfterWitness":first_own_bomb(&captured.native),
++        "fairInputs":captured.inputs.iter().map(input_witness).collect::<Vec<_>>(),
++        "admittedFocalInputs":admitted,"nativeSteps":steps,"nearbyEvents":events,
++    })
++}
++
++fn input_witness(input: &Input) -> Value {
++    let parts = input.observation.parts();
++    let own = parts
++        .actors
++        .iter()
++        .find_map(|actor| match actor {
++            ObservedActor::Visible(actor) if actor.seat == SeatId::Two => Some(actor),
++            _ => None,
++        })
++        .unwrap();
++    let cells = [CellId::new(8, 11), CellId::new(9, 11), CellId::new(9, 10)].map(|cell| {
++        let terrain = parts
++            .arena
++            .index(cell)
++            .and_then(|index| parts.arena.terrain.get(index));
++        json!({"cell":[cell.column,cell.row],"terrain":format!("{terrain:?}"),
++            "softBlock":parts.arena.blocks.contains(&cell)})
++    });
++    let history = input
++        .history
++        .admissions()
++        .iter()
++        .rev()
++        .take(6)
++        .rev()
++        .map(|row| {
++            json!({
++                "executionTick":row.execution_tick.0,"movement":format!("{:?}",row.movement),
++                "bombAccepted":row.bomb_accepted,
++            })
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "observedTick":parts.tick.0,"position":[own.position.x,own.position.y],
++        "cell":own.position.cell().map(|cell|[cell.column,cell.row]),
++        "heading":format!("{:?}",own.heading),"liveBombs":own.live_bomb_count,
++        "bombs":format!("{:?}",parts.bombs),"flames":format!("{:?}",parts.flames),
++        "localTerrain":cells,"acceptedHistoryTail":history,
++        "ordinaryInputRejections":input.history.ordinary_input_rejections(),
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -46,0 +47,5 @@
++            observation,
++            self.boundary.history(),
++        );
++        #[cfg(test)]
++        super::lateral_recovery_development_tests::map37_frontier_exit::observe(

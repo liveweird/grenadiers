@@ -136,8 +136,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     earlier stationary regressions still block promotion. The
     [combined screen](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     preserves all 96 reports outside timing and the expected 95.39% savings
-    in optional later-turn work. Trace the map-17 Hard70 timeout after its
-    successful opening escape to see whether a later decision needs attention.
+    in optional later-turn work. The [later map-17 trace](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#different-responses-after-the-map-17-escape)
+    finds opponent movement first differs at 1608, ahead of the first
+    different Search decision at 1794. Inspect the ordinary candidate
+    choices around that divergence and the earlier common chain to decide
+    whether a reusable planning gap remains.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

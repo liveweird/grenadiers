@@ -58,3 +58,48 @@ in `target/cpu-frontier-late-turn-development/`.
 | Source proof | `4562116f227ce99427007d6691488912c948d2bafcbcc724234d791a1bda8e3b` |
 | Raw reports | `44c43e715f8200209efea70b625f1db44f3db8f9ada9975a9a2dca015786a9f5` |
 | Assessment | `c74edffa12a1de4657ad0bdb559d7259d897cef3a312f1619da4dce74ce35c23` |
+
+## First choices in the gains and regressions
+
+The observer reproduces ten control and treatment pairs with simulation
+seed 101. Physics, admitted Search inputs and publication schedules match
+before each first intervention. All 20 reports match their saved
+development results outside elapsed-time fields. In all ten treatments
+the tested bomb is placed, the planned turn is admitted and Search
+survives to the continuation retirement.
+
+| Case | First plant | Updates on its frontier tile | Result change |
+| --- | ---: | ---: | --- |
+| Map 17, seat Two vs Standard62 | 418 | 181 | Draw to win |
+| Map 17, seat Two vs Hard70 | 418 | 181 | Win to timeout |
+| Map 17, seat One vs Reactive | 415 | 179 | More stationary time |
+| Map 17, seat Two vs Reactive | 415 | 178 | More stationary time |
+| Map 23, seat Two vs Standard62 | 1000 | 280 | Win to timeout |
+| Map 31, seat One vs Hard70 | 868 | 260 | Draw to win |
+| Map 31, seat Two vs Reactive | 649 | 164 | Mutual elimination |
+| Map 41, seat Two vs Reactive | 415 | 172 | Mutual elimination |
+| Map 43, seat One vs Hard70 | 1111 | 160 | Win to timeout |
+| Map 43, seat One vs Standard62 | 1111 | 160 | Win to timeout |
+
+The two map-17 seat-Two choices have identical observed route, tile
+residence, rival pose in the captured frame, score vectors, marginal
+demolition and work. These measurements give the same answer for a win
+and a regression. The map-43 plants credit one marginal demolition in
+their weakest branch, and the map-31 Reactive plant gives up committed
+progress. The two mutual eliminations occur much later, on map 31 at
+8323 after a rival blast and on map 41 at 7525 after a three-bomb chain.
+
+Apply the [first-choice observer delta](fixtures/retained-search-frontier-late-trigger.patch)
+after the development mode delta. It reproduces three changes or additions
+and 2,827 unchanged files. Use the same offline release build and run
+`game::rooms::roster_owner::cpu_challenger::league::frontier_late_turn_trigger_tests::selected_late_turn_trigger_native_cases`
+with `--exact --ignored --nocapture --test-threads=1`. Local evidence is
+in `target/cpu-frontier-late-trigger/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Frozen comparison scope | `7893a8c992ddd77a3a4c547f85e85736587f9b771c3b031b6497d4734f182158` |
+| Server executable | `b4c0f814ea1df632fe6fe7eb93c0243f6ff126a85e67829027ef9dc412c1a71e` |
+| Source proof | `c8b5e6adddd7b9098c131b9d5b673b39f251b2de7b3736a71764b0eb7789e2d9` |
+| Raw reports | `2ca836b92ddd52a7e783d139083a581692f9d3de8258628b8178740884e1c22a` |
+| Assessment | `79716f038f1dbab2aa516a76f7f74ca5bcba9a89f9ac50af81585a69763072fb` |

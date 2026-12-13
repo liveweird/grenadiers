@@ -121,8 +121,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [paired fair-observation replay](docs/history/cpu-frontier-late-turn-development-2026-12-13.md#identical-fair-inputs-before-the-map-17-choice)
     confirms that the two map-17 Search controllers receive the same complete
     observations and accepted-input histories up to the choice.
-    Test stricter demolition and committed progress gates, with and
-    without a minimum observed time on the same frontier tile.
+    The [narrower filters](docs/history/cpu-frontier-late-turn-filters-2026-12-13.md)
+    reach 58 points with stronger demolition and progress checks and 57
+    with an added residence requirement. The residence arm introduces a loss.
+    Trace the 58-point arm's remaining map-41 Reactive chain death and
+    reduce repeated evaluation of plants that fail the demolition check.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

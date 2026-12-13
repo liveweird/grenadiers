@@ -147,8 +147,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     opening choice under the established criteria.
     The [map-17 seat-One stall trace](docs/history/cpu-map17-structural-stalls-2026-12-13.md)
     finds repeated north and south recovery into blocked tiles at `(3, 1)`
-    while both lateral neighbors are open. Inspect the completed sideways
-    candidates and their tactical targets before changing recovery ranking.
+    while both lateral neighbors are open. The [candidate comparison](docs/history/cpu-map17-structural-stalls-2026-12-13.md#the-sideways-candidates-already-pass-the-forecast)
+    confirms both side routes already certify through the bomb forecast.
+    Final distance to the old frontier favors the same-cell vertical routes.
+    Replay one existing lateral route through ordinary admission and measure
+    native access and survival before changing recovery ranking.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

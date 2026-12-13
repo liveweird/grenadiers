@@ -66,6 +66,9 @@ The [consecutive renewal comparison](../history/cpu-search-renewal-consecutive-2
 tests whether two or three fresh checks preserve the same escape under repeated misses.
 The [occupied mailbox comparison](../history/cpu-search-renewal-occupied-mailbox-2026-12-13.md)
 keeps the previous cancelled job pending while two fresh owner-only renewals are admitted.
+The [native owner lifecycle experiment](../history/cpu-search-native-owner-lifecycle-2026-12-13.md)
+uses a real roster owner and native worker with paused game time to verify retirement through
+resume, the next round and cleanup.
 The [repeated load comparison](../history/cpu-search-renewal-repeated-load-2026-12-13.md)
 samples three fresh eight-room processes per renewal mode. Queue and worker timing still
 describe timely results, and each cohort starts on one synchronized clock.

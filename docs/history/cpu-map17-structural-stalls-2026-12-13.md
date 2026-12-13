@@ -223,6 +223,49 @@ evidence is in `target/cpu-map17-reactive-stalls/`.
 | Source proof | `3714709cba95819a89d961f8b2c16cbd9c68d5a819ce3f6a9f8cdeb787234f86` |
 | Native traces | `54f4f2241452cec8601a6e985ef7930e6d46fd83144ab0c32e197d41bba74f41` |
 
+## The aligned exit from an owned-bomb refuge
+
+At observation 9207, seat Two is at `(7680, 1344)` in column 7, row 1.
+Its continuing North command presses the boundary wall. A direct East
+turn needs 192 units of correction to the row center, beyond the 128-unit
+assist. The fair view shows a route to `(9,1)` with onward access through
+`(9,2)` and `(9,3)`. The destination has no visible pickup or adjacent soft block.
+
+The exact witness moves South for three updates, then East, with Stop
+scheduled at 9241. It rebinds the already visible owned bomb while
+preserving its public identity, detonation 9343 and retirement 9385.
+Both movement orders finish validation through retirement. The modeled
+endpoint `(9715, 1536)` is 13 units from the destination center. The
+diagnostic runs before ordinary renewal at this one decision. Charged
+validation raises decision work from 10 to 16,406 within the original
+65,536-unit allowance. A reusable rule would also need to preserve the
+ordinary renewal allowance after an unsuccessful attempt.
+
+Both matches share the physical and admitted-input prefix through
+observation 9207. The treated command remains in the known directional
+wait class and changes from stationary to moving. Native play reaches
+`(9,1)` at tick 9233 and ordinary replanning plants bomb 83 there at 9235.
+Search survives the older bomb's detonation and the continuation's
+retirement tick. Both matches
+end in natural timeout draws, with fingerprints `760af652710904bf` and
+`45bde1c20a093cd5`. The direction-class comparison covers the intervention
+update only.
+
+Apply the [alignment delta](fixtures/retained-search-map17-retained-alignment.patch)
+after the Reactive observer. It changes or adds six files and leaves 2,840
+intact. Build the release server library tests with Rust 1.99.1 and
+`cpu-experiments`. Run the ignored test ending in
+`map17_retained_alignment_tests::map_17_reactive_seat_two_retained_alignment_witness`
+with `--exact --ignored --nocapture --test-threads=1` and the full selector
+from `--list`. Exact shadow, Replay43, ordinary input and queue drainage
+pass. The release executable and raw log are in `target/cpu-map17-retained-alignment/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `53315e6ac9074dcd31b81146a945b65dd1f759d399c5b8ce68e3ece9a2beec56` |
+| Source proof | `acf7b31134da270551896dbd9e17861081952947cf929ef49920c5bbe53e0b74` |
+| Native release log | `ed8cce163be460f3c47fdc9b850c673f8c6abae96008d0bd7d411633efadabde` |
+
 ## First sideways choices in the gains and regressions
 
 The audit reruns the two map-37 gains and two map-43 regressions under

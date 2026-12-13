@@ -1,0 +1,404 @@
+--- a/server/src/game/rooms/cpu/worker.rs
++++ b/server/src/game/rooms/cpu/worker.rs
+@@ -212,0 +213,12 @@
++    #[cfg(test)]
++    pub(in crate::game::rooms) fn join_and_trace_for_test(self) -> PumpReport {
++        let mut inner = Arc::try_unwrap(self.inner)
++            .unwrap_or_else(|_| panic!("a room still owns the shared CPU planner"));
++        inner.sender.get_mut().unwrap().take();
++        for worker in inner.workers.get_mut().unwrap().drain(..) {
++            worker.join().expect("native CPU worker failed");
++        }
++        let trace = inner.trace.lock().unwrap();
++        trace.clone()
++    }
++
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -193,0 +194,2 @@
++mod native_cpu_load_tests;
++#[cfg(test)]
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/native_cpu_load_tests.rs
+@@ -0,0 +1,376 @@
++use std::sync::{
++    Arc,
++    atomic::{AtomicU8, AtomicUsize, Ordering},
++};
++use std::time::Duration;
++
++use grenadiers_core::{
++    game::{
++        Direction, EnabledItems, MobNavigationPolicy, SeatId, SimulationSeed, StormCloudConfig,
++    },
++    protocol::{Counter, RoomCode, RoomId, v21},
++    room::{
++        BoardSize, BombCapacityDropMultiplier, CpuDifficulty, CpuProfile, RespawnLairTuning,
++        RoomConfiguration, RoomSettings, SeatControl, SpikePitTuning,
++    },
++};
++use serde_json::json;
++use tokio::{
++    sync::watch,
++    task::JoinHandle,
++    time::{Instant, MissedTickBehavior, interval_at, timeout},
++};
++
++use super::{
++    PreparedRosterOwner, RosterAdmission, RosterOwnerHandle, RosterOwnerNotice,
++    runner::tick_deadline, tests::binding,
++};
++use crate::{
++    game::rooms::{
++        BindingKey, ClosingReason, RandomFill,
++        cpu::{CpuController, CpuPlanner},
++        measurement,
++        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime, SpikeRuntimeEnvironment},
++        types::RoomError,
++    },
++    round_seed::RoundSeedSource,
++};
++
++const WINDOW: Duration = Duration::from_secs(30);
++const DEADLINE: Duration = Duration::from_secs(5);
++const REFRESH: Duration = Duration::from_millis(100);
++
++struct Room {
++    admission: RosterAdmission,
++    binding: BindingKey,
++    handle: RosterOwnerHandle,
++    shutdown: watch::Sender<bool>,
++    task: JoinHandle<()>,
++    cleaned: Arc<AtomicUsize>,
++    clock_epoch: Instant,
++}
++
++#[derive(Default)]
++struct Observations {
++    running_lag: Vec<Duration>,
++    running_ticks: Vec<u64>,
++    max_frame_bytes: usize,
++    non_running_watch_changes: u64,
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "30-second real-owner baseline with the two native planning threads"]
++async fn native_hard70_one_room_30s_measurement() {
++    run(1).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "30-second real-owner baseline with eight rooms sharing two native planning threads"]
++async fn native_hard70_eight_rooms_30s_measurement() {
++    run(8).await;
++}
++
++async fn run(room_count: u8) {
++    measurement::require_release();
++    let planner = CpuPlanner::new().expect("start two native planning workers");
++    let mut rooms = Vec::with_capacity(usize::from(room_count));
++    for index in 1..=room_count {
++        rooms.push(start_room(index, &planner).await);
++    }
++    for room in &rooms {
++        wait_until_running(room.admission.notices.clone()).await;
++    }
++    let setup_plans = planner.trace_for_test();
++    let started = Instant::now();
++    let end_at = started + WINDOW;
++    let observers = rooms
++        .iter()
++        .map(|room| {
++            tokio::spawn(observe(
++                room.admission.notices.clone(),
++                room.clock_epoch,
++                end_at,
++            ))
++        })
++        .collect::<Vec<_>>();
++    let mut refresh = interval_at(started + REFRESH, REFRESH);
++    refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
++    let mut action_latency = Vec::new();
++    let mut boundary_rejections = 0;
++    while refresh.tick().await < end_at {
++        for room in &rooms {
++            let (running, round) = phase(&room.admission.notices);
++            if !running {
++                continue;
++            }
++            let began = Instant::now();
++            let reply = room.handle.action(
++                room.binding,
++                room.admission.room_id.clone(),
++                round,
++                RosterAction::Movement(Some(Direction::North)),
++            );
++            match timeout(DEADLINE, reply).await.unwrap().unwrap() {
++                Ok(()) => action_latency.push(began.elapsed()),
++                Err(RoomError::InvalidPhase | RoomError::StaleRoom)
++                    if phase(&room.admission.notices) != (true, round) =>
++                {
++                    boundary_rejections += 1;
++                }
++                rejection => panic!("rejected running-room movement refresh {rejection:?}"),
++            }
++        }
++    }
++    let running_plans = planner.trace_for_test();
++    let mut lags = Vec::new();
++    let mut room_reports = Vec::with_capacity(usize::from(room_count));
++    for (room, observer) in rooms.iter().zip(observers) {
++        let data = observer.await.unwrap();
++        assert!(
++            !data.running_lag.is_empty(),
++            "room had no running publications"
++        );
++        assert!(data.max_frame_bytes <= 65_536);
++        if phase(&room.admission.notices).0 {
++            let expected_tick =
++                end_at.duration_since(room.clock_epoch).as_nanos() * 60 / 1_000_000_000;
++            assert!(
++                u128::from(*data.running_ticks.last().unwrap()) + 6 >= expected_tick,
++                "running room fell more than six ticks behind at the end of the window"
++            );
++        }
++        lags.extend_from_slice(&data.running_lag);
++        room_reports.push(json!({
++            "firstRunningTick": data.running_ticks.first(),
++            "lastRunningTick": data.running_ticks.last(),
++            "observedRunningWatchChanges": data.running_ticks.len(),
++            "observedOtherWatchChanges": data.non_running_watch_changes,
++            "maxObservedFrameBytes": data.max_frame_bytes,
++            "runningPublicationLag": measurement::summary(&data.running_lag),
++        }));
++    }
++    assert!(measurement::percentile_duration(&lags, 99) <= measurement::OWNER_LAG_P99_BUDGET);
++    assert!(running_plans.delivered > setup_plans.delivered);
++    let cleanup_began = Instant::now();
++    for room in &rooms {
++        room.shutdown.send(true).unwrap();
++    }
++    for room in rooms {
++        timeout(DEADLINE, room.task).await.unwrap().unwrap();
++        assert_eq!(room.cleaned.load(Ordering::SeqCst), 1);
++        assert!(matches!(
++            &*room.admission.notices.borrow(),
++            RosterOwnerNotice::Closing {
++                reason: ClosingReason::ServerStopped,
++                ..
++            }
++        ));
++    }
++    let owners_stopped = cleanup_began.elapsed();
++    let final_plans = timeout(
++        DEADLINE,
++        tokio::task::spawn_blocking(move || planner.join_and_trace_for_test()),
++    )
++    .await
++    .unwrap()
++    .unwrap();
++    assert_eq!(
++        final_plans.dequeued,
++        final_plans.delivered + final_plans.cancelled + final_plans.failed + final_plans.dropped
++    );
++    assert_eq!((final_plans.failed, final_plans.dropped), (0, 0));
++    let observed_planner_times = &running_plans.planner_times[setup_plans.planner_times.len()..];
++    measurement::emit(
++        "native-hard70-owner",
++        json!({
++            "rooms": room_count,
++            "configuredCpuSeatsPerRoom": 3,
++            "policy": "Hard70",
++            "tokioWorkers": 2,
++            "sharedCpuWorkers": 2,
++            "targetDurationMs": WINDOW.as_millis(),
++            "refreshAttemptedDuringRunning": action_latency.len() + boundary_rejections,
++            "phaseBoundaryRejections": boundary_rejections,
++            "acceptedHumanRefreshLatency": measurement::summary(&action_latency),
++            "runningPublicationLag": measurement::summary(&lags),
++            "observationsByRoom": room_reports,
++            "watchChangesMayCoalesce": true,
++            "plannerSamplesCompletedDuringWindow": measurement::summary_ns(observed_planner_times),
++            "allJobs": {"dequeued": final_plans.dequeued,"delivered": final_plans.delivered,
++                "cancelled": final_plans.cancelled,"failed": final_plans.failed,
++                "dropped": final_plans.dropped},
++            "jobsRecordedBeforeWindow": setup_plans.dequeued,
++            "jobsRecordedDuringWindow": running_plans.dequeued - setup_plans.dequeued,
++            "jobsRecordedAfterWindow": final_plans.dequeued - running_plans.dequeued,
++            "ownerCleanupMs": owners_stopped.as_millis(),
++            "ownerAndWorkerCleanupMs": cleanup_began.elapsed().as_millis(),
++        }),
++    );
++}
++
++async fn start_room(index: u8, planner: &CpuPlanner) -> Room {
++    let configuration = RoomConfiguration::new(
++        &[
++            SeatControl::Human,
++            SeatControl::Cpu,
++            SeatControl::Cpu,
++            SeatControl::Cpu,
++        ],
++        Some(CpuDifficulty::Hard),
++        BoardSize::FifteenByThirteen,
++    )
++    .unwrap();
++    let serial = u64::from(index);
++    let identity = RosterIdentity {
++        id: RoomId::new(&format!("{serial:032x}")).unwrap(),
++        code: RoomCode::new(&format!("ABCDEFG{}", char::from(b'A' + index - 1))).unwrap(),
++        registry_serial: serial,
++        configuration,
++    };
++    let runtime = RosterRuntime::new_spike_v21_rewards_with_navigation(
++        identity,
++        RoomSettings::DEFAULT
++            .with_enabled_items(EnabledItems::ALL)
++            .with_bomb_capacity_drop_multiplier(BombCapacityDropMultiplier::DEFAULT),
++        SpikeRuntimeEnvironment {
++            cloud: StormCloudConfig::Single,
++            lairs: RespawnLairTuning::DEFAULT,
++            spike_pits: SpikePitTuning::DEFAULT,
++            navigation: MobNavigationPolicy::SightEscapeV7,
++        },
++        RoundSeedSource::with_entropy(move |bytes| {
++            bytes.fill(index);
++            Ok(())
++        }),
++        Arc::new(move |round| Ok(SimulationSeed::new([index + round as u8; 32]))),
++    )
++    .unwrap();
++    let controllers = [SeatId::Two, SeatId::Three, SeatId::Four]
++        .into_iter()
++        .map(|seat| {
++            CpuController::new(
++                planner.clone(),
++                seat,
++                serial,
++                [index + u8::try_from(seat.index()).unwrap(); 32],
++                CpuProfile::HARD_V70,
++            )
++        })
++        .collect();
++    let entropy = AtomicU8::new(1);
++    let random_fill: Arc<RandomFill> = Arc::new(move |bytes| {
++        bytes.fill(entropy.fetch_add(1, Ordering::Relaxed));
++        Ok(())
++    });
++    let (shutdown, receiver) = watch::channel(false);
++    let clock_epoch = Instant::now();
++    let (handle, prepared) =
++        PreparedRosterOwner::new(runtime, controllers, clock_epoch, random_fill, receiver).unwrap();
++    let cleaned = Arc::new(AtomicUsize::new(0));
++    let cleanup_count = Arc::clone(&cleaned);
++    let task = prepared.start(move || {
++        cleanup_count.fetch_add(1, Ordering::SeqCst);
++    });
++    let binding = binding(serial);
++    let admission = timeout(
++        DEADLINE,
++        handle.admit_creator(binding, Counter::new(1).unwrap()),
++    )
++    .await
++    .unwrap()
++    .unwrap()
++    .unwrap();
++    let settings_revision = {
++        let value = admission.notices.borrow();
++        let RosterOwnerNotice::Publication(notice) = &*value else {
++            panic!("room closed before ready")
++        };
++        notice
++            .spike_v21_room()
++            .expect("gameplay21 room")
++            .settings_revision
++            .get()
++    };
++    let ready = handle.action(
++        binding,
++        admission.room_id.clone(),
++        admission.round_id,
++        RosterAction::Ready {
++            ready: true,
++            settings_revision,
++        },
++    );
++    timeout(DEADLINE, ready).await.unwrap().unwrap().unwrap();
++    Room {
++        admission,
++        binding,
++        handle,
++        shutdown,
++        task,
++        cleaned,
++        clock_epoch,
++    }
++}
++
++fn phase(notices: &watch::Receiver<RosterOwnerNotice>) -> (bool, u64) {
++    let value = notices.borrow();
++    let RosterOwnerNotice::Publication(notice) = &*value else {
++        panic!("room closed before shutdown")
++    };
++    let room = notice.spike_v21_room().expect("gameplay21 room");
++    assert!(!matches!(room.phase, v21::RoomPhase::Interrupted { .. }));
++    (
++        matches!(room.phase, v21::RoomPhase::Running),
++        u64::from(room.round_id.get()),
++    )
++}
++
++async fn wait_until_running(mut notices: watch::Receiver<RosterOwnerNotice>) {
++    timeout(DEADLINE, async {
++        while !phase(&notices).0 {
++            notices.changed().await.unwrap();
++        }
++    })
++    .await
++    .expect("room did not start");
++}
++
++async fn observe(
++    mut notices: watch::Receiver<RosterOwnerNotice>,
++    epoch: Instant,
++    end: Instant,
++) -> Observations {
++    let mut data = Observations::default();
++    notices.borrow_and_update();
++    while let Ok(changed) = tokio::time::timeout_at(end, notices.changed()).await {
++        changed.expect("owner closed while measuring");
++        let value = notices.borrow_and_update();
++        let received_at = Instant::now();
++        if received_at >= end {
++            break;
++        }
++        let RosterOwnerNotice::Publication(notice) = &*value else {
++            panic!("owner closed while measuring")
++        };
++        let room = notice.spike_v21_room().expect("gameplay21 room");
++        assert!(!matches!(room.phase, v21::RoomPhase::Interrupted { .. }));
++        if let Some(frame) = notice.frame(SeatId::One) {
++            data.max_frame_bytes = data.max_frame_bytes.max(frame.len());
++        }
++        if matches!(room.phase, v21::RoomPhase::Running) {
++            let tick = room.tick.get();
++            if data
++                .running_ticks
++                .last()
++                .is_none_or(|previous| tick > *previous)
++            {
++                data.running_ticks.push(tick);
++                data.running_lag
++                    .push(received_at.saturating_duration_since(tick_deadline(epoch, tick)));
++            }
++        } else {
++            data.non_running_watch_changes += 1;
++        }
++    }
++    data
++}
+--- a/server/src/game/rooms/roster_owner/runner.rs
++++ b/server/src/game/rooms/roster_owner/runner.rs
+@@ -270 +270 @@
+-fn tick_deadline(epoch: Instant, tick: u64) -> Instant {
++pub(super) fn tick_deadline(epoch: Instant, tick: u64) -> Instant {

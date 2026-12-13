@@ -1,0 +1,1511 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -37,0 +38 @@
++mod ordinary_search;
+@@ -57,0 +59,2 @@
++mod timed_west_forecast;
++mod timed_west_native;
+@@ -141,0 +145,5 @@
++#[doc(hidden)]
++pub use timed_west_native::{
++    TimedWestBranchWitness, TimedWestDecisionWitness, TimedWestNativeWitness,
++    with_timed_west_native,
++};
+@@ -207,0 +216 @@
++    timed_west_native::verify_context(observation, history, _execution_tick, work);
+--- /dev/null
++++ b/core/src/cpu/experimental/ordinary_search.rs
+@@ -0,0 +1,241 @@
++use super::evaluation::Completed;
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{OwnProgram, retreat_direction};
++use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan};
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++use crate::game::{Direction, Tick};
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn search_inner(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    allow_recovery: bool,
++    allow_approach_turn: bool,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<Completed, NoPlan> {
++    let goal = StrategicGoal::select(observation, scene, work)?;
++    diagnostics.objective = goal.objective;
++    diagnostics.objective_target = goal.target.and_then(crate::game::Position::cell);
++    diagnostics.rival_reachable = goal.objective == super::Objective::Rival;
++    let occupied = has_observed_hazards(observation);
++    super::stall_candidates::planning_entered(occupied);
++    let empty = match build_owned_scenario(
++        observation,
++        &[],
++        scene.origin_grace,
++        scene.observed_owned_bomb,
++        work,
++    ) {
++        Ok(scenario) => scenario,
++        Err(NoPlan::UnsupportedScene)
++            if occupied && allow_recovery && !scene.observed_owned_bomb =>
++        {
++            let completed = super::foreign_recovery::search_observed(
++                observation,
++                scene,
++                execution_tick,
++                goal,
++                work,
++                diagnostics,
++            )?;
++            return Ok(super::lateral_recovery_development::replace_outer(
++                observation,
++                scene,
++                execution_tick,
++                goal,
++                completed,
++                work,
++            ));
++        }
++        Err(error) => return Err(error),
++    };
++    let fallback = if occupied && allow_recovery {
++        super::foreign_recovery::search_scenario(
++            observation,
++            scene,
++            &empty,
++            execution_tick,
++            goal,
++            work,
++            diagnostics,
++        )
++        .ok()
++    } else {
++        None
++    };
++    let retreat =
++        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
++            Ok(direction) => direction,
++            Err(error) => return fallback.ok_or(error),
++        };
++    let mut programs = [
++        OwnProgram::Move(Direction::North),
++        OwnProgram::Move(Direction::East),
++        OwnProgram::Move(Direction::South),
++        OwnProgram::Move(Direction::West),
++        OwnProgram::Plant(Direction::North),
++        OwnProgram::Plant(Direction::East),
++        OwnProgram::Plant(Direction::South),
++        OwnProgram::Plant(Direction::West),
++    ];
++    if occupied {
++        programs.rotate_left(4);
++    }
++    let (best, exhausted, pickup_move) = super::ordinary_root_plant_first::evaluate_programs(
++        observation,
++        scene,
++        &empty,
++        execution_tick,
++        retreat,
++        goal,
++        programs,
++        occupied,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    if occupied && allow_recovery {
++        if let Some(completed) = best
++            && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
++        {
++            return Ok(completed);
++        }
++        if let Some(fallback) = fallback {
++            return Ok(if exhausted || work.exhausted() {
++                fallback
++            } else {
++                super::lateral_recovery_development::replace_outer(
++                    observation,
++                    scene,
++                    execution_tick,
++                    goal,
++                    fallback,
++                    work,
++                )
++            });
++        }
++        if exhausted {
++            return Err(NoPlan::WorkExhausted);
++        }
++        return if allow_approach_turn {
++            super::stall_candidates::approach_fallback_entered();
++            super::approach_turn::search_programs(
++                observation,
++                scene,
++                &empty,
++                execution_tick,
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            )
++        } else {
++            Err(NoPlan::NoCompletedCandidate)
++        };
++    }
++    super::fresh_bomb_connectivity_probe::record_search_gate(
++        execution_tick,
++        best.is_some(),
++        exhausted,
++        work.exhausted(),
++        work.spent(),
++    );
++    match best {
++        Some(completed) => {
++            let completed = if !occupied
++                && allow_approach_turn
++                && !exhausted
++                && !work.exhausted()
++                && super::move_progress_experiment::side_exit_refinement_enabled(execution_tick)
++            {
++                super::side_exit::replace_if_better(
++                    observation,
++                    scene,
++                    &empty,
++                    execution_tick,
++                    completed,
++                    retreat,
++                    goal,
++                    cache,
++                    terrain,
++                    work,
++                    diagnostics,
++                )
++            } else {
++                completed
++            };
++            let completed = super::frontier_late_turn::replace_if_better(
++                observation,
++                scene,
++                &empty,
++                execution_tick,
++                completed,
++                retreat,
++                goal,
++                allow_approach_turn,
++                exhausted,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            );
++            Ok(
++                if allow_recovery && allow_approach_turn && !scene.observed_owned_bomb {
++                    if !exhausted
++                        && !work.exhausted()
++                        && super::frontier_lane_preference::enabled(observation, goal.objective)
++                    {
++                        super::frontier_lane_preference::select(
++                            observation,
++                            scene.own.position,
++                            scene.own.bomb_range,
++                            goal,
++                            completed,
++                            pickup_move,
++                            work,
++                        )
++                    } else {
++                        super::pickup_move::select(
++                            completed,
++                            pickup_move,
++                            exhausted || work.exhausted(),
++                        )
++                    }
++                } else {
++                    completed
++                },
++            )
++        }
++        None if exhausted => Err(NoPlan::WorkExhausted),
++        None if allow_approach_turn => {
++            super::stall_candidates::approach_fallback_entered();
++            super::approach_turn::search_programs(
++                observation,
++                scene,
++                &empty,
++                execution_tick,
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            )
++        }
++        None => Err(NoPlan::NoCompletedCandidate),
++    }
++}
++
++fn has_observed_hazards(observation: &Observation) -> bool {
++    matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
++        || !observation.parts().flames.is_empty()
++}
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -71,0 +72,20 @@
++    let original_branches: [BranchResult; 2] = original_branches
++        .try_into()
++        .expect("two retained Continue movement orders were evaluated");
++    super::timed_west_native::bind_retained(
++        observation,
++        scene,
++        continuation,
++        execution_tick,
++        stationary,
++        &original_branches,
++        work,
++    );
++    super::timed_west_native::evaluate_retained(
++        observation,
++        scene,
++        &scenario,
++        execution_tick,
++        work,
++        diagnostics,
++    );
+@@ -88,3 +108 @@
+-        original_branches
+-            .try_into()
+-            .expect("two retained Continue movement orders were evaluated"),
++        original_branches,
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -2,3 +2 @@
+-use super::evaluation::Completed;
+-use super::navigation::{StrategicGoal, TerrainCache};
+-use super::program::{OwnProgram, retreat_direction};
++use super::navigation::TerrainCache;
+@@ -6 +4 @@
+-use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::scenario_build::ScenarioCache;
+@@ -11,2 +9,2 @@
+-use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
+-use crate::game::{Direction, Tick};
++use crate::cpu::{ManualIntent, MovementIntent, Observation, WorkBudget};
++use crate::game::Tick;
+@@ -55,0 +54,7 @@
++        super::timed_west_native::intercept_retained!(
++            proposal,
++            execution_tick,
++            diagnostics,
++            work,
++            before
++        );
+@@ -106 +111 @@
+-                        search_inner(
++                        super::ordinary_search::search_inner(
+@@ -132,0 +138,9 @@
++    super::timed_west_native::intercept_fresh!(
++        true,
++        observation,
++        scene,
++        execution_tick,
++        diagnostics,
++        work,
++        before
++    );
+@@ -135 +149 @@
+-    let result = search_inner(
++    let result = super::ordinary_search::search_inner(
+@@ -154,0 +169,9 @@
++    super::timed_west_native::intercept_fresh!(
++        false,
++        observation,
++        scene,
++        execution_tick,
++        diagnostics,
++        work,
++        before
++    );
+@@ -168,233 +190,0 @@
+-
+-#[allow(clippy::too_many_arguments)]
+-fn search_inner(
+-    observation: &Observation,
+-    scene: &TacticalScene,
+-    execution_tick: Tick,
+-    allow_recovery: bool,
+-    allow_approach_turn: bool,
+-    cache: &mut ScenarioCache,
+-    terrain: &mut TerrainCache,
+-    work: &mut WorkBudget,
+-    diagnostics: &mut Diagnostics,
+-) -> Result<Completed, NoPlan> {
+-    let goal = StrategicGoal::select(observation, scene, work)?;
+-    diagnostics.objective = goal.objective;
+-    diagnostics.objective_target = goal.target.and_then(crate::game::Position::cell);
+-    diagnostics.rival_reachable = goal.objective == super::Objective::Rival;
+-    let occupied = has_observed_hazards(observation);
+-    super::stall_candidates::planning_entered(occupied);
+-    let empty = match build_owned_scenario(
+-        observation,
+-        &[],
+-        scene.origin_grace,
+-        scene.observed_owned_bomb,
+-        work,
+-    ) {
+-        Ok(scenario) => scenario,
+-        Err(NoPlan::UnsupportedScene)
+-            if occupied && allow_recovery && !scene.observed_owned_bomb =>
+-        {
+-            let completed = super::foreign_recovery::search_observed(
+-                observation,
+-                scene,
+-                execution_tick,
+-                goal,
+-                work,
+-                diagnostics,
+-            )?;
+-            return Ok(super::lateral_recovery_development::replace_outer(
+-                observation,
+-                scene,
+-                execution_tick,
+-                goal,
+-                completed,
+-                work,
+-            ));
+-        }
+-        Err(error) => return Err(error),
+-    };
+-    let fallback = if occupied && allow_recovery {
+-        super::foreign_recovery::search_scenario(
+-            observation,
+-            scene,
+-            &empty,
+-            execution_tick,
+-            goal,
+-            work,
+-            diagnostics,
+-        )
+-        .ok()
+-    } else {
+-        None
+-    };
+-    let retreat =
+-        match retreat_direction(observation, scene.own.position, scene.rival.position, work) {
+-            Ok(direction) => direction,
+-            Err(error) => return fallback.ok_or(error),
+-        };
+-    let mut programs = [
+-        OwnProgram::Move(Direction::North),
+-        OwnProgram::Move(Direction::East),
+-        OwnProgram::Move(Direction::South),
+-        OwnProgram::Move(Direction::West),
+-        OwnProgram::Plant(Direction::North),
+-        OwnProgram::Plant(Direction::East),
+-        OwnProgram::Plant(Direction::South),
+-        OwnProgram::Plant(Direction::West),
+-    ];
+-    if occupied {
+-        programs.rotate_left(4);
+-    }
+-    let (best, exhausted, pickup_move) = super::ordinary_root_plant_first::evaluate_programs(
+-        observation,
+-        scene,
+-        &empty,
+-        execution_tick,
+-        retreat,
+-        goal,
+-        programs,
+-        occupied,
+-        cache,
+-        terrain,
+-        work,
+-        diagnostics,
+-    );
+-    if occupied && allow_recovery {
+-        if let Some(completed) = best
+-            && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
+-        {
+-            return Ok(completed);
+-        }
+-        if let Some(fallback) = fallback {
+-            return Ok(if exhausted || work.exhausted() {
+-                fallback
+-            } else {
+-                super::lateral_recovery_development::replace_outer(
+-                    observation,
+-                    scene,
+-                    execution_tick,
+-                    goal,
+-                    fallback,
+-                    work,
+-                )
+-            });
+-        }
+-        if exhausted {
+-            return Err(NoPlan::WorkExhausted);
+-        }
+-        return if allow_approach_turn {
+-            super::stall_candidates::approach_fallback_entered();
+-            super::approach_turn::search_programs(
+-                observation,
+-                scene,
+-                &empty,
+-                execution_tick,
+-                retreat,
+-                goal,
+-                cache,
+-                terrain,
+-                work,
+-                diagnostics,
+-            )
+-        } else {
+-            Err(NoPlan::NoCompletedCandidate)
+-        };
+-    }
+-    super::fresh_bomb_connectivity_probe::record_search_gate(
+-        execution_tick,
+-        best.is_some(),
+-        exhausted,
+-        work.exhausted(),
+-        work.spent(),
+-    );
+-    match best {
+-        Some(completed) => {
+-            let completed = if !occupied
+-                && allow_approach_turn
+-                && !exhausted
+-                && !work.exhausted()
+-                && super::move_progress_experiment::side_exit_refinement_enabled(execution_tick)
+-            {
+-                super::side_exit::replace_if_better(
+-                    observation,
+-                    scene,
+-                    &empty,
+-                    execution_tick,
+-                    completed,
+-                    retreat,
+-                    goal,
+-                    cache,
+-                    terrain,
+-                    work,
+-                    diagnostics,
+-                )
+-            } else {
+-                completed
+-            };
+-            let completed = super::frontier_late_turn::replace_if_better(
+-                observation,
+-                scene,
+-                &empty,
+-                execution_tick,
+-                completed,
+-                retreat,
+-                goal,
+-                allow_approach_turn,
+-                exhausted,
+-                cache,
+-                terrain,
+-                work,
+-                diagnostics,
+-            );
+-            Ok(
+-                if allow_recovery && allow_approach_turn && !scene.observed_owned_bomb {
+-                    if !exhausted
+-                        && !work.exhausted()
+-                        && super::frontier_lane_preference::enabled(observation, goal.objective)
+-                    {
+-                        super::frontier_lane_preference::select(
+-                            observation,
+-                            scene.own.position,
+-                            scene.own.bomb_range,
+-                            goal,
+-                            completed,
+-                            pickup_move,
+-                            work,
+-                        )
+-                    } else {
+-                        super::pickup_move::select(
+-                            completed,
+-                            pickup_move,
+-                            exhausted || work.exhausted(),
+-                        )
+-                    }
+-                } else {
+-                    completed
+-                },
+-            )
+-        }
+-        None if exhausted => Err(NoPlan::WorkExhausted),
+-        None if allow_approach_turn => {
+-            super::stall_candidates::approach_fallback_entered();
+-            super::approach_turn::search_programs(
+-                observation,
+-                scene,
+-                &empty,
+-                execution_tick,
+-                retreat,
+-                goal,
+-                cache,
+-                terrain,
+-                work,
+-                diagnostics,
+-            )
+-        }
+-        None => Err(NoPlan::NoCompletedCandidate),
+-    }
+-}
+-
+-fn has_observed_hazards(observation: &Observation) -> bool {
+-    matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if !bombs.is_empty())
+-        || !observation.parts().flames.is_empty()
+-}
+--- /dev/null
++++ b/core/src/cpu/experimental/timed_west_custody.rs
+@@ -0,0 +1,136 @@
++use crate::cpu::{MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::super::EscapeContinuation;
++use super::super::history::{History, Record};
++use super::super::rollout::BranchResult;
++use super::super::scene::TacticalScene;
++
++use super::{Binding, STATE, TICKS};
++
++pub(crate) fn bind_retained(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    branches: &[BranchResult; 2],
++    work: &mut WorkBudget,
++) {
++    if !STATE.with(|state| state.borrow().is_some())
++        || execution != Tick(1843)
++        || continuation.movement_at(execution) != MovementIntent::Direction(Direction::East)
++        || continuation.root != Direction::East
++        || continuation.turn != Direction::East
++        || continuation.switch_at != Tick(1855)
++        || continuation.end_at != Tick(1855)
++        || continuation.retire_at != Tick(2017)
++        || stationary != Some(scene.own.position)
++    {
++        return;
++    }
++    let scans = observation
++        .parts()
++        .actors
++        .len()
++        .checked_add(branches.len())
++        .and_then(|value| u32::try_from(value).ok());
++    if scans.is_none_or(|units| work.try_take(units).is_err()) {
++        return;
++    }
++    if branches
++        .iter()
++        .any(|branch| branch.own_committed_endpoint != scene.own.position)
++    {
++        return;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return;
++        };
++        state.binding = Some(Binding {
++            key: MemoryKey {
++                world: observation.parts().world,
++                cpu_seat: observation.parts().recipient,
++            },
++            owner: scene.own.id,
++            continuation,
++        });
++    });
++}
++
++pub(crate) fn verify_context(
++    observation: &Observation,
++    history: &History,
++    execution: Tick,
++    work: &mut WorkBudget,
++) {
++    if !TICKS.contains(&execution) || !STATE.with(|state| state.borrow().is_some()) {
++        return;
++    }
++    let binding = STATE.with(|state| state.borrow().as_ref().and_then(|state| state.binding));
++    let Some(binding) = binding else {
++        return;
++    };
++    let key = MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    };
++    if key != binding.key {
++        return;
++    }
++    let scans = history
++        .records
++        .len()
++        .checked_add(observation.parts().actors.len());
++    let charged = scans
++        .and_then(|value| u32::try_from(value).ok())
++        .is_some_and(|units| work.try_take(units).is_ok());
++    let valid = charged
++        && STATE.with(|state| {
++            let state = state.borrow();
++            let state = state.as_ref().unwrap();
++            let owner_at_origin = observation.parts().actors.iter().any(|actor| {
++                matches!(actor, crate::cpu::ObservedActor::Visible(actor)
++                if actor.id == binding.owner
++                    && actor.seat == binding.key.cpu_seat
++                    && actor.position.cell()
++                        == Some(crate::game::CellId { column: 6, row: 1 }))
++            });
++            let expected = if state.selected_started {
++                MovementIntent::Direction(Direction::West)
++            } else {
++                MovementIntent::Stop
++            };
++            let previous = Tick(execution.0 - 3);
++            let admitted = history
++                .records
++                .iter()
++                .rev()
++                .find_map(|record| match record {
++                    Record::Admission(admission) if admission.execution_tick == previous => {
++                        admission.movement
++                    }
++                    _ => None,
++                });
++            let authority_matches = if state.selected_started {
++                history.continuation().is_none() && state.next_application == Some(execution)
++            } else {
++                history.continuation() == Some(binding.continuation)
++            };
++            !state.canceled && owner_at_origin && admitted == Some(expected) && authority_matches
++        });
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        if valid {
++            state.authorized = Some((binding.key, binding.owner, execution));
++        } else {
++            state.authorized = None;
++            state.canceled = true;
++            state.next_application = None;
++            state.pending = None;
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/timed_west_forecast.rs
+@@ -0,0 +1,155 @@
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::duel::DuelMotion;
++use super::pair::MovementOrder;
++use super::program::{RivalProgram, rival_intent};
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::timed_west_native::TimedWestBranchWitness;
++use super::{Diagnostics, NoPlan};
++
++const MODEL_END: Tick = Tick(2017);
++
++pub(super) fn forecast_branch(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    execution: Tick,
++    order: MovementOrder,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<(Option<BranchResult>, TimedWestBranchWitness), NoPlan> {
++    let mut duel = DuelMotion::new(scene, 0);
++    let origin = scene.own.position.cell();
++    let mut committed = duel.own.position;
++    let mut first_exit = None;
++    for tick in execution.0..=MODEL_END.0 {
++        let tick = Tick(tick);
++        let offset = tick.0 - execution.0;
++        duel.step(
++            observation,
++            scenario.hazards(),
++            scenario.timeline(),
++            scene,
++            MovementIntent::Direction(Direction::West),
++            rival_intent(
++                RivalProgram::Continue,
++                offset,
++                scene.rival.heading,
++                Direction::North,
++            ),
++            order,
++            tick,
++            work,
++        )?;
++        diagnostics.model_updates = diagnostics.model_updates.saturating_add(1);
++        if !duel.own_alive {
++            return Ok((
++                None,
++                TimedWestBranchWitness {
++                    own_first: order == MovementOrder::OwnFirst,
++                    alive: false,
++                    death_at: Some(tick),
++                    first_exit,
++                    committed,
++                    endpoint: duel.own.position,
++                },
++            ));
++        }
++        if offset <= 2 {
++            committed = duel.own.position;
++        }
++        if first_exit.is_none() && duel.own.position.cell() != origin {
++            first_exit = Some(tick);
++        }
++    }
++    let result = BranchResult {
++        win: !duel.rival_alive,
++        own_demolition: 0,
++        own_upgrade: duel.own_upgrades,
++        own_bomb_cell: None,
++        own_bomb_range: None,
++        own_bomb_detonation: None,
++        own_speed_changed_during_escape: duel.own_speed != scene.own.speed,
++        own_committed_endpoint: committed,
++        own_endpoint: duel.own.position,
++        rival_endpoint: duel.rival.position,
++    };
++    Ok((
++        Some(result),
++        TimedWestBranchWitness {
++            own_first: order == MovementOrder::OwnFirst,
++            alive: true,
++            death_at: None,
++            first_exit,
++            committed,
++            endpoint: duel.own.position,
++        },
++    ))
++}
++
++pub(super) fn empty_result(scene: &TacticalScene, endpoint: Position) -> BranchResult {
++    BranchResult {
++        win: false,
++        own_demolition: 0,
++        own_upgrade: 0,
++        own_bomb_cell: None,
++        own_bomb_range: None,
++        own_bomb_detonation: None,
++        own_speed_changed_during_escape: false,
++        own_committed_endpoint: scene.own.position,
++        own_endpoint: endpoint,
++        rival_endpoint: scene.rival.position,
++    }
++}
++
++pub(super) fn hazard_retirement(
++    observation: &Observation,
++    work: &mut WorkBudget,
++) -> Result<Option<Tick>, NoPlan> {
++    let tick = observation.parts().tick.0;
++    let flame_ticks = crate::cpu::rules_config(observation)
++        .ok_or(NoPlan::UnsupportedScene)?
++        .flame_ticks();
++    let bombs = match &observation.parts().bombs {
++        BombKnowledge::Visible(bombs) => bombs,
++        BombKnowledge::Unavailable => return Err(NoPlan::UnsupportedScene),
++    };
++    let scans = bombs
++        .len()
++        .checked_add(observation.parts().flames.len())
++        .ok_or(NoPlan::WorkExhausted)?;
++    work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    let bomb_retirement = bombs
++        .iter()
++        .map(|bomb| match bomb.trigger {
++            crate::cpu::ObservedBombTrigger::Timed {
++                remaining_ticks,
++                paused: false,
++            } => tick
++                .checked_add(u64::from(remaining_ticks))
++                .and_then(|tick| tick.checked_add(flame_ticks))
++                .map(Tick)
++                .ok_or(NoPlan::UnsupportedScene),
++            _ => Err(NoPlan::UnsupportedScene),
++        })
++        .collect::<Result<Vec<_>, _>>()?
++        .into_iter()
++        .max();
++    let flame_retirement = observation
++        .parts()
++        .flames
++        .iter()
++        .map(|flame| {
++            tick.checked_add(u64::from(flame.remaining_ticks))
++                .map(Tick)
++                .ok_or(NoPlan::UnsupportedScene)
++        })
++        .collect::<Result<Vec<_>, _>>()?
++        .into_iter()
++        .max();
++    Ok(bomb_retirement.into_iter().chain(flame_retirement).max())
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/timed_west_native.rs
+@@ -0,0 +1,366 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{Intent, MemoryKey, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::pair::MovementOrder;
++use super::program::OwnProgram;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
++
++#[path = "timed_west_custody.rs"]
++mod custody;
++pub(super) use custody::{bind_retained, verify_context};
++
++macro_rules! intercept_retained {
++    ($proposal:expr, $execution:expr, $diagnostics:ident, $work:ident, $before:ident) => {
++        if $proposal.is_ok()
++            && let Some(replacement) = super::timed_west_native::take($execution)
++        {
++            $diagnostics.selected = Some(replacement.selected);
++            $diagnostics.work_spent = $work.spent() - $before;
++            return (Ok(replacement.proposal), None, $diagnostics);
++        }
++    };
++}
++pub(super) use intercept_retained;
++
++macro_rules! intercept_fresh {
++    ($selected:expr, $observation:ident, $scene:ident, $execution:ident, $diagnostics:ident, $work:ident, $before:ident) => {
++        if super::timed_west_native::selected_chain_enabled($observation, $scene, $execution)
++            == $selected
++        {
++            super::timed_west_native::evaluate_fresh(
++                $observation,
++                $scene,
++                $execution,
++                $work,
++                &mut $diagnostics,
++            );
++            if let Some(replacement) = super::timed_west_native::take($execution) {
++                $diagnostics.selected = Some(replacement.selected);
++                $diagnostics.work_spent = $work.spent() - $before;
++                return (Ok(replacement.proposal), None, $diagnostics);
++            }
++        }
++    };
++}
++pub(super) use intercept_fresh;
++
++const CONTROL_EXIT: Tick = Tick(2019);
++const MODEL_END: Tick = Tick(2017);
++pub(super) const TICKS: [Tick; 7] = [
++    Tick(1996),
++    Tick(1999),
++    Tick(2002),
++    Tick(2005),
++    Tick(2008),
++    Tick(2011),
++    Tick(2014),
++];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct TimedWestBranchWitness {
++    pub own_first: bool,
++    pub alive: bool,
++    pub death_at: Option<Tick>,
++    pub first_exit: Option<Tick>,
++    pub committed: Position,
++    pub endpoint: Position,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct TimedWestDecisionWitness {
++    pub execution: Tick,
++    pub start: Position,
++    pub hazard_retirement: Option<Tick>,
++    pub branches: Vec<TimedWestBranchWitness>,
++    pub applied: bool,
++    pub rejection: Option<&'static str>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct TimedWestNativeWitness {
++    pub decisions: Vec<TimedWestDecisionWitness>,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Replacement {
++    pub proposal: Proposal,
++    pub selected: SelectedProgramDiagnostic,
++}
++
++#[derive(Default)]
++pub(super) struct State {
++    witness: TimedWestNativeWitness,
++    pending: Option<Replacement>,
++    next_application: Option<Tick>,
++    binding: Option<Binding>,
++    selected_started: bool,
++    canceled: bool,
++    authorized: Option<(MemoryKey, crate::game::EntityId, Tick)>,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Binding {
++    pub(super) key: MemoryKey,
++    pub(super) owner: crate::game::EntityId,
++    pub(super) continuation: EscapeContinuation,
++}
++
++thread_local! {
++    pub(super) static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_timed_west_native<T>(operation: impl FnOnce() -> T) -> (T, TimedWestNativeWitness) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "timed-West native scope cannot nest"
++        );
++        *state.borrow_mut() = Some(State::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().unwrap().witness);
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn evaluate_fresh(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    if !enabled(observation, scene, execution) {
++        return;
++    }
++    let work_before = work.spent();
++    let scenario = match super::recovery::build_observed_scenario(observation, work) {
++        Ok(scenario) => scenario,
++        Err(error) => {
++            record_failure(scene, execution, work_before, work, no_plan_reason(error));
++            return;
++        }
++    };
++    evaluate(observation, scene, &scenario, execution, work, diagnostics);
++}
++
++pub(super) fn evaluate_retained(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    if enabled(observation, scene, execution) {
++        evaluate(observation, scene, scenario, execution, work, diagnostics);
++    }
++}
++
++pub(super) fn take(execution: Tick) -> Option<Replacement> {
++    STATE.with(|state| {
++        state.borrow_mut().as_mut().and_then(|state| {
++            state
++                .pending
++                .filter(|replacement| replacement.proposal.execution_tick == execution)
++                .and_then(|_| state.pending.take())
++        })
++    })
++}
++
++pub(super) fn selected_chain_enabled(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++) -> bool {
++    STATE.with(|state| {
++        state.borrow().as_ref().is_some_and(|state| {
++            state.selected_started
++                && !state.canceled
++                && state.next_application == Some(execution)
++                && authorized(state, observation, scene, execution)
++        })
++    })
++}
++
++fn enabled(observation: &Observation, scene: &TacticalScene, execution: Tick) -> bool {
++    TICKS.contains(&execution)
++        && STATE.with(|state| {
++            state.borrow().as_ref().is_some_and(|state| {
++                !state.canceled
++                    && state.binding.is_some()
++                    && authorized(state, observation, scene, execution)
++                    && ((!state.selected_started && execution.0 <= 2008)
++                        || state.next_application == Some(execution))
++            })
++        })
++}
++
++fn authorized(
++    state: &State,
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++) -> bool {
++    let key = MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    };
++    state.authorized == Some((key, scene.own.id, execution))
++}
++
++fn evaluate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    let work_before = work.spent();
++    let origin = scene.own.position.cell();
++    let mut branches = Vec::with_capacity(2);
++    let retirement = match super::timed_west_forecast::hazard_retirement(observation, work) {
++        Ok(retirement) => retirement,
++        Err(error) => {
++            record_failure(scene, execution, work_before, work, no_plan_reason(error));
++            return;
++        }
++    };
++    let mut rejection = (retirement > Some(MODEL_END)).then_some("hazard_exceeds_model_horizon");
++    for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
++        if rejection.is_some() {
++            break;
++        }
++        match super::timed_west_forecast::forecast_branch(
++            observation,
++            scene,
++            scenario,
++            execution,
++            order,
++            work,
++            diagnostics,
++        ) {
++            Ok((Some(result), witness)) => {
++                if witness.first_exit.is_none_or(|tick| tick >= CONTROL_EXIT) {
++                    rejection = Some("no_earlier_tile_exit");
++                    branches.push((result, witness));
++                    break;
++                }
++                branches.push((result, witness));
++            }
++            Ok((None, witness)) => {
++                rejection = Some("unsafe_before_comparison_horizon");
++                branches.push((
++                    super::timed_west_forecast::empty_result(scene, witness.endpoint),
++                    witness,
++                ));
++                break;
++            }
++            Err(error) => {
++                rejection = Some(no_plan_reason(error));
++                break;
++            }
++        }
++    }
++    if origin != Some(crate::game::CellId { column: 6, row: 1 }) {
++        rejection = Some("fixed_origin_not_observed");
++    }
++    let complete = branches.len() == 2;
++    let proposal = Proposal {
++        intent: Intent::moving(Direction::West),
++        hold_ticks: 3,
++        execution_tick: execution,
++    };
++    let replacement = (rejection.is_none() && complete).then(|| Replacement {
++        proposal,
++        selected: SelectedProgramDiagnostic::fresh(
++            proposal,
++            OwnProgram::Move(Direction::West),
++            &branches
++                .iter()
++                .map(|(result, _)| *result)
++                .collect::<Vec<_>>(),
++            None,
++            scene.own.id,
++            None,
++        ),
++    });
++    let witnesses = branches
++        .into_iter()
++        .map(|(_, witness)| witness)
++        .collect::<Vec<_>>();
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.pending = replacement;
++        if replacement.is_some() {
++            state.selected_started = true;
++            state.next_application = (execution.0 < 2014).then(|| Tick(execution.0 + 3));
++        } else if state.selected_started {
++            state.canceled = true;
++            state.next_application = None;
++        }
++        state.witness.decisions.push(TimedWestDecisionWitness {
++            execution,
++            start: scene.own.position,
++            hazard_retirement: retirement,
++            branches: witnesses,
++            applied: replacement.is_some(),
++            rejection,
++            work_before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++fn record_failure(
++    scene: &TacticalScene,
++    execution: Tick,
++    work_before: u32,
++    work: &WorkBudget,
++    rejection: &'static str,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        if state.selected_started {
++            state.canceled = true;
++            state.next_application = None;
++        }
++        state.witness.decisions.push(TimedWestDecisionWitness {
++            execution,
++            start: scene.own.position,
++            hazard_retirement: None,
++            branches: Vec::new(),
++            applied: false,
++            rejection: Some(rejection),
++            work_before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++fn no_plan_reason(error: NoPlan) -> &'static str {
++    match error {
++        NoPlan::WorkExhausted => "work_exhausted",
++        NoPlan::UnsupportedScene => "unsupported_scene",
++        NoPlan::UnconfirmedStop => "unconfirmed_stop",
++        NoPlan::NoCompletedCandidate => "no_completed_candidate",
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -275,0 +276,2 @@
++#[path = "cpu_challenger_league_timed_west_tests.rs"]
++mod timed_west_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_tests.rs
+@@ -0,0 +1,267 @@
++use grenadiers_core::{
++    cpu::MovementIntent,
++    game::{Direction, SeatId},
++};
++
++use super::*;
++
++#[test]
++#[ignore = "read-only fixed map-17 timed-West control capture"]
++fn selected_timed_west_control_capture() {
++    let case = LeagueCase {
++        label: "map17-timed-west-control",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let (((control, trace), preference), decisions) =
++        capture_stall_candidates_at(&[1993, 1996, 1999, 2002, 2005, 2008], || {
++            with_frontier_lane_preference(|| evaluate(case))
++        });
++    let index = case.focal_seat.index();
++    let first_exit = trace
++        .steps
++        .iter()
++        .find(|step| step.tick >= 1843 && step.actors[index].cell != Some([6, 1]))
++        .map(|step| (step.tick, step.actors[index]));
++    let inputs = trace
++        .inputs
++        .iter()
++        .filter(|input| (1988..=2010).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    let steps = trace
++        .steps
++        .iter()
++        .filter(|step| (1988..=2018).contains(&step.tick))
++        .map(|step| (step.tick, step.actors[index]))
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_TIMED_WEST_CONTROL={}",
++        json!({
++            "fingerprint": control.physical_subset_fingerprint,
++            "firstExit": first_exit,
++            "inputs": inputs,
++            "steps": steps,
++            "decisions": format!("{decisions:#?}"),
++            "preference": format!("{preference:?}"),
++        })
++    );
++}
++
++#[test]
++#[ignore = "bounded fixed map-17 timed-West native application"]
++fn selected_timed_west_native_application() {
++    let case = LeagueCase {
++        label: "map17-timed-west-native",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let ((control, control_trace), control_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let ((((active, active_trace), active_preference), witness), decisions) =
++        capture_stall_candidates_at(&[1996, 1999, 2002, 2005, 2008, 2011], || {
++            grenadiers_core::cpu::experimental::with_timed_west_native(|| {
++                with_frontier_lane_preference(|| evaluate(case))
++            })
++        });
++    let index = case.focal_seat.index();
++    assert_eq!(control.physical_subset_fingerprint, "feb05f019e19248b");
++    assert_eq!(
++        control_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 1999)
++            .collect::<Vec<_>>(),
++        active_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 1999)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        control_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < 1998)
++            .collect::<Vec<_>>(),
++        active_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < 1998)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(witness.decisions.len(), 5, "{witness:#?}");
++    let unsafe_1996 = &witness.decisions[0];
++    assert_eq!(unsafe_1996.execution.0, 1996);
++    assert!(!unsafe_1996.applied);
++    assert_eq!(
++        unsafe_1996.rejection,
++        Some("unsafe_before_comparison_horizon")
++    );
++    assert_eq!(unsafe_1996.hazard_retirement.map(|tick| tick.0), Some(2005));
++    assert_eq!(unsafe_1996.branches.len(), 1);
++    assert_eq!(
++        unsafe_1996.branches[0].death_at.map(|tick| tick.0),
++        Some(2002)
++    );
++    assert!(unsafe_1996.work_after <= 65_536);
++    for decision in &witness.decisions[1..] {
++        assert!(decision.applied, "{decision:#?}");
++        assert_eq!(decision.rejection, None);
++        assert_eq!(decision.branches.len(), 2);
++        assert!(decision.work_after <= 65_536);
++        assert!(decision.work_after > decision.work_before);
++        assert!(decision.branches.iter().all(|branch| {
++            branch.alive
++                && branch.death_at.is_none()
++                && branch.first_exit.is_some_and(|tick| tick.0 <= 2017)
++        }));
++    }
++    assert!(!decisions.overflowed);
++    assert_eq!(decisions.decisions.len(), 6);
++    assert_eq!(
++        decisions
++            .decisions
++            .iter()
++            .take(5)
++            .map(|decision| (
++                decision.execution_tick.0,
++                decision.proposal.as_ref().unwrap().intent.movement
++            ))
++            .collect::<Vec<_>>(),
++        vec![
++            (1996, MovementIntent::Stop),
++            (1999, MovementIntent::Direction(Direction::West)),
++            (2002, MovementIntent::Direction(Direction::West)),
++            (2005, MovementIntent::Direction(Direction::West)),
++            (2008, MovementIntent::Direction(Direction::West)),
++        ]
++    );
++    assert_eq!(
++        decisions
++            .decisions
++            .iter()
++            .map(|decision| (
++                decision.execution_tick.0,
++                decision.continuation_present,
++                decision.renewal
++            ))
++            .collect::<Vec<_>>(),
++        vec![
++            (
++                1996,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted
++            ),
++            (
++                1999,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted
++            ),
++            (
++                2002,
++                false,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::NotAttempted
++            ),
++            (
++                2005,
++                false,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::NotAttempted
++            ),
++            (
++                2008,
++                false,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::NotAttempted
++            ),
++            (
++                2011,
++                false,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::NotAttempted
++            ),
++        ]
++    );
++    let active_inputs = active_trace
++        .inputs
++        .iter()
++        .filter(|input| (1995..=2007).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    assert_eq!(
++        active_inputs
++            .iter()
++            .filter_map(|input| input
++                .movement
++                .as_deref()
++                .map(|movement| (input.drained_at_tick, movement)))
++            .collect::<Vec<_>>(),
++        vec![
++            (1995, "Stop"),
++            (1998, "West"),
++            (2001, "West"),
++            (2004, "West"),
++            (2007, "West")
++        ]
++    );
++    let first_exit = active_trace
++        .steps
++        .iter()
++        .find(|step| step.tick >= 1843 && step.actors[index].cell != Some([6, 1]))
++        .map(|step| step.tick);
++    let control_first_exit = control_trace
++        .steps
++        .iter()
++        .find(|step| step.tick >= 1843 && step.actors[index].cell != Some([6, 1]))
++        .map(|step| step.tick);
++    assert_eq!(control_first_exit, Some(2019));
++    assert_eq!(first_exit, Some(2010));
++    assert!(
++        active_trace
++            .steps
++            .iter()
++            .filter(|step| (1975..=2005).contains(&step.tick))
++            .all(|step| step.actors[index].alive)
++    );
++    assert!(active.shadow_exact && active.replay_exact);
++    assert_eq!(
++        (control.running_updates, active.running_updates),
++        (10_800, 10_800)
++    );
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(active.round_result, control.round_result);
++    let control_stalls = control.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    let active_stalls = active.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    assert_eq!((control_stalls, active_stalls), (82, 99));
++    assert!(active_stalls * 100 > control_stalls * 120);
++    println!(
++        "GRENADIERS_CPU_TIMED_WEST_NATIVE={}",
++        json!({
++            "witness": format!("{witness:#?}"),
++            "controlFingerprint": control.physical_subset_fingerprint,
++            "activeFingerprint": active.physical_subset_fingerprint,
++            "controlResult": control.round_result,
++            "activeResult": active.round_result,
++            "controlStalls": control_stalls,
++            "activeStalls": active_stalls,
++            "controlFirstExit": control_first_exit,
++            "firstExit": first_exit,
++            "runningUpdates": [control.running_updates, active.running_updates],
++            "progressGate": "negative: non-exempt stalls regress by more than 20%",
++            "activeInputs": active_inputs,
++            "shadowExact": active.shadow_exact,
++            "replayExact": active.replay_exact,
++            "controllerWork": active.sides[index].controller_work,
++            "controlPreference": format!("{control_preference:?}"),
++            "activePreference": format!("{active_preference:?}"),
++        })
++    );
++}

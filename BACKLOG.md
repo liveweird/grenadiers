@@ -78,9 +78,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reaches 56 of 96 and keeps the qualified-route wins. Investigate
     the additional Map 41 work. On Map 43, [both
     plant omissions](docs/history/cpu-map43-plant-hold-2026-12-14.md)
-    delay the self-bomb death by six or nine updates. Check whether a
-    plausible rival turn can block the refuge before subsequent plants
-    are approved.
+    delay the self-bomb death by six or nine updates. The
+    [rival turn probe](docs/history/cpu-map43-rival-turn-2026-12-14.md)
+    predicts Search's death in both movement orders when the rival turns
+    into the escape lane. Test whether a paid check can prevent that loss
+    while preserving the other wins.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

@@ -1,0 +1,721 @@
+--- a/core/src/cpu/experimental/approach_turn.rs
++++ b/core/src/cpu/experimental/approach_turn.rs
+@@ -5 +5 @@
+-use crate::game::{CellId, Direction, Position, Terrain};
++use crate::game::{CellId, Direction, Position, SpeedLevel, Terrain};
+@@ -188,0 +189,18 @@
++    actor_switch_timings(
++        scene.own.position,
++        scene.own.speed,
++        scene.residual,
++        root,
++        junction,
++        tolerance,
++    )
++}
++
++pub(super) fn actor_switch_timings(
++    position: Position,
++    speed: SpeedLevel,
++    residual: u16,
++    root: Direction,
++    junction: CellId,
++    tolerance: u32,
++) -> [Option<u8>; 2] {
+@@ -190 +208 @@
+-    let start_coordinate = root_coordinate(scene.own.position, root);
++    let start_coordinate = root_coordinate(position, root);
+@@ -193 +211 @@
+-    if scene.own.position.cell() == Some(junction) && distance <= tolerance {
++    if position.cell() == Some(junction) && distance <= tolerance {
+@@ -199 +217 @@
+-    let speed = u32::from(scene.own.speed.units_per_second());
++    let speed = u32::from(speed.units_per_second());
+@@ -202 +220 @@
+-        .saturating_sub(u32::from(scene.residual));
++        .saturating_sub(u32::from(residual));
+@@ -211,2 +229,2 @@
+-        let traveled = (u32::from(scene.residual) + updates * speed) / u32::from(TICKS_PER_SECOND);
+-        let projected = advance(scene.own.position, root, traveled);
++        let traveled = (u32::from(residual) + updates * speed) / u32::from(TICKS_PER_SECOND);
++        let projected = advance(position, root, traveled);
+--- a/core/src/cpu/experimental/approach_turn_tests.rs
++++ b/core/src/cpu/experimental/approach_turn_tests.rs
+@@ -4 +4,3 @@
+-use super::approach_turn::{CompletedDirections, approach_turn_programs};
++use super::approach_turn::{
++    CompletedDirections, actor_switch_timings, approach_turn_programs, switch_timings,
++};
+@@ -218,0 +221,25 @@
++
++#[test]
++fn actor_generic_timing_matches_the_existing_own_actor_calculation() {
++    let position = Position::center(CellId::new(8, 7));
++    let (observed, scene) = scene_at(position, SpeedLevel::Base);
++    let junction = CellId::new(7, 7);
++    let tolerance = observed
++        .parts()
++        .rules
++        .settings
++        .turn_assist_units()
++        .unsigned_abs();
++
++    assert_eq!(
++        actor_switch_timings(
++            scene.own.position,
++            scene.own.speed,
++            scene.residual,
++            Direction::West,
++            junction,
++            tolerance,
++        ),
++        switch_timings(&scene, Direction::West, junction, tolerance)
++    );
++}
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -222,0 +223,10 @@
++    super::rival_turn_probe::inspect(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        &branches,
++    );
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -53,0 +54,2 @@
++mod rival_turn_geometry;
++mod rival_turn_probe;
+@@ -152,0 +155,5 @@
++};
++#[doc(hidden)]
++pub use rival_turn_probe::{
++    RivalTurnOrderWitness, RivalTurnOutcome, RivalTurnProbeWitness, RivalTurnProgramWitness,
++    with_map43_rival_turn_probe,
+--- a/core/src/cpu/experimental/pickup_provenance.rs
++++ b/core/src/cpu/experimental/pickup_provenance.rs
+@@ -42,0 +43 @@
++    Bend,
+@@ -228,0 +230 @@
++            RivalProgram::Bend(_) => Self::Bend,
+--- a/core/src/cpu/experimental/program.rs
++++ b/core/src/cpu/experimental/program.rs
+@@ -30,0 +31 @@
++    Bend(BendProgram),
+@@ -217,3 +218,10 @@
+-        RivalProgram::Continue | RivalProgram::Counter | RivalProgram::Stationary => {
+-            MovementIntent::Stop
+-        }
++        RivalProgram::Bend(bend) if offset < u64::from(bend.switch_offset) => {
++            MovementIntent::Direction(bend.root)
++        }
++        RivalProgram::Bend(bend) if offset < u64::from(bend.end_offset) => {
++            MovementIntent::Direction(bend.turn)
++        }
++        RivalProgram::Continue
++        | RivalProgram::Counter
++        | RivalProgram::Stationary
++        | RivalProgram::Bend(_) => MovementIntent::Stop,
+--- /dev/null
++++ b/core/src/cpu/experimental/rival_turn_geometry.rs
+@@ -0,0 +1,168 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Terrain};
++
++use super::NoPlan;
++use super::approach_turn::actor_switch_timings;
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++
++const RIVAL_RESIDUAL: u16 = 0;
++const SECOND_LEG_UPDATES: u8 = 60;
++
++pub(super) struct DerivedTurn {
++    pub(super) bend: BendProgram,
++    pub(super) junction: CellId,
++    pub(super) modeled_residual: u16,
++}
++
++pub(super) fn derive(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<Option<DerivedTurn>, NoPlan> {
++    let parts = observation.parts();
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return Err(NoPlan::UnsupportedScene);
++    };
++    let scans = parts
++        .arena
++        .blocks
++        .len()
++        .saturating_add(parts.oil.len())
++        .saturating_add(bombs.len());
++    work.try_take(u32::try_from(scans).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    let own = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
++    let rival = scene
++        .rival
++        .position
++        .cell()
++        .ok_or(NoPlan::UnsupportedScene)?;
++    let junction = CellId::new(own.column, rival.row);
++    let root = scene.rival.heading;
++    let turn = if own.row > junction.row {
++        Direction::South
++    } else {
++        Direction::North
++    };
++    if !matches!(root, Direction::East | Direction::West) {
++        return Ok(None);
++    }
++    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    let bomb_cells = bombs.iter().map(|bomb| bomb.cell).collect::<BTreeSet<_>>();
++    let oil_cells = parts
++        .oil
++        .iter()
++        .map(|oil| oil.cell)
++        .collect::<BTreeSet<_>>();
++    if !corridor_open(
++        observation,
++        &blocked,
++        &bomb_cells,
++        &oil_cells,
++        rival,
++        junction,
++        root,
++        work,
++    )? || !adjacent(junction, turn)
++        .is_some_and(|cell| open(observation, &blocked, &bomb_cells, &oil_cells, cell))
++    {
++        return Ok(None);
++    }
++    work.try_take(2).map_err(|_| NoPlan::WorkExhausted)?;
++    let tolerance = parts.rules.settings.turn_assist_units().unsigned_abs();
++    let Some(switch_offset) = actor_switch_timings(
++        scene.rival.position,
++        scene.rival.speed,
++        RIVAL_RESIDUAL,
++        root,
++        junction,
++        tolerance,
++    )
++    .into_iter()
++    .flatten()
++    .min() else {
++        return Ok(None);
++    };
++    let end_offset = switch_offset
++        .checked_add(SECOND_LEG_UPDATES)
++        .ok_or(NoPlan::UnsupportedScene)?;
++    Ok(Some(DerivedTurn {
++        bend: BendProgram {
++            root,
++            turn,
++            switch_offset,
++            end_offset,
++        },
++        junction,
++        modeled_residual: RIVAL_RESIDUAL,
++    }))
++}
++
++fn corridor_open(
++    observation: &Observation,
++    blocked: &BTreeSet<CellId>,
++    bombs: &BTreeSet<CellId>,
++    oil: &BTreeSet<CellId>,
++    start: CellId,
++    end: CellId,
++    root: Direction,
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let mut cell = start;
++    loop {
++        work.try_take(1).map_err(|_| NoPlan::WorkExhausted)?;
++        if !open(observation, blocked, bombs, oil, cell) {
++            return Ok(false);
++        }
++        if cell == end {
++            return Ok(true);
++        }
++        cell = match root {
++            Direction::West => cell
++                .column
++                .checked_sub(1)
++                .map(|column| CellId::new(column, cell.row)),
++            Direction::East => cell
++                .column
++                .checked_add(1)
++                .map(|column| CellId::new(column, cell.row)),
++            Direction::North | Direction::South => None,
++        }
++        .ok_or(NoPlan::UnsupportedScene)?;
++    }
++}
++
++fn open(
++    observation: &Observation,
++    blocked: &BTreeSet<CellId>,
++    bombs: &BTreeSet<CellId>,
++    oil: &BTreeSet<CellId>,
++    cell: CellId,
++) -> bool {
++    observation
++        .parts()
++        .arena
++        .index(cell)
++        .and_then(|index| observation.parts().arena.terrain.get(index))
++        == Some(&Terrain::Floor)
++        && !blocked.contains(&cell)
++        && !bombs.contains(&cell)
++        && !oil.contains(&cell)
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East | Direction::West => None,
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/rival_turn_probe.rs
+@@ -0,0 +1,308 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{BlastKind, CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::duel::DuelMotion;
++use super::navigation::StrategicGoal;
++use super::pair::MovementOrder;
++use super::program::{BendProgram, OwnProgram};
++use super::rollout::{BranchResult, rollout_branch};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan, Objective};
++
++const EXECUTION: Tick = Tick(4_060);
++const PROOF_WORK: u32 = 65_536;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnProgramWitness {
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++    pub junction: CellId,
++    pub modeled_residual: u16,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RivalTurnOutcome {
++    Completed {
++        win: bool,
++        own_endpoint: Position,
++        rival_endpoint: Position,
++    },
++    Rejected {
++        stage: &'static str,
++        offset: u64,
++        own_position: Position,
++        own_alive: bool,
++    },
++    Error(NoPlan),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnOrderWitness {
++    pub order: &'static str,
++    pub outcome: RivalTurnOutcome,
++    pub work: u32,
++    pub model_updates: u32,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnProbeWitness {
++    pub execution: Tick,
++    pub own_position: Position,
++    pub own_heading: Direction,
++    pub rival_position: Position,
++    pub rival_heading: Direction,
++    pub program: RivalTurnProgramWitness,
++    pub original_branches: usize,
++    pub original_endpoint: Position,
++    pub proof_work: u32,
++    pub proof_model_updates: u32,
++    pub orders: [RivalTurnOrderWitness; 2],
++}
++
++#[derive(Default)]
++struct State {
++    witness: Option<RivalTurnProbeWitness>,
++    rejection: Option<Rejection>,
++    proving: bool,
++}
++
++#[derive(Clone, Copy)]
++struct Rejection {
++    stage: &'static str,
++    offset: u64,
++    own_position: Position,
++    own_alive: bool,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_map43_rival_turn_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<RivalTurnProbeWitness>) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|state| *state.borrow_mut() = None);
++        }
++    }
++    STATE.with(|state| {
++        assert!(
++            state.borrow_mut().replace(State::default()).is_none(),
++            "rival-turn probe cannot nest"
++        );
++    });
++    let reset = Reset;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().unwrap().witness);
++    drop(reset);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn inspect(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution: Tick,
++    own_program: OwnProgram,
++    retreat: Direction,
++    goal: StrategicGoal,
++    branches: &[BranchResult],
++) {
++    if !eligible(observation, scene, execution, own_program, goal, branches) {
++        return;
++    }
++    let mut work = WorkBudget::new(PROOF_WORK);
++    if work
++        .try_take(u32::try_from(branches.len()).unwrap_or(u32::MAX))
++        .is_err()
++        || branches
++            .iter()
++            .any(|branch| branch.own_endpoint != branches[0].own_endpoint)
++    {
++        return;
++    }
++    let Ok(Some(derived)) = super::rival_turn_geometry::derive(observation, scene, &mut work)
++    else {
++        return;
++    };
++    let bend = derived.bend;
++    let program = RivalTurnProgramWitness {
++        root: bend.root,
++        turn: bend.turn,
++        switch_offset: bend.switch_offset,
++        end_offset: bend.end_offset,
++        junction: derived.junction,
++        modeled_residual: derived.modeled_residual,
++    };
++    let mut cache = ScenarioCache::default();
++    let mut diagnostics = Diagnostics::default();
++    let mut orders = Vec::with_capacity(2);
++    for (name, order) in [
++        ("ownFirst", MovementOrder::OwnFirst),
++        ("rivalFirst", MovementOrder::RivalFirst),
++    ] {
++        let before_work = work.spent();
++        let before_updates = diagnostics.model_updates;
++        begin_order();
++        let result = rollout_branch(
++            observation,
++            scene,
++            empty,
++            execution,
++            own_program,
++            super::program::RivalProgram::Bend(bend),
++            retreat,
++            order,
++            false,
++            goal.target,
++            &mut cache,
++            &mut work,
++            &mut diagnostics,
++        );
++        let rejection = end_order();
++        orders.push(RivalTurnOrderWitness {
++            order: name,
++            outcome: outcome(result, rejection),
++            work: work.spent().saturating_sub(before_work),
++            model_updates: diagnostics.model_updates.saturating_sub(before_updates),
++        });
++    }
++    let [first, second]: [RivalTurnOrderWitness; 2] = orders.try_into().unwrap();
++    let witness = RivalTurnProbeWitness {
++        execution,
++        own_position: scene.own.position,
++        own_heading: scene.own.heading,
++        rival_position: scene.rival.position,
++        rival_heading: scene.rival.heading,
++        program,
++        original_branches: branches.len(),
++        original_endpoint: branches[0].own_endpoint,
++        proof_work: work.spent(),
++        proof_model_updates: first.model_updates.saturating_add(second.model_updates),
++        orders: [first, second],
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        assert!(state.witness.replace(witness).is_none());
++    });
++}
++
++fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    own_program: OwnProgram,
++    goal: StrategicGoal,
++    branches: &[BranchResult],
++) -> bool {
++    let enabled = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.witness.is_none())
++    });
++    if !enabled
++        || execution != EXECUTION
++        || observation.parts().tick != Tick(4_059)
++        || observation.parts().recipient != SeatId::Two
++        || scene.own.id != EntityId(2)
++        || scene.own.position != (Position { x: 9_728, y: 8_051 })
++        || scene.own.heading != Direction::South
++        || scene.rival.id != EntityId(1)
++        || scene.rival.position
++            != (Position {
++                x: 10_908,
++                y: 1_536,
++            })
++        || scene.rival.heading != Direction::West
++        || goal.objective != Objective::Rival
++        || branches.len() != 6
++    {
++        return false;
++    }
++    let parts = observation.parts();
++    let bomb_matches = matches!(&parts.bombs, BombKnowledge::Visible(bombs) if matches!(bombs.as_slice(), [bomb]
++        if bomb.id == EntityId(20) && bomb.owner == EntityId(1)
++            && bomb.cell == CellId::new(11, 1) && bomb.range == 4
++            && bomb.placed_at == Tick(4_039) && bomb.blast == BlastKind::Standard
++            && bomb.trigger == (ObservedBombTrigger::Timed { remaining_ticks: 160, paused: false })));
++    let program_matches = matches!(own_program, OwnProgram::BentPlant(bend)
++        if bend.root == Direction::North && bend.turn == Direction::North
++            && bend.switch_offset == 108 && bend.end_offset == 108);
++    program_matches && bomb_matches && parts.flames.is_empty()
++}
++
++fn begin_order() {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.proving = true;
++        state.rejection = None;
++    });
++}
++
++fn end_order() -> Option<Rejection> {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.proving = false;
++        state.rejection.take()
++    })
++}
++
++pub(super) fn record_rejection(stage: &'static str, offset: u64, duel: &DuelMotion) -> bool {
++    let mut consumed = false;
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if let Some(state) = state.as_mut()
++            && state.proving
++            && state.rejection.is_none()
++        {
++            consumed = true;
++            state.rejection = Some(Rejection {
++                stage,
++                offset,
++                own_position: duel.own.position,
++                own_alive: duel.own_alive,
++            });
++        }
++    });
++    consumed
++}
++
++fn outcome(
++    result: Result<Option<BranchResult>, NoPlan>,
++    rejection: Option<Rejection>,
++) -> RivalTurnOutcome {
++    match result {
++        Ok(Some(branch)) => RivalTurnOutcome::Completed {
++            win: branch.win,
++            own_endpoint: branch.own_endpoint,
++            rival_endpoint: branch.rival_endpoint,
++        },
++        Ok(None) => rejection.map_or(
++            RivalTurnOutcome::Rejected {
++                stage: "unclassified",
++                offset: 0,
++                own_position: Position { x: 0, y: 0 },
++                own_alive: false,
++            },
++            |rejection| RivalTurnOutcome::Rejected {
++                stage: rejection.stage,
++                offset: rejection.offset,
++                own_position: rejection.own_position,
++                own_alive: rejection.own_alive,
++            },
++        ),
++        Err(error) => RivalTurnOutcome::Error(error),
++    }
++}
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -49 +49 @@
+-        RivalProgram::Continue | RivalProgram::Stationary => 0,
++        RivalProgram::Continue | RivalProgram::Stationary | RivalProgram::Bend(_) => 0,
+@@ -332,0 +333,6 @@
++        (OwnProgram::BentMove(own) | OwnProgram::BentPlant(own), RivalProgram::Bend(rival)) => {
++            longer_offset(own.end_offset as u64, rival.end_offset as u64)
++        }
++        (OwnProgram::Move(_) | OwnProgram::Plant(_), RivalProgram::Bend(rival)) => {
++            longer_offset(60, rival.end_offset as u64)
++        }
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -271,0 +272,3 @@
++    if super::rival_turn_probe::record_rejection(stage, offset, duel) {
++        return;
++    }
+@@ -382,0 +386 @@
++        RivalProgram::Bend(_) => "bend",
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -17,0 +18,2 @@
++#[path = "cpu_challenger_league_map43_rival_turn_tests.rs"]
++mod map43_rival_turn;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_tests.rs
+@@ -0,0 +1,89 @@
++use grenadiers_core::{
++    cpu::experimental::{RivalTurnOutcome, RivalTurnProbeWitness, with_map43_rival_turn_probe},
++    game::{CellId, Direction, Position, SeatId, Tick},
++};
++use serde_json::json;
++
++use super::{
++    Arm, Focal, LeagueCase, ReferenceProfile, assert_ordinary, capture_league_case, projection,
++};
++
++#[test]
++#[ignore = "opt-in read-only Map43 rival turn rollout probe"]
++fn selected_map43_rival_turn_native_probe() {
++    let first = compare(101);
++    assert_eq!(first, compare(211));
++}
++
++fn compare(seed: u8) -> RivalTurnProbeWitness {
++    let case = LeagueCase {
++        label: "map43-seat-two-hard70-rival-turn",
++        arena_seed: 43,
++        simulation_seed: seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++    };
++    let control = capture_league_case(case, Arm::Guarded);
++    let (trial, witness) = with_map43_rival_turn_probe(|| capture_league_case(case, Arm::Guarded));
++    let diagnostic = format!("{witness:?}");
++    println!(
++        "GRENADIERS_CPU_MAP43_SEED{seed}_RIVAL_TURN_PROBE={}",
++        json!({
++            "witness": diagnostic,
++            "controlFingerprint": control.report.physical_subset_fingerprint,
++            "fingerprint": trial.report.physical_subset_fingerprint,
++            "result": trial.report.round_result,
++            "divergence": projection::divergence(&control, &trial),
++            "terminal": projection::terminal(&trial),
++            "controllerWork": trial.report.sides[1].controller_work,
++        })
++    );
++    assert_ordinary(&control);
++    assert_ordinary(&trial);
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "f6772ec8301fe6a1"
++    );
++    assert_eq!(
++        trial.report.physical_subset_fingerprint,
++        control.report.physical_subset_fingerprint
++    );
++    assert_eq!(control.native.inputs, trial.native.inputs);
++    assert_eq!(control.native.steps, trial.native.steps);
++    assert_eq!(
++        control.report.sides[1].controller_work,
++        trial.report.sides[1].controller_work
++    );
++    let witness = witness.expect("matched the original North plant");
++    assert_eq!(witness.execution, Tick(4_060));
++    assert_eq!(witness.program.root, Direction::West);
++    assert_eq!(witness.program.turn, Direction::South);
++    assert_eq!(witness.program.junction, CellId::new(9, 1));
++    assert_eq!(
++        (witness.program.switch_offset, witness.program.end_offset),
++        (18, 78)
++    );
++    assert_eq!(witness.original_branches, 6);
++    assert_eq!(witness.original_endpoint, Position { x: 9_728, y: 2_521 });
++    assert_eq!(witness.proof_work, 8_434);
++    assert_eq!(witness.proof_model_updates, 362);
++    assert_eq!(
++        witness.orders.map(|branch| branch.order),
++        ["ownFirst", "rivalFirst"]
++    );
++    for branch in witness.orders {
++        assert_eq!(
++            branch.outcome,
++            RivalTurnOutcome::Rejected {
++                stage: "modeled_damage",
++                offset: 180,
++                own_position: Position { x: 9_728, y: 4_735 },
++                own_alive: false,
++            }
++        );
++    }
++    witness
++}

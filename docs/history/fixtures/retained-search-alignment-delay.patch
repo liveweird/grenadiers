@@ -1,0 +1,686 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/alignment_delay.rs
+@@ -0,0 +1,264 @@
++use std::cell::RefCell;
++
++use crate::cpu::{MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectionKind};
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct AlignmentDelayEvent {
++    pub execution: Tick,
++    pub direction: Direction,
++    pub origin: Position,
++    pub current: Position,
++}
++
++#[derive(Debug, Default, PartialEq, Eq)]
++pub struct AlignmentDelaySummary {
++    pub deferred: Vec<AlignmentDelayEvent>,
++}
++
++#[derive(Clone, Copy)]
++struct Adoption {
++    key: MemoryKey,
++    origin: Position,
++    continuation: EscapeContinuation,
++    renewal: Tick,
++}
++
++#[derive(Default)]
++struct State {
++    adoption: Option<Adoption>,
++    ready: Option<AlignmentDelayEvent>,
++    summary: AlignmentDelaySummary,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_alignment_delay<T>(operation: impl FnOnce() -> T) -> (T, AlignmentDelaySummary) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        assert!(slot.is_none(), "alignment delay cannot nest");
++        *slot = Some(State::default());
++    });
++    let reset = Reset;
++    let result = operation();
++    let summary = STATE.with(|slot| slot.borrow_mut().take().unwrap().summary);
++    drop(reset);
++    (result, summary)
++}
++
++pub(super) fn observe_selection(
++    observation: &Observation,
++    scene: &TacticalScene,
++    result: &(
++        Result<Proposal, NoPlan>,
++        Option<EscapeContinuation>,
++        Diagnostics,
++    ),
++) {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        state.ready = None;
++        state.adoption = new_adoption(observation, scene, result);
++    });
++}
++
++fn new_adoption(
++    observation: &Observation,
++    scene: &TacticalScene,
++    result: &(
++        Result<Proposal, NoPlan>,
++        Option<EscapeContinuation>,
++        Diagnostics,
++    ),
++) -> Option<Adoption> {
++    let (Ok(proposal), Some(continuation), diagnostics) = result else {
++        return None;
++    };
++    let selection = diagnostics.selected?;
++    let renewal = Tick(
++        proposal
++            .execution_tick
++            .0
++            .checked_add(u64::from(proposal.hold_ticks))?,
++    );
++    if selection.kind != SelectionKind::ObservedRecovery
++        || proposal.intent.manual.is_some()
++        || proposal.hold_ticks == 0
++        || continuation.started_at != proposal.execution_tick
++        || continuation.placed_at >= continuation.started_at
++        || continuation.observed_bomb.is_none()
++        || continuation.owner != scene.own.id
++        || proposal.intent.movement != MovementIntent::Direction(continuation.root)
++        || continuation.movement_at(renewal) != proposal.intent.movement
++    {
++        return None;
++    }
++    Some(Adoption {
++        key: key(observation),
++        origin: scene.own.position,
++        continuation: *continuation,
++        renewal,
++    })
++}
++
++pub(super) fn prove_renewal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    execution: Tick,
++    branches: &[BranchResult; 2],
++) {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        let Some(adoption) = state.adoption.take() else {
++            return;
++        };
++        let current = scene.own.position;
++        if adoption.key == key(observation)
++            && adoption.renewal == execution
++            && adoption.continuation == continuation
++            && continuation.owner == scene.own.id
++            && aligning_in_origin(continuation.root, adoption.origin, current)
++            && branches
++                .iter()
++                .all(|branch| branch.own_committed_endpoint != current)
++        {
++            state.ready = Some(AlignmentDelayEvent {
++                execution,
++                direction: continuation.root,
++                origin: adoption.origin,
++                current,
++            });
++        }
++    });
++}
++
++pub(super) fn defer_optional_plant(execution: Tick, work: &mut WorkBudget) -> bool {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return false;
++        };
++        let Some(event) = state
++            .ready
++            .take()
++            .filter(|event| event.execution == execution)
++        else {
++            return false;
++        };
++        if work.try_take(1).is_err() {
++            return false;
++        }
++        state.summary.deferred.push(event);
++        true
++    })
++}
++
++fn aligning_in_origin(direction: Direction, origin: Position, current: Position) -> bool {
++    let Some(cell) = origin.cell().filter(|cell| current.cell() == Some(*cell)) else {
++        return false;
++    };
++    let center = Position::center(cell);
++    let (start, end, center) = match direction {
++        Direction::North | Direction::South if origin.y == current.y => {
++            (origin.x, current.x, center.x)
++        }
++        Direction::East | Direction::West if origin.x == current.x => {
++            (origin.y, current.y, center.y)
++        }
++        _ => return false,
++    };
++    if start < center {
++        start < end && end <= center
++    } else {
++        center <= end && end < start
++    }
++}
++
++fn key(observation: &Observation) -> MemoryKey {
++    MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_transverse_motion_toward_origin_center_qualifies() {
++        let start = Position { x: 5_824, y: 5_632 };
++        let aligned = Position { x: 5_670, y: 5_632 };
++        assert!(aligning_in_origin(Direction::North, start, aligned));
++        assert!(aligning_in_origin(Direction::South, start, aligned));
++        let west_start = Position { x: 5_632, y: 5_440 };
++        let west_aligned = Position { x: 5_632, y: 5_632 };
++        assert!(aligning_in_origin(
++            Direction::East,
++            west_start,
++            west_aligned
++        ));
++        assert!(aligning_in_origin(
++            Direction::West,
++            west_start,
++            west_aligned
++        ));
++        assert!(!aligning_in_origin(Direction::North, start, start));
++        assert!(!aligning_in_origin(
++            Direction::North,
++            start,
++            Position { x: 5_600, y: 5_632 }
++        ));
++        assert!(!aligning_in_origin(
++            Direction::North,
++            start,
++            Position { x: 5_670, y: 5_630 }
++        ));
++        assert!(!aligning_in_origin(Direction::East, start, aligned));
++        assert!(!aligning_in_origin(
++            Direction::North,
++            start,
++            Position { x: 6_144, y: 5_632 }
++        ));
++    }
++
++    #[test]
++    fn acceptance_can_only_be_used_once_and_is_charged_at_consumption() {
++        let event = AlignmentDelayEvent {
++            execution: Tick(100),
++            direction: Direction::North,
++            origin: Position { x: 5_824, y: 5_632 },
++            current: Position { x: 5_670, y: 5_632 },
++        };
++        let (spent, summary) = with_alignment_delay(|| {
++            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().ready = Some(event));
++            assert!(!defer_optional_plant(Tick(101), &mut WorkBudget::new(1)));
++            assert!(!defer_optional_plant(Tick(100), &mut WorkBudget::new(1)));
++            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().ready = Some(event));
++            assert!(!defer_optional_plant(Tick(100), &mut WorkBudget::new(0)));
++            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().ready = Some(event));
++            let mut work = WorkBudget::new(2);
++            assert!(defer_optional_plant(Tick(100), &mut work));
++            assert!(!defer_optional_plant(Tick(100), &mut work));
++            work.spent()
++        });
++        assert_eq!(spent, 1);
++        assert_eq!(summary.deferred, vec![event]);
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -2,0 +3 @@
++mod alignment_delay;
+@@ -71,0 +73,2 @@
++pub use alignment_delay::{AlignmentDelayEvent, AlignmentDelaySummary, with_alignment_delay};
++#[doc(hidden)]
+--- a/core/src/cpu/experimental/recovery_return_guard.rs
++++ b/core/src/cpu/experimental/recovery_return_guard.rs
+@@ -5 +5 @@
+-use crate::game::{CellId, Direction, EntityId, Position, Tick};
++use crate::game::{CellId, EntityId, Position, Tick};
+--- a/core/src/cpu/experimental/retained_contact_native.rs
++++ b/core/src/cpu/experimental/retained_contact_native.rs
+@@ -117,0 +118,7 @@
++    super::alignment_delay::prove_renewal(
++        observation,
++        scene,
++        original,
++        execution,
++        &original_branches,
++    );
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -26,0 +27 @@
++    super::alignment_delay::observe_selection(observation, scene, &result);
+@@ -120,0 +122 @@
++            && !super::alignment_delay::defer_optional_plant(execution_tick, work)
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_alignment_delay_matrix_tests.rs
+@@ -0,0 +1,153 @@
++use grenadiers_core::cpu::experimental::{AlignmentDelaySummary, with_alignment_delay};
++
++use super::*;
++
++macro_rules! matrix_map_test {
++    ($(($name:ident, $seed:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "paired 96-case Frontier alignment-delay partition"]
++        fn $name() {
++            super::super::super::super::move_progress_development_tests::run_map(
++                $seed,
++                compare_case,
++            );
++        }
++    )+};
++}
++
++matrix_map_test!(
++    (selected_alignment_delay_matrix_map_11, 11),
++    (selected_alignment_delay_matrix_map_17, 17),
++    (selected_alignment_delay_matrix_map_23, 23),
++    (selected_alignment_delay_matrix_map_29, 29),
++    (selected_alignment_delay_matrix_map_31, 31),
++    (selected_alignment_delay_matrix_map_37, 37),
++    (selected_alignment_delay_matrix_map_41, 41),
++    (selected_alignment_delay_matrix_map_43, 43),
++);
++
++fn compare_case(case: LeagueCase) {
++    let ((baseline, baseline_trace), baseline_lane) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let (((trial, trial_trace), trial_lane), delay) =
++        with_alignment_delay(|| with_frontier_lane_preference(|| evaluate(case)));
++    let index = case.focal_seat.index();
++    let baseline_stalls = stationary(&baseline, index);
++    let trial_stalls = stationary(&trial, index);
++    let same_steps = baseline_trace.steps == trial_trace.steps;
++    let same_inputs = baseline_trace.inputs == trial_trace.inputs;
++    let first_step = baseline_trace
++        .steps
++        .iter()
++        .zip(&trial_trace.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick));
++    let first_input = baseline_trace
++        .inputs
++        .iter()
++        .zip(&trial_trace.inputs)
++        .find_map(|(left, right)| {
++            (left != right).then_some((left.drained_at_tick, right.drained_at_tick))
++        });
++    println!(
++        "GRENADIERS_CPU_ALIGNMENT_DELAY_MATRIX={}",
++        json!({
++            "case": {
++                "map": case.arena_seed,
++                "seat": super::super::super::super::seat_name(case.focal_seat),
++                "simulation": case.simulation_seed,
++                "reference": case.reference.identity(),
++            },
++            "identity": {
++                "baselineExperiment": baseline.experiment_identity,
++                "trialExperiment": trial.experiment_identity,
++                "baselineControllers": baseline.controller_identities,
++                "trialControllers": trial.controller_identities,
++                "baselineRng": baseline.controller_rng_fingerprints,
++                "trialRng": trial.controller_rng_fingerprints,
++            },
++            "baseline": evidence(&baseline, &baseline_trace, case.focal_seat),
++            "trial": evidence(&trial, &trial_trace, case.focal_seat),
++            "baselineStalls": baseline_stalls,
++            "trialStalls": trial_stalls,
++            "baselineWork": baseline.sides[index].controller_work,
++            "trialWork": trial.sides[index].controller_work,
++            "baselineOutcome": baseline.round_result,
++            "trialOutcome": trial.round_result,
++            "baselineUpdates": baseline.running_updates,
++            "trialUpdates": trial.running_updates,
++            "sameSteps": same_steps,
++            "sameInputs": same_inputs,
++            "firstStepDifference": first_step,
++            "firstInputDifference": first_input,
++            "baselineLaneSelections": baseline_lane.selected,
++            "trialLaneSelections": trial_lane.selected,
++            "deferrals": event_evidence(&delay),
++            "outcomeMatched": baseline.round_result == trial.round_result,
++            "updatesMatched": baseline.running_updates == trial.running_updates,
++            "exact": trial.shadow_exact && trial.replay_exact,
++        })
++    );
++    assert_ordinary(&baseline, index);
++    assert_ordinary(&trial, index);
++    assert_eq!(baseline.experiment_identity, trial.experiment_identity);
++    assert_eq!(baseline.controller_identities, trial.controller_identities);
++    assert_eq!(
++        baseline.controller_rng_fingerprints,
++        trial.controller_rng_fingerprints
++    );
++    if delay.deferred.is_empty() {
++        assert_eq!(
++            trial.physical_subset_fingerprint,
++            baseline.physical_subset_fingerprint
++        );
++        assert!(same_steps && same_inputs);
++        assert_eq!(trial_stalls, baseline_stalls);
++        assert_eq!(
++            trial.sides[index].controller_work,
++            baseline.sides[index].controller_work
++        );
++    } else {
++        let first_deferral = delay.deferred[0].execution.0;
++        if !same_steps {
++            assert!(
++                first_step.is_some_and(|tick| tick >= first_deferral),
++                "step divergence must not precede the first alignment deferral"
++            );
++        }
++        if !same_inputs {
++            assert!(
++                first_input.is_some_and(|(left, right)| { left.min(right) >= first_deferral }),
++                "input divergence must not precede the first alignment deferral"
++            );
++        }
++    }
++}
++
++fn stationary(report: &LeagueReport, index: usize) -> u64 {
++    report.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .expect("finite wait metrics")
++        .non_exempt_stationary_updates
++}
++
++fn assert_ordinary(report: &LeagueReport, index: usize) {
++    super::super::super::super::move_progress_development_tests::assert_ordinary(report);
++    assert_eq!(report.sides[index].rejected_actions, 0);
++    assert!(report.sides[index].continuation_cumulative_maximum_renewal_work <= 65_536);
++}
++
++fn event_evidence(summary: &AlignmentDelaySummary) -> Value {
++    json!(
++        summary
++            .deferred
++            .iter()
++            .map(|event| json!({
++                "execution": event.execution.0,
++                "direction": format!("{:?}", event.direction),
++                "origin": [event.origin.x, event.origin.y],
++                "current": [event.current.x, event.current.y],
++            }))
++            .collect::<Vec<_>>()
++    )
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_alignment_delay_tests.rs
+@@ -0,0 +1,223 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        AlignmentDelaySummary, with_alignment_delay, with_map41_early_contact_native,
++    },
++    game::Direction,
++};
++
++use super::*;
++
++struct Replay {
++    report: LeagueReport,
++    trace: Map41SurvivalCapture,
++    guard: RecoveryReturnGuardSummary,
++}
++
++fn fixed_east_replay() -> Replay {
++    let ((((result, _lane), _bend), guard), _decisions) =
++        capture_stall_candidates_at(&[4_159, 4_162, 4_165], || {
++            with_recovery_return_guard(|| {
++                with_map41_east_bend_native(|| {
++                    with_frontier_lane_preference(|| evaluate(MAP41_ONE))
++                })
++            })
++        });
++    Replay {
++        report: result.0,
++        trace: result.1,
++        guard,
++    }
++}
++
++fn timed_west_replay() -> Replay {
++    let (((result, _lane), _scope), guard) = with_recovery_return_guard(|| {
++        with_timed_west_native(|| with_frontier_lane_preference(|| evaluate(MAP17_ONE)))
++    });
++    Replay {
++        report: result.0,
++        trace: result.1,
++        guard,
++    }
++}
++
++fn frontier_replay(case: LeagueCase) -> Replay {
++    let ((result, _lane), guard) =
++        with_recovery_return_guard(|| with_frontier_lane_preference(|| evaluate(case)));
++    Replay {
++        report: result.0,
++        trace: result.1,
++        guard,
++    }
++}
++
++fn plant_first_replay() -> Replay {
++    let (result, guard) = with_recovery_return_guard(|| evaluate(MAP41_ONE));
++    Replay {
++        report: result.0,
++        trace: result.1,
++        guard,
++    }
++}
++
++fn early_north_replay() -> Replay {
++    let (((result, _lane), _bend, guard), witness) =
++        with_map41_early_contact_native(Direction::North, || {
++            let (((result, lane), bend), guard) = with_recovery_return_guard(|| {
++                with_map41_east_bend_native(|| {
++                    with_frontier_lane_preference(|| evaluate(MAP41_ONE))
++                })
++            });
++            ((result, lane), bend, guard)
++        });
++    assert!(witness.is_some_and(|witness| witness.selected));
++    Replay {
++        report: result.0,
++        trace: result.1,
++        guard,
++    }
++}
++
++fn stalls(replay: &Replay, seat: SeatId) -> u64 {
++    replay.report.sides[seat.index()]
++        .finite_wait_metrics
++        .as_ref()
++        .expect("finite wait metrics")
++        .non_exempt_stationary_updates
++}
++
++fn event_evidence(summary: &AlignmentDelaySummary) -> Value {
++    json!(
++        summary
++            .deferred
++            .iter()
++            .map(|event| json!({
++                "execution": event.execution.0,
++                "direction": format!("{:?}", event.direction),
++                "origin": [event.origin.x, event.origin.y],
++                "current": [event.current.x, event.current.y],
++            }))
++            .collect::<Vec<_>>()
++    )
++}
++
++fn compare(
++    label: &str,
++    seat: SeatId,
++    baseline: Replay,
++    trial: Replay,
++    delay: AlignmentDelaySummary,
++) {
++    let index = seat.index();
++    let baseline_work = baseline.report.sides[index].controller_work;
++    let trial_work = trial.report.sides[index].controller_work;
++    let work_delta = baseline_work
++        .zip(trial_work)
++        .map(|(baseline, trial)| i128::from(trial) - i128::from(baseline));
++    let first_step = baseline
++        .trace
++        .steps
++        .iter()
++        .zip(&trial.trace.steps)
++        .find_map(|(left, right)| (left != right).then_some(left.tick));
++    let first_input = baseline
++        .trace
++        .inputs
++        .iter()
++        .zip(&trial.trace.inputs)
++        .find_map(|(left, right)| {
++            (left != right).then_some((left.drained_at_tick, right.drained_at_tick))
++        });
++    println!(
++        "GRENADIERS_CPU_ALIGNMENT_DELAY_SCREEN={}",
++        json!({
++            "label": label,
++            "baselineFingerprint": baseline.report.physical_subset_fingerprint,
++            "trialFingerprint": trial.report.physical_subset_fingerprint,
++            "baselineStalls": stalls(&baseline, seat),
++            "trialStalls": stalls(&trial, seat),
++            "baselineOutcome": baseline.report.round_result,
++            "trialOutcome": trial.report.round_result,
++            "baselineUpdates": baseline.report.running_updates,
++            "trialUpdates": trial.report.running_updates,
++            "firstStepDifference": first_step,
++            "firstInputDifference": first_input,
++            "deferred": event_evidence(&delay),
++            "baselineWork": baseline_work,
++            "trialWork": trial_work,
++            "workDelta": work_delta,
++            "guardPeakWork": trial.guard.peak_work,
++            "exact": trial.report.shadow_exact && trial.report.replay_exact,
++        })
++    );
++    assert!(baseline.report.shadow_exact && baseline.report.replay_exact);
++    assert!(trial.report.shadow_exact && trial.report.replay_exact);
++    assert_eq!(baseline.report.sides[index].rejected_actions, 0);
++    assert_eq!(trial.report.sides[index].rejected_actions, 0);
++    assert!(baseline.guard.peak_work <= 65_536 && trial.guard.peak_work <= 65_536);
++    assert!(
++        trial
++            .guard
++            .events
++            .iter()
++            .all(|event| event.work_cap_enforced && event.work_after <= 65_536)
++    );
++    assert_eq!(
++        baseline.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(baseline.report.running_updates, 10_800);
++    assert_eq!(trial.report.running_updates, 10_800);
++
++    let inactive = match label {
++        "map41-fixed-east" => Some(("6d97ea4bd4308577", 18, 2)),
++        "map17-timed-west" => Some(("99dfb367a5118507", 99, 11)),
++        "map17-seat-two-frontier" => Some(("649e98570df82c28", 106, 0)),
++        "map41-frontier" => Some(("ce3eebcb170a6181", 28, 0)),
++        "map41-plant-first" => Some(("df2c3daf4e920190", 5, 0)),
++        _ => None,
++    };
++    if let Some((fingerprint, expected_stalls, expected_deferrals)) = inactive {
++        assert_eq!(baseline.report.physical_subset_fingerprint, fingerprint);
++        assert_eq!(trial.report.physical_subset_fingerprint, fingerprint);
++        assert_eq!(stalls(&baseline, seat), expected_stalls);
++        assert_eq!(stalls(&trial, seat), expected_stalls);
++        assert_eq!(delay.deferred.len(), expected_deferrals);
++        assert_eq!(baseline.trace.steps, trial.trace.steps);
++        assert_eq!(baseline.trace.inputs, trial.trace.inputs);
++    }
++}
++
++#[test]
++#[ignore = "six archived replays for the structural one-cadence alignment delay"]
++fn selected_alignment_delay_six_replay_screen() {
++    let cases: [(&str, SeatId, fn() -> Replay); 5] = [
++        ("map41-fixed-east", SeatId::One, fixed_east_replay),
++        ("map17-timed-west", SeatId::One, timed_west_replay),
++        ("map17-seat-two-frontier", SeatId::Two, || {
++            frontier_replay(MAP17_TWO)
++        }),
++        ("map41-frontier", SeatId::One, || frontier_replay(MAP41_ONE)),
++        ("map41-plant-first", SeatId::One, plant_first_replay),
++    ];
++    for (label, seat, run) in cases {
++        let baseline = run();
++        let (trial, summary) = with_alignment_delay(run);
++        compare(label, seat, baseline, trial, summary);
++    }
++
++    let baseline = early_north_replay();
++    assert_eq!(stalls(&baseline, SeatId::One), 29);
++    assert_eq!(
++        baseline.report.physical_subset_fingerprint,
++        "4c51502b5d2d5766"
++    );
++    let (trial, summary) = with_alignment_delay(early_north_replay);
++    assert_eq!(stalls(&trial, SeatId::One), 5);
++    assert_eq!(trial.report.physical_subset_fingerprint, "e5bf931f51eab4c5");
++    assert_eq!(trial.report.running_updates, 10_800);
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(summary.deferred.len(), 1);
++    assert_eq!(summary.deferred[0].execution.0, 3_043);
++    compare("map41-early-north", SeatId::One, baseline, trial, summary);
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_general_return_screen_tests.rs
+@@ -12,0 +13,6 @@
++
++#[path = "cpu_challenger_league_alignment_delay_tests.rs"]
++mod alignment_delay_tests;
++
++#[path = "cpu_challenger_league_alignment_delay_matrix_tests.rs"]
++mod alignment_delay_matrix_tests;

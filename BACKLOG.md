@@ -107,10 +107,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     replacement exhausts the budget. The [one-unit reserve replay](docs/history/cpu-recovery-return-reserve-2026-12-13.md)
     keeps East through all four returns, reaches 18 stalls and preserves the
     map 17 plant. The [earlier contact trials](docs/history/cpu-map41-frontier-stall-attribution-2026-12-13.md)
-    reach five stalls in a full draw with one cadence of plant delay. Test a
-    map-independent trigger for delaying a plant after a proved escape and
-    measure whether the gain holds in the broader comparison. Keep the
-    plant-first control for that comparison.
+    reach five stalls in a full draw with one cadence of plant delay. The
+    [structural delay screen](docs/history/cpu-alignment-plant-delay-2026-12-13.md)
+    reproduces five stalls and reduces the Map 17 Reactive stall count from
+    97 to 57 without changing any match outcome in the 96-case screen.
+    Restrict the delay to own-bomb recoveries for further development. The
+    rival-bomb variant introduces four losses. Keep the plant-first control
+    and prioritize scoring gains on distinct opposing trajectories.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

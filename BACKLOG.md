@@ -61,8 +61,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     clears the opening block 240 updates earlier. Recomputing the route
     gives Search 304 updates within three tiles of Reactive before a
     two-bomb corridor trap. Omitting the decisive plant delays elimination
-    by 18 updates. Keep the matched draw as the control and evaluate
-    escape routes before Reactive closes the corridor.
+    by 18 updates. The [corridor exit replay](docs/history/cpu-map31-corridor-exit-2026-12-13.md)
+    traces the forecast refusals and turns the loss into a win by validating
+    West at the earlier junction. Keep the matched draw as the control.
+    Test selecting that turn from the observed board and retain safe plants
+    and escapes in the matched cases.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

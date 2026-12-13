@@ -50,6 +50,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - Cover remaining material stalls and ineffective cycles, including the
     [map-23 retained escape cycle](docs/history/cpu-map23-stalls-2026-12-13.md) and
     [map-37 corridor](docs/history/cpu-map37-retained-2026-12-12.md). The
+    [map-23 ordinary-root witness](docs/history/cpu-map23-frontier-plant-2026-12-13.md#the-same-route-through-ordinary-ranking)
+    reproduces useful demolition within the existing work limit. A reusable root
+    change must preserve the map-17 regressions as negative controls. The
     [map-17 Reactive traces](docs/history/cpu-map17-structural-stalls-2026-12-13.md#directional-contact-against-reactive)
     attribute the material increase to directional contact during accepted recovery.
     The [exact alignment witness](docs/history/cpu-map17-structural-stalls-2026-12-13.md#the-aligned-exit-from-an-owned-bomb-refuge)

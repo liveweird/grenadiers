@@ -1,0 +1,433 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -74,0 +75,21 @@
++    }
++    if let Some(bend) =
++        super::normal_root_probe::candidate(observation, scene, execution_tick, root, work)?
++    {
++        let result = evaluate(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            OwnProgram::BentPlant(bend),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        super::normal_root_probe::finish(&result, *work);
++        if result.as_ref().is_ok_and(Option::is_some) {
++            return result;
++        }
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -32,0 +33 @@
++mod normal_root_probe;
+@@ -96,0 +98,2 @@
++#[doc(hidden)]
++pub use normal_root_probe::{NormalRootProbeWitness, with_normal_root_probe};
+--- /dev/null
++++ b/core/src/cpu/experimental/normal_root_probe.rs
+@@ -0,0 +1,110 @@
++use std::cell::RefCell;
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::NoPlan;
++use super::approach_turn::approach_turn_programs;
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++
++const MAP_23_EXECUTION_TICK: Tick = Tick(805);
++const MAP_23_POSITION: Position = Position { x: 1_536, y: 3_750 };
++const EXPECTED: BendProgram = BendProgram {
++    root: Direction::North,
++    turn: Direction::East,
++    switch_offset: 36,
++    end_offset: 96,
++};
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct NormalRootProbeWitness {
++    pub entered: bool,
++    pub generated_programs: usize,
++    pub matched: Option<(Direction, Direction, u8, u8)>,
++    pub work_before: u32,
++    pub work_after_generation: u32,
++    pub work_after_evaluation: u32,
++    pub result: Option<Result<bool, NoPlan>>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<NormalRootProbeWitness>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| state.borrow_mut().take());
++    }
++}
++
++pub fn with_normal_root_probe<T>(operation: impl FnOnce() -> T) -> (T, NormalRootProbeWitness) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "normal-root probe cannot be nested"
++        );
++        *state.borrow_mut() = Some(NormalRootProbeWitness::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().expect("active normal-root probe"));
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn candidate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    root: Direction,
++    work: &mut WorkBudget,
++) -> Result<Option<BendProgram>, NoPlan> {
++    if execution_tick != MAP_23_EXECUTION_TICK
++        || root != Direction::North
++        || scene.own.position != MAP_23_POSITION
++        || !STATE.with(|state| state.borrow().is_some())
++    {
++        return Ok(None);
++    }
++    let before = work.spent();
++    let programs = approach_turn_programs(observation, scene, work)?;
++    let candidate = programs
++        .iter()
++        .copied()
++        .find(|program| *program == EXPECTED);
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let witness = state.as_mut().expect("active normal-root probe");
++        assert!(!witness.entered, "normal-root probe reached more than once");
++        witness.entered = true;
++        witness.generated_programs = programs.len();
++        witness.matched = candidate.map(|program| {
++            (
++                program.root,
++                program.turn,
++                program.switch_offset,
++                program.end_offset,
++            )
++        });
++        witness.work_before = before;
++        witness.work_after_generation = work.spent();
++    });
++    Ok(candidate)
++}
++
++pub(super) fn finish(
++    result: &Result<Option<super::evaluation::Completed>, NoPlan>,
++    work: WorkBudget,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(witness) = state.as_mut() else {
++            return;
++        };
++        witness.work_after_evaluation = work.spent();
++        witness.result = Some(result.as_ref().map(Option::is_some).map_err(|error| *error));
++    });
++}
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -14,2 +14,2 @@
+-const TICKS: [u64; 13] = [
+-    8_770, 8_773, 8_776, 8_779, 8_782, 8_785, 9_007, 9_418, 9_421, 9_424, 9_427, 9_430, 9_433,
++const TICKS: [u64; 14] = [
++    805, 8_770, 8_773, 8_776, 8_779, 8_782, 8_785, 9_007, 9_418, 9_421, 9_424, 9_427, 9_430, 9_433,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -78,0 +79,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map23_normal_root_tests.rs"]
++mod map23_normal_root_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_normal_root_tests.rs
+@@ -0,0 +1,249 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, NormalRootProbeWitness,
++        RivalStopPlantExperiment, StallCandidateCapture, StallProgramOutcome,
++        capture_map29_stall_candidates, with_chain_recovery_development,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_lateral_recovery_development, with_move_progress_experiment, with_normal_root_probe,
++        with_rival_stop_plant_experiment,
++    },
++    game::{Direction, Tick},
++};
++
++use super::{
++    LeagueReport, ReferenceProfile, map23_probe_tests, map23_stall_tests, map41_survival_capture,
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++
++#[test]
++#[ignore = "opt-in map-23 ordinary-root candidate-generation experiment"]
++fn selected_map_23_normal_root_experiment() {
++    compare(
++        ReferenceProfile::Standard62,
++        "STANDARD62",
++        "e4c1d16a93b46fb9",
++        "2b3e4669f87ef4f4",
++    );
++    compare(
++        ReferenceProfile::Hard70,
++        "HARD70",
++        "f4d06c3492751e1b",
++        "fb3067491c6df39e",
++    );
++}
++
++fn compare(
++    reference: ReferenceProfile,
++    label: &str,
++    control_fingerprint: &str,
++    treatment_fingerprint: &str,
++) {
++    let (control, control_stall, control_evaluator, control_probe, control_native) =
++        run(reference, false);
++    let (treated, treated_stall, treated_evaluator, treated_probe, treated_native) =
++        run(reference, true);
++    assert_report(&control, control_fingerprint);
++    assert_report(&treated, treatment_fingerprint);
++    assert_eq!(control.round_result, treated.round_result);
++    assert_eq!(
++        control_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= 804)
++            .collect::<Vec<_>>(),
++        treated_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= 804)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(input_prefix(&control_native), input_prefix(&treated_native));
++    assert_eq!(
++        input_at_intervention(&control_native),
++        vec![("movement", Some("South"))]
++    );
++    assert_eq!(
++        input_at_intervention(&treated_native),
++        vec![("movement", Some("North")), ("bomb", None)]
++    );
++    assert!(!control_probe.entered);
++    assert!(treated_probe.entered);
++    assert_eq!(
++        treated_probe.matched,
++        Some((Direction::North, Direction::East, 36, 96))
++    );
++    assert_eq!(treated_probe.result, Some(Ok(true)));
++    assert!(treated_probe.work_before < treated_probe.work_after_generation);
++    assert!(treated_probe.work_after_generation < treated_probe.work_after_evaluation);
++    assert!(!control_stall.overflowed && !treated_stall.overflowed);
++    let control_decision = single_decision_at(&control_stall, Tick(805));
++    let treated_decision = single_decision_at(&treated_stall, Tick(805));
++    assert_eq!(control_decision.execution_tick, Tick(805));
++    assert_eq!(treated_decision.execution_tick, Tick(805));
++    assert!(control_decision.continuation_present && treated_decision.continuation_present);
++    let candidate = treated_decision
++        .programs
++        .iter()
++        .find(|program| {
++            program.program.kind == "bentPlant"
++                && program.program.root == Direction::North
++                && program.program.turn == Some(Direction::East)
++                && program.program.switch_offset == Some(36)
++                && program.program.end_offset == Some(96)
++        })
++        .expect("generated north-east plant is evaluated by the ordinary root");
++    assert!(matches!(
++        candidate.outcome,
++        StallProgramOutcome::Completed { .. }
++    ));
++    assert_eq!(candidate.branches.len(), 6);
++    assert!(
++        candidate
++            .branches
++            .iter()
++            .all(|branch| branch.outcome == "completed")
++    );
++    assert_eq!(control_evaluator.len(), treated_evaluator.len());
++    assert!(
++        control_evaluator
++            .iter()
++            .map(|row| row.tick)
++            .eq([804, 805, 966, 984, 985, 1015])
++    );
++    assert!(
++        treated_evaluator
++            .iter()
++            .map(|row| row.tick)
++            .eq([804, 805, 966, 984, 985, 1015])
++    );
++    assert!(treated_evaluator.iter().all(|row| row.one_alive));
++    for row in &treated_evaluator {
++        assert_eq!(
++            (row.block_2_3, row.block_1_4),
++            (row.tick < 985, row.tick < 985)
++        );
++    }
++    assert_eq!(
++        treated_evaluator.last().unwrap().one_position,
++        [3_776, 1_536]
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_NORMAL_ROOT_{label}_CONTROL={}",
++        serde_json::to_string(&control).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_NORMAL_ROOT_{label}_TREATED={}",
++        serde_json::to_string(&treated).unwrap()
++    );
++    println!("GRENADIERS_CPU_MAP23_NORMAL_ROOT_{label}_PROBE={treated_probe:?}");
++    println!("GRENADIERS_CPU_MAP23_NORMAL_ROOT_{label}_CONTROL_STALL={control_stall:?}");
++    println!("GRENADIERS_CPU_MAP23_NORMAL_ROOT_{label}_TREATED_STALL={treated_stall:?}");
++}
++
++fn single_decision_at(
++    capture: &StallCandidateCapture,
++    tick: Tick,
++) -> &grenadiers_core::cpu::experimental::StallDecisionWitness {
++    let rows = capture
++        .decisions
++        .iter()
++        .filter(|decision| decision.execution_tick == tick)
++        .collect::<Vec<_>>();
++    let [row] = rows.as_slice() else {
++        panic!("expected one decision at {tick:?}, got {}", rows.len());
++    };
++    row
++}
++
++fn input_prefix(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++) -> Vec<(u64, &'static str, Option<&str>)> {
++    native
++        .inputs
++        .iter()
++        .filter(|input| input.drained_at_tick < 804)
++        .map(|input| (input.drained_at_tick, input.kind, input.movement.as_deref()))
++        .collect()
++}
++
++fn input_at_intervention(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++) -> Vec<(&'static str, Option<&str>)> {
++    native
++        .inputs
++        .iter()
++        .filter(|input| input.drained_at_tick == 804)
++        .map(|input| (input.kind, input.movement.as_deref()))
++        .collect()
++}
++
++fn run(
++    reference: ReferenceProfile,
++    treatment: bool,
++) -> (
++    LeagueReport,
++    StallCandidateCapture,
++    Vec<map23_probe_tests::EvaluatorBlockWitness>,
++    NormalRootProbeWitness,
++    map41_survival_capture::Map41SurvivalCapture,
++) {
++    let operation = || {
++        capture_map29_stall_candidates(|| {
++            map23_probe_tests::capture_evaluator(|| {
++                map41_survival_capture::capture(grenadiers_core::game::SeatId::One, || {
++                    run_with_diagnostics(
++                        map23_stall_tests::map23_case(reference),
++                        super::LEAGUE_UPDATE_CAP,
++                        DECISION_LIMIT,
++                    )
++                })
++            })
++        })
++    };
++    let ((((((operation_result, probe), _lateral), _chain), _connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(|| {
++                                if treatment {
++                                    with_normal_root_probe(operation)
++                                } else {
++                                    let captured = operation();
++                                    (captured, NormalRootProbeWitness::default())
++                                }
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    let (((result, native), evaluator), stall) = operation_result;
++    (
++        result.expect("map-23 normal-root replay"),
++        stall,
++        evaluator,
++        probe,
++        native,
++    )
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str) {
++    assert!(report.terminal && !report.censored);
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert!(report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_probe_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_probe_tests.rs
+@@ -24,8 +24,8 @@
+-struct EvaluatorBlockWitness {
+-    tick: u64,
+-    one_position: [i32; 2],
+-    two_position: [i32; 2],
+-    one_alive: bool,
+-    two_alive: bool,
+-    block_2_3: bool,
+-    block_1_4: bool,
++pub(super) struct EvaluatorBlockWitness {
++    pub(super) tick: u64,
++    pub(super) one_position: [i32; 2],
++    pub(super) two_position: [i32; 2],
++    pub(super) one_alive: bool,
++    pub(super) two_alive: bool,
++    pub(super) block_2_3: bool,
++    pub(super) block_1_4: bool,
+@@ -46 +46,3 @@
+-fn capture_evaluator<T>(operation: impl FnOnce() -> T) -> (T, Vec<EvaluatorBlockWitness>) {
++pub(super) fn capture_evaluator<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<EvaluatorBlockWitness>) {

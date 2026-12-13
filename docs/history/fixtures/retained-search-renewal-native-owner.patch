@@ -1,0 +1,547 @@
+--- a/server/src/game/rooms/cpu/mod.rs
++++ b/server/src/game/rooms/cpu/mod.rs
+@@ -17 +17,3 @@
+-pub(in crate::game::rooms) use worker::{SearchShadowJob, SearchShadowReceipt, SearchShadowResult};
++pub(in crate::game::rooms) use worker::{
++    SearchShadowJob, SearchShadowReceipt, SearchShadowResult, SearchShadowTestGate,
++};
+--- a/server/src/game/rooms/cpu/worker.rs
++++ b/server/src/game/rooms/cpu/worker.rs
+@@ -27 +27 @@
+-    SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
++    SearchShadowJob, SearchShadowReceipt, SearchShadowResult, SearchShadowTestGate,
+--- a/server/src/game/rooms/cpu/worker_search_shadow.rs
++++ b/server/src/game/rooms/cpu/worker_search_shadow.rs
+@@ -126 +126 @@
+-    pub(super) fn with_test_gate(mut self, gate: SearchShadowTestGate) -> Self {
++    pub(in crate::game::rooms) fn with_test_gate(mut self, gate: SearchShadowTestGate) -> Self {
+@@ -142 +142 @@
+-pub(super) struct SearchShadowTestGate {
++pub(in crate::game::rooms) struct SearchShadowTestGate {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger.rs
+@@ -214,0 +215,3 @@
++pub(super) use league::search_side::native_owner::{
++    NativeSearchOwner, NativeSearchOwnerProbe, OwnerSearchSnapshot,
++};
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -112 +112 @@
+-mod search_side;
++pub(super) mod search_side;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_native_owner.rs
+@@ -0,0 +1,149 @@
++use std::sync::{Arc, Mutex};
++
++use grenadiers_core::{
++    cpu::WorldId,
++    game::{SeatId, Tick},
++    protocol::v21,
++    room::MatchPhase,
++};
++use tokio::time::Instant;
++
++use super::paced_worker::PacedSearch;
++use crate::game::rooms::{
++    cpu::{CpuPlanner, SearchShadowTestGate},
++    roster_owner::{driver::Driver, runner::tick_deadline},
++    roster_runtime::RosterNotice,
++};
++
++#[derive(Clone, Copy, Debug, Default)]
++pub(in crate::game::rooms::roster_owner) struct OwnerSearchState {
++    pub submitted: u64,
++    pub committed: u64,
++    pub missed: u64,
++    pub blocked: u64,
++    pub generation_rejected: u64,
++    pub identity_rejected: u64,
++    pub fallbacks: usize,
++    pub late_discarded: u64,
++    pub sender_cancelled: u64,
++    pub pending: bool,
++    pub retired: bool,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(in crate::game::rooms::roster_owner) struct OwnerSearchSnapshot {
++    pub tick: Tick,
++    pub round: u64,
++    pub phase: MatchPhase,
++    pub generation: u64,
++    pub search: OwnerSearchState,
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++pub(in crate::game::rooms::roster_owner) struct NativeSearchOwnerProbe {
++    pub latest: Option<OwnerSearchSnapshot>,
++    pub open_mailbox_at_finish: Option<bool>,
++}
++
++pub(in crate::game::rooms::roster_owner) struct NativeSearchOwner {
++    search: Option<PacedSearch>,
++    probe: Arc<Mutex<NativeSearchOwnerProbe>>,
++    epoch: Instant,
++    last_publication: Option<(u64, Tick)>,
++    enabled: bool,
++}
++
++impl NativeSearchOwner {
++    pub(in crate::game::rooms::roster_owner) fn new(
++        planner: CpuPlanner,
++        epoch: Instant,
++        gate: SearchShadowTestGate,
++        probe: Arc<Mutex<NativeSearchOwnerProbe>>,
++    ) -> Self {
++        let mut search = PacedSearch::new(SeatId::One, planner);
++        search.gate_first_job(gate);
++        Self {
++            search: Some(search),
++            probe,
++            epoch,
++            last_publication: None,
++            enabled: false,
++        }
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn on_publication(
++        &mut self,
++        driver: &mut Driver,
++        notice: &RosterNotice,
++    ) {
++        let search = self.search.as_mut().expect("native Search owned");
++        let lifecycle = driver.runtime.lifecycle();
++        let tick = lifecycle.tick();
++        let round = lifecycle.round_attempt();
++        if lifecycle.phase() != MatchPhase::Running {
++            search.owner_idle(driver);
++            self.observe(driver);
++            return;
++        }
++        let updates = driver.runtime.state_for_test().unwrap().running_updates();
++        if !updates.is_multiple_of(3) || self.last_publication == Some((round, tick)) {
++            return;
++        }
++        let room = notice
++            .spike_v21_room()
++            .expect("native Search gameplay21 notice");
++        assert_eq!(room.tick.get(), tick.0);
++        let world = WorldId {
++            room_instance: driver.runtime.identity().registry_serial,
++            physical_round: round,
++        };
++        let publication = notice
++            .spike_v21_cpu_publication()
++            .expect("native Search fair publication");
++        let view = v21::observe_cpu_recipient(publication, v21::Seat::One, world)
++            .expect("native Search owner projection");
++        if !self.enabled {
++            search.enable_renewal_while_retiring(driver);
++            self.enabled = true;
++        }
++        self.last_publication = Some((round, tick));
++        search
++            .publish(driver, view, updates)
++            .expect("native Search publication");
++        self.observe(driver);
++    }
++
++    pub(in crate::game::rooms::roster_owner) fn before_step(&mut self, driver: &mut Driver) {
++        let search = self.search.as_mut().expect("native Search owned");
++        let lifecycle = driver.runtime.lifecycle();
++        if lifecycle.phase() == MatchPhase::Running {
++            let tick = lifecycle.tick();
++            let updates = driver.runtime.state_for_test().unwrap().running_updates();
++            search
++                .service_before_step(driver, updates, tick, tick_deadline(self.epoch, tick.0 + 1))
++                .expect("native Search pre-step");
++        } else {
++            search.owner_idle(driver);
++        }
++        self.observe(driver);
++    }
++
++    fn observe(&self, driver: &Driver) {
++        let lifecycle = driver.runtime.lifecycle();
++        self.probe.lock().unwrap().latest = Some(OwnerSearchSnapshot {
++            tick: lifecycle.tick(),
++            round: lifecycle.round_attempt(),
++            phase: lifecycle.phase(),
++            generation: driver.applied_search_generation(SeatId::One),
++            search: self.search.as_ref().unwrap().owner_state(),
++        });
++    }
++}
++
++impl Drop for NativeSearchOwner {
++    fn drop(&mut self) {
++        let search = self.search.take().expect("native Search owned");
++        let (report, _) = search.finish();
++        self.probe.lock().unwrap().open_mailbox_at_finish = Some(report.mailbox_open_at_finish);
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
+@@ -11 +11 @@
+-    CpuPlanner, SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
++    CpuPlanner, SearchShadowJob, SearchShadowReceipt, SearchShadowResult, SearchShadowTestGate,
+@@ -31,0 +32 @@
++    native_owner::OwnerSearchState,
+@@ -53,0 +55 @@
++    first_job_gate: Option<SearchShadowTestGate>,
+@@ -72,0 +75 @@
++            first_job_gate: None,
+@@ -88,0 +92,26 @@
++    }
++
++    pub(in super::super) fn gate_first_job(&mut self, gate: SearchShadowTestGate) {
++        assert_eq!(self.report.submitted, 0);
++        self.first_job_gate = Some(gate);
++    }
++
++    pub(in super::super) fn owner_idle(&mut self, driver: &mut Driver) {
++        self.synchronize_identity(driver);
++        self.reap_retired();
++    }
++
++    pub(in super::super) fn owner_state(&self) -> OwnerSearchState {
++        OwnerSearchState {
++            submitted: self.report.submitted,
++            committed: self.report.committed,
++            missed: self.report.missed_pre_step,
++            blocked: self.report.blocked_by_mailbox,
++            generation_rejected: self.report.generation_rejected,
++            identity_rejected: self.report.identity_rejected,
++            fallbacks: self.report.fallback_admissions.len(),
++            late_discarded: self.report.discarded_results,
++            sender_cancelled: self.report.cancelled_sender,
++            pending: self.pending.is_some(),
++            retired: self.retired.is_some(),
++        }
+@@ -200 +229 @@
+-        let job = match job {
++        let mut job = match job {
+@@ -206,0 +236,3 @@
++        if let Some(gate) = self.first_job_gate.take() {
++            job = job.with_test_gate(gate);
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -22,0 +23,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_native_owner.rs"]
++pub(in crate::game::rooms::roster_owner) mod native_owner;
+--- a/server/src/game/rooms/roster_owner/driver.rs
++++ b/server/src/game/rooms/roster_owner/driver.rs
+@@ -55,0 +56,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) search_applied: Option<super::cpu_challenger::NativeSearchOwner>,
+@@ -93,0 +96,2 @@
++            search_applied: None,
++            #[cfg(all(test, feature = "cpu-experiments"))]
+--- a/server/src/game/rooms/roster_owner/driver/lifecycle.rs
++++ b/server/src/game/rooms/roster_owner/driver/lifecycle.rs
+@@ -107,0 +108,5 @@
++        if let Some(mut search) = self.search_applied.take() {
++            search.before_step(self);
++            self.search_applied = Some(search);
++        }
++        #[cfg(all(test, feature = "cpu-experiments"))]
+@@ -162,0 +168,5 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        if let Some(mut search) = self.search_applied.take() {
++            search.on_publication(self, &notice);
++            self.search_applied = Some(search);
++        }
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -2,0 +3,2 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod native_search_applied_tests;
+@@ -61,0 +64,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                search_applied: None,
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/native_search_applied_tests.rs
+@@ -0,0 +1,271 @@
++use std::{
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicU8, AtomicUsize, Ordering},
++        mpsc::sync_channel,
++    },
++    time::Duration,
++};
++
++use grenadiers_core::{
++    game::{MobNavigationPolicy, SeatId, SimulationSeed, StormCloudConfig},
++    protocol::{Counter, RoomCode, RoomId},
++    room::{
++        BoardSize, MatchPhase, RespawnLairTuning, RoomConfiguration, RoomSettings, SeatControl,
++        SpikePitSettings, SpikePitTuning,
++    },
++};
++use tokio::{sync::watch, time::Instant};
++
++use super::{
++    PreparedRosterOwner, RosterOwnerNotice,
++    cpu_challenger::{NativeSearchOwner, NativeSearchOwnerProbe},
++    tests::binding,
++};
++use crate::{
++    game::rooms::{
++        ClosingReason, RandomFill,
++        cpu::{CpuPlanner, SearchShadowTestGate},
++        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime, SpikeRuntimeEnvironment},
++    },
++    round_seed::RoundSeedSource,
++};
++
++#[tokio::test(start_paused = true)]
++async fn selected_real_owner_drains_retired_search_then_accepts_fresh_work() {
++    retired_search_across_next_round(true).await;
++}
++
++#[tokio::test(start_paused = true)]
++async fn selected_real_owner_closes_with_a_retired_search_sender_open() {
++    retired_search_across_next_round(false).await;
++}
++
++async fn retired_search_across_next_round(release_before_close: bool) {
++    let configuration = RoomConfiguration::new(
++        &[SeatControl::Human, SeatControl::Human],
++        None,
++        BoardSize::FifteenByThirteen,
++    )
++    .unwrap();
++    let room_id = RoomId::new("0000000000000000000000000000c028").unwrap();
++    let runtime = RosterRuntime::new_spike_v21_rewards_with_navigation(
++        RosterIdentity {
++            id: room_id.clone(),
++            code: RoomCode::new("ABCDEFGH").unwrap(),
++            registry_serial: 96_010,
++            configuration,
++        },
++        RoomSettings::DEFAULT,
++        SpikeRuntimeEnvironment {
++            cloud: StormCloudConfig::Disabled,
++            lairs: RespawnLairTuning::new(false, RespawnLairTuning::DEFAULT.settings()),
++            spike_pits: SpikePitTuning::new(false, SpikePitSettings::DEFAULT),
++            navigation: MobNavigationPolicy::SightEscapeV7,
++        },
++        RoundSeedSource::with_entropy(|bytes| {
++            bytes.fill(17);
++            Ok(())
++        }),
++        Arc::new(|_| Ok(SimulationSeed::new([101; 32]))),
++    )
++    .unwrap();
++    let entropy = AtomicU8::new(1);
++    let random_fill: Arc<RandomFill> = Arc::new(move |bytes| {
++        bytes.fill(entropy.fetch_add(1, Ordering::Relaxed));
++        Ok(())
++    });
++    let planner = CpuPlanner::new().unwrap();
++    let (dequeued, wait_dequeued) = sync_channel(1);
++    let (resume_worker, resume) = sync_channel(1);
++    let probe = Arc::new(Mutex::new(NativeSearchOwnerProbe::default()));
++    let (shutdown, shutdown_rx) = watch::channel(false);
++    let epoch = Instant::now();
++    let (handle, mut prepared) =
++        PreparedRosterOwner::new(runtime, Vec::new(), epoch, random_fill, shutdown_rx).unwrap();
++    prepared.search_applied = Some(NativeSearchOwner::new(
++        planner.clone(),
++        epoch,
++        SearchShadowTestGate { dequeued, resume },
++        Arc::clone(&probe),
++    ));
++    let cleanup = Arc::new(AtomicUsize::new(0));
++    let cleanup_count = Arc::clone(&cleanup);
++    let task = prepared.start(move || {
++        cleanup_count.fetch_add(1, Ordering::SeqCst);
++    });
++
++    let one = handle
++        .admit_creator(binding(1), Counter::new(1).unwrap())
++        .await
++        .unwrap()
++        .unwrap();
++    let two = handle
++        .join_sequenced(binding(2), Counter::new(1).unwrap())
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(one.seat, SeatId::One);
++    assert_eq!(two.seat, SeatId::Two);
++    for (number, admission) in [(1, &one), (2, &two)] {
++        let revision = match &*admission.notices.borrow() {
++            RosterOwnerNotice::Publication(notice) => {
++                notice.spike_v21_room().unwrap().settings_revision.get()
++            }
++            RosterOwnerNotice::Closing { .. } => panic!("room closed before Ready"),
++        };
++        handle
++            .action(
++                binding(number),
++                room_id.clone(),
++                admission.round_id,
++                RosterAction::Ready {
++                    ready: true,
++                    settings_revision: revision,
++                },
++            )
++            .await
++            .unwrap()
++            .unwrap();
++    }
++
++    let first = advance_until(&probe, 240, |state| state.search.submitted == 1).await;
++    assert_eq!(first.phase, MatchPhase::Running);
++    assert!(first.search.pending);
++    wait_dequeued.recv_timeout(Duration::from_secs(1)).unwrap();
++    let retired = advance_until(&probe, 20, |state| {
++        state.search.retired && state.search.blocked >= 2
++    })
++    .await;
++    assert!(retired.tick.0 >= first.tick.0 + 6);
++    assert_eq!(retired.search.missed, 1);
++    assert_eq!(retired.search.submitted, 1);
++    assert_eq!(retired.search.committed, 0);
++
++    let resumed = handle
++        .resume(
++            binding(3),
++            Counter::new(2).unwrap(),
++            room_id.clone(),
++            one.resume_token.clone(),
++        )
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(resumed.round_id, first.round);
++    let fenced = advance_until(&probe, 12, |state| state.generation > retired.generation).await;
++    assert!(fenced.search.retired);
++    assert_eq!(
++        fenced.search.generation_rejected,
++        retired.search.generation_rejected + 1
++    );
++
++    handle
++        .action(binding(2), room_id, first.round, RosterAction::Bomb(1))
++        .await
++        .unwrap()
++        .unwrap();
++    let next = advance_until(&probe, 650, |state| {
++        state.round > first.round && state.phase == MatchPhase::Running
++    })
++    .await;
++    assert!(next.search.retired);
++    assert!(next.search.identity_rejected > fenced.search.identity_rejected);
++    assert_eq!(next.search.submitted, 1);
++    assert_eq!(next.search.committed, 0);
++    assert_eq!(next.search.fallbacks, 0);
++    assert_eq!(next.search.late_discarded, 0);
++    assert_eq!(next.search.sender_cancelled, 0);
++
++    let mut resume_worker = Some(resume_worker);
++    if release_before_close {
++        resume_worker.take().unwrap().send(()).unwrap();
++        let drain_deadline = std::time::Instant::now() + Duration::from_secs(1);
++        while planner.trace_for_test().search_cancelled == 0 {
++            assert!(std::time::Instant::now() < drain_deadline);
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        let new_slot = advance_until(&probe, 12, |state| state.search.submitted == 2).await;
++        assert!(new_slot.search.pending);
++        assert!(!new_slot.search.retired);
++        let result_deadline = std::time::Instant::now() + Duration::from_secs(1);
++        while planner.trace_for_test().search_delivered == 0 {
++            assert!(std::time::Instant::now() < result_deadline);
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        let fresh = advance_until(&probe, 8, |state| state.search.committed == 1).await;
++        assert_eq!(fresh.round, next.round);
++        assert_eq!(fresh.phase, MatchPhase::Running);
++        assert_eq!(fresh.search.sender_cancelled, 1);
++        assert!(!fresh.search.retired);
++        assert!(fresh.search.submitted > 1);
++        assert_eq!(fresh.search.fallbacks, 0);
++    }
++
++    shutdown.send(true).unwrap();
++    task.await.unwrap();
++    assert_eq!(cleanup.load(Ordering::SeqCst), 1);
++    let final_probe = *probe.lock().unwrap();
++    assert_eq!(
++        final_probe.open_mailbox_at_finish,
++        Some(!release_before_close)
++    );
++    assert!(matches!(
++        &*resumed.notices.borrow(),
++        RosterOwnerNotice::Closing {
++            reason: ClosingReason::ServerStopped,
++            ..
++        }
++    ));
++    if let Some(resume_worker) = resume_worker {
++        resume_worker.send(()).unwrap();
++    }
++    let trace = tokio::task::spawn_blocking(move || planner.join_and_trace_for_test())
++        .await
++        .unwrap();
++    assert_eq!(
++        trace.search_dequeued,
++        trace.search_delivered + trace.search_cancelled + trace.search_dropped
++    );
++    assert_eq!(trace.search_failed, 0);
++    if release_before_close {
++        assert!(trace.search_delivered > 0 && trace.search_cancelled > 0);
++    } else {
++        assert_eq!(trace.search_dequeued, 1);
++        assert_eq!(trace.search_cancelled, 1);
++    }
++    println!(
++        "owner retired Search: held at {:?}, fenced at {:?}, fresh world {:?}, close {:?}, native jobs dequeued/delivered/cancelled/dropped {}/{}/{}/{}",
++        retired,
++        fenced,
++        next,
++        final_probe.open_mailbox_at_finish,
++        trace.search_dequeued,
++        trace.search_delivered,
++        trace.search_cancelled,
++        trace.search_dropped,
++    );
++}
++
++async fn advance_until(
++    probe: &Mutex<NativeSearchOwnerProbe>,
++    steps: usize,
++    predicate: impl Fn(super::cpu_challenger::OwnerSearchSnapshot) -> bool,
++) -> super::cpu_challenger::OwnerSearchSnapshot {
++    for _ in 0..steps {
++        if let Some(state) = probe
++            .lock()
++            .unwrap()
++            .latest
++            .filter(|state| predicate(*state))
++        {
++            return state;
++        }
++        tokio::time::advance(Duration::from_millis(17)).await;
++        tokio::task::yield_now().await;
++    }
++    panic!(
++        "native Search checkpoint not reached: {:?}",
++        *probe.lock().unwrap()
++    );
++}
+--- a/server/src/game/rooms/roster_owner/runner.rs
++++ b/server/src/game/rooms/roster_owner/runner.rs
+@@ -28,0 +29 @@
++        driver.search_applied = owner.search_applied.take();
+--- a/server/src/game/rooms/roster_owner/types.rs
++++ b/server/src/game/rooms/roster_owner/types.rs
+@@ -146,0 +147,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) search_applied: Option<super::cpu_challenger::NativeSearchOwner>,

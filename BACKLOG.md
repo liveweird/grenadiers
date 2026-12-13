@@ -106,8 +106,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reaches only 40 stalls in the map 41 East bend replay because the third
     replacement exhausts the budget. The [one-unit reserve replay](docs/history/cpu-recovery-return-reserve-2026-12-13.md)
     keeps East through all four returns, reaches 18 stalls and preserves the
-    map 17 plant. Keep the control for broader comparisons until the candidate
-    meets the plant-first limit of six stalls.
+    map 17 plant. The [earlier contact trials](docs/history/cpu-map41-frontier-stall-attribution-2026-12-13.md)
+    reach five stalls in a full draw with one cadence of plant delay. Test a
+    map-independent trigger for delaying a plant after a proved escape and
+    measure whether the gain holds in the broader comparison. Keep the
+    plant-first control for that comparison.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

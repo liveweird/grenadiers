@@ -1,0 +1,369 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/early_contact_native.rs
+@@ -0,0 +1,294 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation};
++
++const EXECUTION: Tick = Tick(3_040);
++const RETIRE_AT: Tick = Tick(3_205);
++const START: Position = Position { x: 5_824, y: 5_632 };
++
++#[derive(Clone, Debug)]
++pub struct EarlyContactWitness {
++    pub execution: Tick,
++    pub direction: Direction,
++    pub selected: bool,
++    pub predicted_endpoints: Option<[Position; 2]>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++struct State {
++    direction: Direction,
++    collecting: bool,
++    candidates: Vec<(Completed, [BranchResult; 2])>,
++    pending: Option<Completed>,
++    witness: Option<EarlyContactWitness>,
++    delay: Option<Delay>,
++}
++
++struct Delay {
++    updates: u64,
++    authority: Option<(MemoryKey, EscapeContinuation)>,
++    ready_at: Option<Tick>,
++    deferred: Vec<Tick>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_map41_early_contact_native<T>(
++    direction: Direction,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<EarlyContactWitness>) {
++    let (result, witness, _) = with_scope(direction, None, operation);
++    (result, witness)
++}
++
++pub fn with_map41_early_contact_delay<T>(
++    direction: Direction,
++    updates: u64,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<EarlyContactWitness>, Vec<Tick>) {
++    assert!(matches!(updates, 3 | 18));
++    with_scope(
++        direction,
++        Some(Delay {
++            updates,
++            authority: None,
++            ready_at: None,
++            deferred: Vec::new(),
++        }),
++        operation,
++    )
++}
++
++fn with_scope<T>(
++    direction: Direction,
++    delay: Option<Delay>,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<EarlyContactWitness>, Vec<Tick>) {
++    assert!(matches!(direction, Direction::North | Direction::South));
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        assert!(slot.is_none(), "early contact native scope cannot nest");
++        *slot = Some(State {
++            direction,
++            collecting: false,
++            candidates: Vec::new(),
++            pending: None,
++            witness: None,
++            delay,
++        });
++    });
++    let reset = Reset;
++    let result = operation();
++    let (witness, deferred) = STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut().unwrap();
++        (
++            state.witness.take(),
++            state
++                .delay
++                .take()
++                .map_or_else(Vec::new, |delay| delay.deferred),
++        )
++    });
++    drop(reset);
++    (result, witness, deferred)
++}
++
++pub(super) fn defer_optional_plant(execution: Tick) -> bool {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(delay) = slot.as_mut().and_then(|state| state.delay.as_mut()) else {
++            return false;
++        };
++        if delay.ready_at.take() != Some(execution) {
++            return false;
++        }
++        delay.deferred.push(execution);
++        true
++    })
++}
++
++fn key(observation: &Observation) -> MemoryKey {
++    MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    }
++}
++
++fn note_renewal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    execution: Tick,
++    branches: [BranchResult; 2],
++) {
++    if execution.0 <= EXECUTION.0 || execution.0 > EXECUTION.0 + 18 {
++        return;
++    }
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(delay) = slot.as_mut().and_then(|state| state.delay.as_mut()) else {
++            return;
++        };
++        if delay.authority == Some((key(observation), continuation))
++            && execution.0 <= EXECUTION.0 + delay.updates
++            && scene.own.position.cell() == START.cell()
++            && scene.own.id == continuation.owner
++            && branches
++                .iter()
++                .all(|branch| branch.own_committed_endpoint != scene.own.position)
++        {
++            delay.ready_at = Some(execution);
++        }
++    });
++}
++
++pub(super) fn retire_at(execution: Tick, ordinary: Tick) -> Tick {
++    if execution == EXECUTION
++        && STATE.with(|slot| slot.borrow().as_ref().is_some_and(|state| state.collecting))
++    {
++        ordinary.max(RETIRE_AT)
++    } else {
++        ordinary
++    }
++}
++
++pub(super) fn record(completed: Completed, branches: &[BranchResult]) {
++    let Ok(branches) = <[BranchResult; 2]>::try_from(branches) else {
++        return;
++    };
++    STATE.with(|slot| {
++        if let Some(state) = slot.borrow_mut().as_mut().filter(|state| state.collecting) {
++            state.candidates.push((completed, branches));
++        }
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn evaluate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    original: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    original_branches: [BranchResult; 2],
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    note_renewal(observation, scene, original, execution, original_branches);
++    if execution != EXECUTION
++        || observation.parts().recipient != SeatId::One
++        || scene.own.position != START
++        || stationary != Some(START)
++        || original.movement_at(execution) != MovementIntent::Direction(Direction::East)
++        || original.owner != EntityId(1)
++        || scene.own.id != original.owner
++        || original.bomb_cell != CellId::new(3, 4)
++        || original.placed_at != Tick(2_983)
++        || original.end_at != Tick(3_043)
++        || original.retire_at != RETIRE_AT
++        || !original_branches
++            .iter()
++            .all(|branch| branch.own_committed_endpoint == START)
++    {
++        return;
++    }
++    if !STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut().filter(|state| state.witness.is_none()) else {
++            return false;
++        };
++        state.collecting = true;
++        true
++    }) {
++        return;
++    }
++    let before = work.spent();
++    let search = StrategicGoal::select(observation, scene, work).and_then(|goal| {
++        super::foreign_recovery::search_scenario(
++            observation,
++            scene,
++            scenario,
++            execution,
++            goal,
++            work,
++            diagnostics,
++        )
++    });
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut().unwrap();
++        state.collecting = false;
++        let scan = u32::try_from(state.candidates.len().saturating_mul(2)).unwrap_or(u32::MAX);
++        let selected = if search.is_ok() && work.try_take(scan).is_ok() {
++            state
++                .candidates
++                .iter()
++                .copied()
++                .find(|(candidate, branches)| {
++                    candidate.proposal.intent.movement == MovementIntent::Direction(state.direction)
++                        && candidate.continuation.is_some_and(|route| {
++                            route.owner == original.owner
++                                && route.placed_at == original.placed_at
++                                && route.bomb_cell == original.bomb_cell
++                                && route.retire_at >= RETIRE_AT
++                        })
++                        && branches.iter().zip(original_branches).all(|(new, old)| {
++                            new.own_committed_endpoint != START
++                                && new.own_endpoint.cell().is_some()
++                                && new.own_endpoint.cell() != START.cell()
++                                && (new.win || !old.win)
++                                && new.own_demolition >= old.own_demolition
++                                && new.own_upgrade >= old.own_upgrade
++                        })
++                })
++        } else {
++            None
++        };
++        state.pending = selected.map(|(candidate, _)| candidate);
++        if let Some(delay) = state.delay.as_mut() {
++            delay.authority = state
++                .pending
++                .and_then(|candidate| candidate.continuation)
++                .map(|continuation| (key(observation), continuation));
++        }
++        state.witness = Some(EarlyContactWitness {
++            execution,
++            direction: state.direction,
++            selected: selected.is_some(),
++            predicted_endpoints: selected
++                .map(|(_, branches)| branches.map(|branch| branch.own_endpoint)),
++            work_before: before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++pub(super) fn take(execution: Tick) -> Option<Completed> {
++    if execution != EXECUTION {
++        return None;
++    }
++    STATE.with(|slot| {
++        slot.borrow_mut()
++            .as_mut()
++            .and_then(|state| state.pending.take())
++    })
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -11,0 +12 @@
++mod early_contact_native;
+@@ -61,0 +63 @@
++mod timed_west_contact_native;
+@@ -63 +64,0 @@
+-mod timed_west_contact_native;
+@@ -76,0 +78,4 @@
++pub use early_contact_native::{
++    EarlyContactWitness, with_map41_early_contact_delay, with_map41_early_contact_native,
++};
++#[doc(hidden)]
+@@ -155,0 +161,4 @@
++pub use timed_west_contact_native::{
++    TimedWestContactNativeWitness, with_timed_west_contact_native,
++};
++#[doc(hidden)]
+@@ -159,4 +167,0 @@
+-};
+-#[doc(hidden)]
+-pub use timed_west_contact_native::{
+-    TimedWestContactNativeWitness, with_timed_west_contact_native,
+--- a/core/src/cpu/experimental/retained_contact_native.rs
++++ b/core/src/cpu/experimental/retained_contact_native.rs
+@@ -85,0 +86 @@
++    super::early_contact_native::record(completed, branches);
+@@ -114,0 +116,11 @@
++    super::early_contact_native::evaluate(
++        observation,
++        scene,
++        scenario,
++        original,
++        execution,
++        stationary,
++        original_branches,
++        work,
++        diagnostics,
++    );
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -76,0 +77,7 @@
++        if proposal.is_ok()
++            && let Some(completed) = super::early_contact_native::take(execution_tick)
++        {
++            diagnostics.selected = Some(completed.selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(completed.proposal), completed.continuation, diagnostics);
++        }
+@@ -111,0 +119 @@
++            && !super::early_contact_native::defer_optional_plant(execution_tick)
+--- a/core/src/cpu/experimental/timed_west_contact_native.rs
++++ b/core/src/cpu/experimental/timed_west_contact_native.rs
+@@ -107 +107 @@
+-        ordinary
++        super::early_contact_native::retire_at(execution, ordinary)
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
+@@ -369,0 +370,13 @@
++
++#[test]
++#[ignore = "the map 41 contact delay must leave the repaired Map 17 plant intact"]
++fn selected_return_reserve_contact_delay_map17_inactive() {
++    let ((), witness, deferred) =
++        grenadiers_core::cpu::experimental::with_map41_early_contact_delay(
++            grenadiers_core::game::Direction::North,
++            3,
++            selected_recovery_return_reserve_preserves_map17_handoff,
++        );
++    assert!(witness.is_none());
++    assert!(deferred.is_empty());
++}

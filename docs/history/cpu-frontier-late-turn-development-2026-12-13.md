@@ -128,3 +128,47 @@ Local evidence is in `target/cpu-map17-fair-observation/`.
 | Source proof | `2328b0ac5d34709f19fa0bc080bc4b06448e8d293b9cad63274b462c213701f5` |
 | Raw reports | `b456931a4a1a333a1b8cd123f73400e7c87a8ddd129bbba9a7d110a2f11383c9` |
 | Assessment | `517f0c74707f576cfaa0ee04de692272122c2315f633288cdc87ad94c4ccd3e2` |
+
+## Different responses after the map-17 escape
+
+Both structural matches receive identical fair observations through tick
+1605. At 1608 the opponent's position and heading first differ. Search's
+proposal and accepted history still match. The first different proposal
+occurs at observation 1794, after arena, actors and flames diverge. The
+Hard70 arena still has blocks at `(5, 2)` and `(6, 1)` that are gone in
+the Standard62 match. Search moves east in both and plants only against
+Hard70. The accepted histories first differ at 1797.
+
+Both structural replays plant bombs 13 and 14 at ticks 1582 and 1600.
+They detonate in one chain at 1762, with Search at `(9, 11)` and the
+opponent far from the blast. The visible block count stays at 61 and
+Search collects zero pickups across these bomb lifecycles in both games.
+
+| Replay | Terminal tick | Result | Final detonation |
+| --- | ---: | --- | --- |
+| Side-exit control vs Hard70 | 9559 | Search wins | Search bomb 33 |
+| Structural vs Hard70 | 10980 | Timeout with both alive | None that tick |
+| Structural vs Standard62 | 10771 | Search wins | Standard62 bomb 77 |
+
+Search places 6, 81 and 57 bombs respectively. The two winning sequences
+end with different bomb owners. The common early chain and starting
+escape match across the two structural opponents.
+
+Materialize the archive through the [exact map-41 recovery](cpu-map41-late-chain-2026-12-13.md#movement-recovery-at-the-first-refusal)
+and apply the [post-escape observer delta](fixtures/retained-search-map17-post-escape.patch).
+It reproduces three changes or additions and 2,831 unchanged files.
+Run the same offline release build and the ignored test ending in
+`map17_post_escape_tests::selected_map_17_post_escape_chronology`.
+All three runs pass exact shadow, Replay43, ordinary input and queue
+drainage. The final trace reproduces the saved fingerprints and focal
+counters. The earlier capture with full reports matches the saved
+league reports outside elapsed fields. Local evidence is in
+`target/cpu-map17-post-escape/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `ac5aea363743b7611998604037932f30f18e2149e1a8f24b31528bb61eee0b7e` |
+| Source proof | `82b3851d7b3640fc37a9fa7b44d3dcfd3c804d315cdbd2a927f059642d44260d` |
+| Earlier full reports | `b25ba7b205d28d5571f404c133399bfa419ac88f5607a6c596b158ff1287448f` |
+| Final chronology | `f983ff5fb2c50bea6b48a2334928f3d2b0fea299d6834a5c90e2dcccc2e522c1` |
+| Assessment | `e73767d91d59b280286846cc967620f747d2c083f0a2981480953f471538442e` |

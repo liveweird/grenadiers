@@ -1,0 +1,411 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -69,0 +70,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map17_post_escape_tests.rs"]
++mod map17_post_escape_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_post_escape_tests.rs
+@@ -0,0 +1,397 @@
++use std::cell::RefCell;
++
++use super::super::{AcceptedHistory, ControllerDecision};
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::capture_commands,
++    move_progress_development_tests, run,
++};
++use grenadiers_core::{
++    cpu::{
++        Observation, ObservedActor,
++        experimental::{
++            FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++            with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++            with_move_progress_experiment, with_rival_stop_plant_experiment,
++        },
++    },
++    game::SeatId,
++};
++use serde::Serialize;
++
++const FIRST_POST_ESCAPE_TICK: u64 = 418;
++const MAX_SAMPLES: usize = 3_600;
++#[derive(Clone)]
++struct Sample {
++    observation: Observation,
++    history: AcceptedHistory,
++    decision: ControllerDecision,
++}
++thread_local! {
++    static SAMPLES: RefCell<Option<Vec<Sample>>> = const { RefCell::new(None) };
++}
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        SAMPLES.with(|samples| *samples.borrow_mut() = None);
++    }
++}
++pub(super) fn observe(
++    observation: &Observation,
++    history: &AcceptedHistory,
++    decision: ControllerDecision,
++) {
++    SAMPLES.with(|samples| {
++        let mut samples = samples.borrow_mut();
++        let Some(samples) = samples.as_mut() else {
++            return;
++        };
++        assert!(
++            samples.len() < MAX_SAMPLES,
++            "map-17 post-escape sample overflow"
++        );
++        samples.push(Sample {
++            observation: observation.clone(),
++            history: history.clone(),
++            decision,
++        });
++    });
++}
++struct Captured {
++    label: &'static str,
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    samples: Vec<Sample>,
++}
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Divergence {
++    tick: u64,
++    observation_fields: Vec<&'static str>,
++    history_different: bool,
++    decision_different: bool,
++    standard: Snapshot,
++    hard: Snapshot,
++}
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Snapshot {
++    tick: u64,
++    actors: Vec<String>,
++    abilities: Vec<String>,
++    blocks: Vec<[u16; 2]>,
++    bombs: String,
++    pickups: Vec<String>,
++    decision: String,
++    history: String,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Lifecycle {
++    bomb_id: u32,
++    placed_at: u64,
++    detonated_at: u64,
++    cell: [u16; 2],
++    blocks_before: usize,
++    blocks_after: usize,
++    focal_cell_at_place: Option<[u16; 2]>,
++    focal_cell_at_detonation: Option<[u16; 2]>,
++    rival_cell_at_detonation: Option<[u16; 2]>,
++    pickups_during: usize,
++}
++
++#[test]
++#[ignore = "opt-in map-17 post-escape native chronology"]
++fn selected_map_17_post_escape_chronology() {
++    let control = capture("hard-control", ReferenceProfile::Hard70, false);
++    let hard = capture("hard-structural", ReferenceProfile::Hard70, true);
++    let standard = capture("standard-structural", ReferenceProfile::Standard62, true);
++    assert_report(&control.report, "a68302cd6312e1ed", "Winner(Two)", 9_379);
++    assert_report(&hard.report, "f9598bd3a4f65f04", "Draw(Timeout)", 10_800);
++    assert_report(&standard.report, "16872d1df559b8bd", "Winner(Two)", 10_591);
++
++    let observation_divergence = first_divergence(&standard.samples, &hard.samples, |a, b| {
++        a.observation != b.observation
++    });
++    let history_divergence = first_divergence(&standard.samples, &hard.samples, |a, b| {
++        a.history != b.history
++    });
++    let decision_divergence = first_divergence(&standard.samples, &hard.samples, |a, b| {
++        a.decision != b.decision
++    });
++    let output = [&control, &hard, &standard].map(|captured| {
++        let lifecycles = lifecycles(captured);
++        assert!(!lifecycles.is_empty());
++        let repeated_refuge = lifecycles.windows(2).find(|pair| {
++            pair[0].blocks_before == pair[0].blocks_after
++                && pair[1].blocks_before == pair[1].blocks_after
++                && pair[0].pickups_during == 0
++                && pair[1].pickups_during == 0
++                && pair[0].focal_cell_at_detonation == pair[1].focal_cell_at_detonation
++        });
++        let search = &captured.report.sides[1];
++        serde_json::json!({
++            "label": captured.label,
++            "report": {
++                "fingerprint": captured.report.physical_subset_fingerprint,
++                "result": captured.report.round_result,
++                "runningUpdates": captured.report.running_updates,
++                "decisions": search.decisions, "refusals": search.refusals,
++                "bombsPlaced": search.bombs_placed, "bombsDetonated": search.bombs_detonated,
++                "pickups": search.pickups, "stationaryUpdates": search.raw_stationary_updates,
++                "aliveUpdates": search.alive_updates, "controllerWork": search.controller_work,
++            },
++            "sampleCount": captured.samples.len(),
++            "firstTwoBombLifecycles": lifecycles.iter().take(2).collect::<Vec<_>>(),
++            "lastTwoBombLifecycles": lifecycles.iter().rev().take(2).collect::<Vec<_>>(),
++            "firstRepeatedRefugeLifecycles": repeated_refuge,
++            "bombLifecycleCount": lifecycles.len(),
++            "finalStep": captured.native.steps.last(),
++        })
++    });
++    println!(
++        "GRENADIERS_CPU_MAP17_POST_ESCAPE={}",
++        serde_json::json!({
++            "firstObservationDivergence": observation_divergence,
++            "firstHistoryDivergence": history_divergence,
++            "firstDecisionDivergence": decision_divergence,
++            "trajectories": output,
++        })
++    );
++}
++
++fn capture(label: &'static str, reference: ReferenceProfile, structural: bool) -> Captured {
++    let case = fixed_case(reference);
++    SAMPLES.with(|samples| {
++        let mut samples = samples.borrow_mut();
++        assert!(samples.is_none());
++        *samples = Some(Vec::with_capacity(MAX_SAMPLES));
++    });
++    let guard = Guard;
++    let ((((result, native), commands), _connectivity), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    let operation = || {
++                        capture_commands(SeatId::Two, true, || {
++                            map41_survival_capture::capture(SeatId::Two, || {
++                                run(case, super::LEAGUE_UPDATE_CAP)
++                            })
++                        })
++                    };
++                    if structural {
++                        with_frontier_late_turn_filter(
++                            FrontierLateTurnFilterArm::Structural,
++                            operation,
++                        )
++                        .0
++                    } else {
++                        operation()
++                    }
++                })
++            })
++        });
++    let report = result.expect("fixed map-17 post-escape replay");
++    move_progress_development_tests::assert_ordinary(&report);
++    assert_eq!(commands.len() as u64, report.sides[1].decisions);
++    assert!(commands.iter().all(|command| command.admission_recorded()));
++    let samples = SAMPLES.with(|samples| samples.borrow_mut().take().unwrap());
++    drop(guard);
++    assert_eq!(samples.len() as u64, report.sides[1].decisions);
++    Captured {
++        label,
++        report,
++        native,
++        samples,
++    }
++}
++
++fn fixed_case(reference: ReferenceProfile) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 17
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::Two
++                && case.reference == reference
++                && case.simulation_seed == 101
++        })
++        .expect("frozen map-17 post-escape case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str, result: &str, updates: u64) {
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(report.round_result.as_deref(), Some(result));
++    assert_eq!(report.running_updates, updates);
++    move_progress_development_tests::assert_ordinary(report);
++}
++
++fn first_divergence(
++    standard: &[Sample],
++    hard: &[Sample],
++    changed: impl Fn(&Sample, &Sample) -> bool,
++) -> Divergence {
++    let (a, b) = standard
++        .iter()
++        .zip(hard)
++        .find(|(a, b)| a.observation.parts().tick.0 > FIRST_POST_ESCAPE_TICK && changed(a, b))
++        .expect("post-escape treatment divergence");
++    assert_eq!(a.observation.parts().tick, b.observation.parts().tick);
++    Divergence {
++        tick: a.observation.parts().tick.0,
++        observation_fields: fields(&a.observation, &b.observation),
++        history_different: a.history != b.history,
++        decision_different: a.decision != b.decision,
++        standard: snapshot(a),
++        hard: snapshot(b),
++    }
++}
++
++fn snapshot(sample: &Sample) -> Snapshot {
++    let parts = sample.observation.parts();
++    Snapshot {
++        tick: parts.tick.0,
++        actors: parts
++            .actors
++            .iter()
++            .map(|actor| format!("{actor:?}"))
++            .collect(),
++        abilities: parts
++            .actors
++            .iter()
++            .map(|actor| match actor {
++                ObservedActor::Visible(actor) => format!(
++                    "{:?}:speed={:?},capacity={},range={},equipment={:?},weapon={:?},effects={:?}",
++                    actor.seat,
++                    actor.speed,
++                    actor.bomb_capacity,
++                    actor.bomb_range,
++                    actor.equipment,
++                    actor.weapon,
++                    actor.effects
++                ),
++                ObservedActor::Hidden { seat, alive, .. } => {
++                    format!("{seat:?}:hidden,alive={alive}")
++                }
++            })
++            .collect(),
++        blocks: parts
++            .arena
++            .blocks
++            .iter()
++            .map(|cell| [cell.column, cell.row])
++            .collect(),
++        bombs: format!("{:?}", parts.bombs),
++        pickups: parts
++            .pickups
++            .iter()
++            .map(|pickup| format!("{pickup:?}"))
++            .collect(),
++        decision: format!("{:?}", sample.decision),
++        history: format!("{:?}", sample.history),
++    }
++}
++
++fn fields(a: &Observation, b: &Observation) -> Vec<&'static str> {
++    let (left, right) = (a.parts(), b.parts());
++    [
++        ("world", left.world != right.world),
++        ("rules", left.rules != right.rules),
++        ("arena", left.arena != right.arena),
++        ("actors", left.actors != right.actors),
++        ("bombs", left.bombs != right.bombs),
++        ("flames", left.flames != right.flames),
++        ("oil", left.oil != right.oil),
++        ("pickups", left.pickups != right.pickups),
++        ("environment", a.environment() != b.environment()),
++        ("lairs", a.lairs() != b.lairs()),
++        ("respawnLairs", a.respawn_lairs() != b.respawn_lairs()),
++        ("spikePits", a.spike_pits() != b.spike_pits()),
++    ]
++    .into_iter()
++    .filter_map(|(name, changed)| changed.then_some(name))
++    .collect()
++}
++
++fn lifecycles(captured: &Captured) -> Vec<Lifecycle> {
++    let own = captured.native.steps.first().unwrap().actors[1].id;
++    captured
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .filter_map(|event| {
++            let bomb = event.bomb.as_ref()?;
++            if event.kind != "bombPlaced" || bomb.owner != own {
++                return None;
++            }
++            let detonation = captured
++                .native
++                .steps
++                .iter()
++                .flat_map(|step| &step.events)
++                .find(|later| {
++                    later.kind == "bombDetonated"
++                        && later.bomb.as_ref().is_some_and(|value| value.id == bomb.id)
++                })?;
++            let at_place = step_at(&captured.native, event.tick);
++            let at_detonation = step_at(&captured.native, detonation.tick);
++            let blocks_before = nearest_sample(&captured.samples, event.tick)
++                .observation
++                .parts()
++                .arena
++                .blocks
++                .len();
++            let blocks_after = nearest_sample(&captured.samples, detonation.tick.saturating_add(3))
++                .observation
++                .parts()
++                .arena
++                .blocks
++                .len();
++            Some(Lifecycle {
++                bomb_id: bomb.id,
++                placed_at: event.tick,
++                detonated_at: detonation.tick,
++                cell: bomb.cell,
++                blocks_before,
++                blocks_after,
++                focal_cell_at_place: at_place.actors[1].cell,
++                focal_cell_at_detonation: at_detonation.actors[1].cell,
++                rival_cell_at_detonation: at_detonation.actors[0].cell,
++                pickups_during: captured
++                    .native
++                    .steps
++                    .iter()
++                    .filter(|step| (event.tick..=detonation.tick).contains(&step.tick))
++                    .flat_map(|step| &step.events)
++                    .filter(|event| event.kind == "pickupCollected")
++                    .count(),
++            })
++        })
++        .collect()
++}
++
++fn step_at(
++    capture: &Map41SurvivalCapture,
++    tick: u64,
++) -> &map41_survival_capture::Map41SurvivalStep {
++    capture
++        .steps
++        .iter()
++        .find(|step| step.tick == tick)
++        .unwrap_or_else(|| capture.steps.last().unwrap())
++}
++
++fn nearest_sample(samples: &[Sample], tick: u64) -> &Sample {
++    samples
++        .iter()
++        .rev()
++        .find(|sample| sample.observation.parts().tick.0 <= tick)
++        .unwrap_or(&samples[0])
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_search.rs
+@@ -54,0 +55,2 @@
++        #[cfg(test)]
++        super::map17_post_escape_tests::observe(observation, self.boundary.history(), decision);

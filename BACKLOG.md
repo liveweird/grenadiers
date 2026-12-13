@@ -113,8 +113,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     straight plant rollouts fail at their own blast, and the planner tries no turn.
     The [bounded later turn](docs/history/cpu-frontier-reversals-2026-12-13.md#closed-loop-replays-with-a-later-turn)
     lets Search place the bomb, survive the blast and win both exact
-    replays. Screen the same rule across the development cohort and
-    preserve the known wins and survival cases.
+    replays. The [wider late-turn screen](docs/history/cpu-frontier-late-turn-development-2026-12-13.md)
+    wins ten previously drawn case labels and gives back eight wins.
+    Four case labels acquire focal deaths. Keep the 56-point side-exit
+    candidate as the development comparison. Trace the first selected
+    plant in both the gains and regressions before narrowing the trigger.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

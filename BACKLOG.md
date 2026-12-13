@@ -40,7 +40,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds an already-completed East root that loses on the current cell's center cost.
     The [native exit witness](docs/history/cpu-map37-offense-2026-12-13.md#four-checked-commands-open-the-east-tile)
     turns four normal three-update admissions into an exit and two ordinary plants.
-    Test a reusable quiet-frontier trigger and preserve the established wins and escapes.
+    The [quiet-frontier trigger](docs/history/cpu-search-quiet-frontier-2026-12-13.md)
+    fires too early and abandons its exit at the next cadence. Close that rule and
+    require a traversable route before switching away from ordinary ranking.
   - Use the [56-point side-exit screen](docs/history/cpu-connectivity-development-2026-12-13.md)
     as the safer development control. The [optimized structural candidate](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     scores 59 out of 96 versus 52 for retained Search. Its map-clustered interval includes

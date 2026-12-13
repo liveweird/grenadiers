@@ -126,7 +126,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     with an added residence requirement. The residence arm introduces a loss.
     The [early demolition check](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md)
     removes 95.39% of the added planning work and reproduces all 96
-    structural-filter matches. Trace the remaining map-41 Reactive chain death.
+    structural-filter matches. The [map-41 chain trace](docs/history/cpu-map41-late-chain-2026-12-13.md)
+    finds an unsafe renewed wait followed by 22 unsupported-scene refusals.
+    Test movement recovery at the first refusal, while the renewal forecast
+    still supports the three observed bombs.
   - Complete isolated resource measurement and unresolved stall/ineffective-cycle coverage before
     selecting a candidate for untouched held-out evaluation. The [partial authentic measurement](docs/history/cpu-worker-cost-2026-12-05.md)
     covers native recipient projection, submission, successful dequeue and deterministic worker

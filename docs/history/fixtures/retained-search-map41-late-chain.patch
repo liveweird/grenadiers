@@ -1,0 +1,114 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -75,0 +76,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map41_late_chain_tests.rs"]
++mod map41_late_chain_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_late_chain_tests.rs
+@@ -0,0 +1,105 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueReport, ReferenceProfile, cases::development_cases, map41_survival_capture,
++    map41_survival_tests::capture_commands, run,
++};
++
++#[test]
++#[ignore = "opt-in map-41 Reactive chain replay in the structural late-turn arm"]
++fn selected_map_41_late_chain_diagnosis() {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 41
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::Two
++                && case.reference == ReferenceProfile::AggressiveReactive
++                && case.simulation_seed == 101
++        })
++        .expect("frozen map 41 structural late-turn case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    let control = strongest(|| run(case, super::LEAGUE_UPDATE_CAP)).expect("control replay");
++    assert_report(&control, "42b6423811262c78", "Draw(Timeout)", 10_800);
++    let (((result, native), commands), _) = strongest(|| {
++        with_frontier_late_turn_filter(FrontierLateTurnFilterArm::Structural, || {
++            capture_commands(SeatId::Two, true, || {
++                map41_survival_capture::capture(SeatId::Two, || run(case, super::LEAGUE_UPDATE_CAP))
++            })
++        })
++    });
++    let report = result.expect("structural replay");
++    assert_report(
++        &report,
++        "9c1cb7db150dd081",
++        "Draw(MutualElimination)",
++        7_345,
++    );
++    let terminal = native.steps.last().unwrap();
++    assert_eq!(terminal.tick, 7_525);
++    assert!(terminal.actors.iter().all(|actor| !actor.alive));
++    assert_eq!(commands.len() as u64, report.sides[1].decisions);
++    assert!(commands.iter().all(|command| command.admission_recorded()));
++    let window_start = native.hazard_tail.first().unwrap().tick;
++    let late_steps = native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= window_start)
++        .collect::<Vec<_>>();
++    let late_inputs = native
++        .inputs
++        .iter()
++        .filter(|input| input.drained_at_tick + 1 >= window_start)
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP41_LATE_CHAIN_CONTROL={}",
++        serde_json::to_string(&control).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_LATE_CHAIN_TREATMENT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_LATE_CHAIN_STEPS={}",
++        serde_json::to_string(&late_steps).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_LATE_CHAIN_HAZARDS={}",
++        serde_json::to_string(&native.hazard_tail).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_LATE_CHAIN_INPUTS={}",
++        serde_json::to_string(&late_inputs).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_MAP41_LATE_CHAIN_COMMANDS={}",
++        serde_json::to_string(&commands).unwrap()
++    );
++}
++
++fn strongest<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_fresh_bomb_connectivity_development(operation).0
++        })
++        .0
++    })
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str, result: &str, updates: u64) {
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(report.round_result.as_deref(), Some(result));
++    assert_eq!(report.running_updates, updates);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++}

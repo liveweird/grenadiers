@@ -446,3 +446,69 @@ survives complete flames on every difficulty, while archived CPU55 retains its n
 witness. Work, route/contact/pit and publication limits remain; foreign-bomb support is a
 separate proof obligation. See the [refuge contract](../game/cpu-contracts.md#farming-when-the-usual-retreat-is-blocked),
 [investigation](cpu-late-passivity-2026-11-01.md) and [release](../releases.md#v1315--2026-11-01).
+
+## CPU challenger experiments in December 2026
+
+- **Pickup follow-through and approach search.** The committed pickup experiment improved
+  physical collection in the native witness but scored 6 wins, 86 draws and 4 losses to
+  v1.3.55's 10 wins, 84 draws and 2 losses. Two earlier movement probes failed to rescue the
+  map-29 loss. A shared-budget approach comparison obtained the rescue and lost a protected
+  Reactive win. A guard for early distance-only switches inherited the loss.
+  [Pickup follow-through](cpu-pickup-progress-2026-12-05.md),
+  [earlier movement](cpu-earlier-movement-2026-12-06.md),
+  [candidate coverage](cpu-candidate-coverage-2026-12-06.md),
+  [shared-budget comparison](cpu-approach-competition-2026-12-06.md),
+  [follow-up guard](cpu-competition-followups-2026-12-06.md).
+- **Map-29 escape and displacement.** The losing candidates survived their committed
+  prefixes and failed at the blast. A south alternate finished with one fewer modeled
+  upgrade. A native replay that chose it survived, but accumulated stationary updates
+  when a blocked move suppressed the approach-turn fallback. The displacement guard
+  removed that stall. The first 96-case displacement screen moved the score from 52 to
+  55 and stationary time from 6.90% to 2.39%. The later side-exit comparison reached
+  56 points while preserving 94 of the previous cases.
+  [Rejection trace](cpu-map29-rejections-2026-12-12.md),
+  [side-exit comparison](cpu-map29-side-exit-2026-12-12.md),
+  [upgrade score](cpu-map29-side-exit-decision-2026-12-12.md),
+  [pickup provenance](cpu-map29-pickup-provenance-2026-12-12.md),
+  [south replay](cpu-map29-south-replay-2026-12-12.md),
+  [stall observer](cpu-map29-south-stall-2026-12-12.md),
+  [displacement screen](cpu-move-progress-development-2026-12-12.md),
+  [connectivity screen](cpu-connectivity-development-2026-12-13.md).
+- **Survival and frontier programs.** The rival-stop check protected a map-41 Standard62
+  timeout. Occupied-frontier planting cleared the native map-23 trap and lost a map-17
+  case across the wider screen. Binding a straight-plant refuge rescued one exact replay,
+  and its general pilot traded a win for a new loss. A later turn won two exact low-bomb
+  frontier replays. The wider rule gained and lost wins, and the structural filter retained
+  more of them by requiring two marginal block removals per branch and preserved progress.
+  A guarded renewal rescued the remaining map-41 Reactive chain death.
+  [Rival-stop check](cpu-map41-rival-stop-2026-12-12.md),
+  [map-23 frontier planting](cpu-map23-frontier-plant-2026-12-13.md),
+  [development screen](cpu-frontier-plant-development-2026-12-13.md),
+  [map-17 native refuge](cpu-frontier-map17-regressions-2026-12-13.md),
+  [refuge pilot](cpu-straight-refuge-pilot-2026-12-13.md),
+  [frontier reversals](cpu-frontier-reversals-2026-12-13.md),
+  [later-turn screen](cpu-frontier-late-turn-development-2026-12-13.md),
+  [structural filter and map-23 audit](cpu-frontier-late-turn-filters-2026-12-13.md),
+  [map-41 chain recovery](cpu-map41-late-chain-2026-12-13.md).
+- **Resource evidence.** The native and laboratory probes separated worker execution,
+  observation, projection and command service. Later captures recorded per-update elapsed
+  distributions, whole-child peak RSS and charged history work. Matched samples compared
+  identical trajectories for the map-23 rival-stop guard and the map-37 early demolition
+  check. The map-11 sample also included an authentic Hard70 arm.
+  [Worker](cpu-worker-cost-2026-12-05.md),
+  [observation](cpu-observation-cost-2026-12-05.md),
+  [service](cpu-service-cost-2026-12-05.md),
+  [projection](cpu-laboratory-projection-cost-2026-12-05.md),
+  [laboratory control](cpu-laboratory-control-cost-2026-12-05.md),
+  [distributions](cpu-update-resource-distributions-2026-12-05.md),
+  [process RSS](cpu-process-memory-2026-12-05.md),
+  [charged history](cpu-history-work-2026-12-06.md),
+  [map 23](cpu-rival-stop-resource-sample-2026-12-13.md),
+  [map 11](cpu-matched-resource-2026-12-13.md),
+  [map 37](cpu-frontier-late-turn-cost-2026-12-13.md#elapsed-time-in-the-map-37-hard70-match).
+- **Learning pilots.** The corrected single-seed Program12 trial stopped collection after
+  two rollouts. Only the south prelude succeeded after training, so the trial closed without
+  a checkpoint. The two-move control and original raw PPO tranche were stopped earlier.
+  [Program12 trial](cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial),
+  [two-move control](cpu-owned-bomb-skill-2026-12-06.md),
+  [historical budget evidence](cpu-learning-budget-2026-12-06.md).

@@ -90,7 +90,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     observe six live fallback admissions at eight rooms and more worker-slot misses in the
     enabled sample. The [workerless renewal proof](docs/history/cpu-search-renewal-workerless-2026-12-13.md)
     restores the exact escape on bounded queue denial and sender disconnection.
-    Exercise consecutive fresh renewals and old-mailbox occupancy.
+    The [consecutive renewal proof](docs/history/cpu-search-renewal-consecutive-2026-12-13.md)
+    restores the escape through two or three independently validated misses.
+    Exercise old-mailbox occupancy when the cancelled job still holds its sender.
     Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.

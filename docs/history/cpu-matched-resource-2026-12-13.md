@@ -172,3 +172,65 @@ post-freeze capture, raw logs, and script are in `target/cpu-candidate-full-reso
 | Source proof | `50a4408b8ac23e1b30b9d2adb436e4e976d42c42c3a25df1b0551bf21fa5f98f` |
 | Capture script | `9a92cb4b47ee1bc508eb1fc5d01068db5de6a8aa1e31c5043d3dc252b7375e10` |
 | Measurement and raw sample index | `5f3ea6ed7604ed3ae53ef2ee9d365e8d4029f8eb02352c4bd967456090fb55fb` |
+
+## Map 41 with active chain recovery
+
+The [map-41 Reactive match](cpu-map41-late-chain-2026-12-13.md#the-guarded-recovery-across-96-development-cases)
+puts the focal policy in seat Two with simulation seed 101 and controller
+seeds 47 and 31. Four policies ran eight times each, with four cyclic orders
+and their reversals. The reports match within each arm outside elapsed-time
+fields. All runs reached natural outcomes with exact shadow and Replay43,
+ordinary admissions, and full queue drainage.
+
+| Focal policy | Natural outcome | Running updates | Median wall time (range) | Median peak RSS (bytes) | Median focal phase |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Authentic Hard70 | Seat One wins | 6,526 | 344.08 ms (334.32–354.17) | 25,804,800 | 129.15 ms |
+| Retained Search reproduction | Timeout draw | 10,800 | 700.99 ms (694.34–717.76) | 21,094,400 | 365.81 ms |
+| Structural control | Mutual elimination | 7,345 | 589.55 ms (575.26–604.46) | 19,193,856 | 83.80 ms |
+| Structural with chain recovery | Seat Two wins | 7,345 | 589.43 ms (580.06–605.59) | 19,243,008 | 84.73 ms |
+
+Chain recovery selects once and charges 30,938 extra decision units. Across
+the whole match, focal work rises from 33,423,698 to 33,578,334 units. Both
+structural arms select two later-turn plants with 16,822 optional units.
+Their wall ranges overlap. The previously recorded sideways variant had
+zero selections and the same physical trajectory in this case, so the
+chain sample compares the two structural arms directly.
+
+The retained arm uses the original policy switches in the rebuilt test
+binary and reproduces the saved action schedule and physical fingerprint
+`42b6423811262c78`. Focal logical work is 112,082,670 in this build and
+112,107,694 in the saved report. The timing row applies to the rebuild.
+The other fingerprints are `eb0a73ce2f7098d2` (Hard70), `9c1cb7db150dd081`
+(structural control) and `4bb37a0d724d89b7` (with chain recovery).
+
+Hard70's focal timer covers native worker execution. Search's covers
+synchronous lab intake and planning. Whole-child wall and RSS also include
+the Reactive opponent, verification, setup, drain and teardown. Different
+natural endpoints expose different workloads. The [acceptance decision](../game/cpu-resource-assessment.md)
+still needs candidate data under native worker load.
+
+### Reproduction
+
+Materialize the archive through the [full map-17 sample](#full-map-17-match-with-the-side-exit-control)
+and apply the [chain resource delta](fixtures/retained-search-candidate-chain-resources.patch).
+One test file changes and 2,844 remain intact. Build the release server
+library tests with Rust 1.99.1 and `cpu-experiments`. Use
+`game::rooms::roster_owner::cpu_challenger::league::candidate_full_resource_tests::`
+with `--exact --ignored --nocapture --test-threads=1` and these suffixes.
+
+- `selected_candidate_chain_authentic_hard70`
+- `selected_candidate_chain_retained_reproduction`
+- `selected_candidate_chain_structural_control`
+- `selected_candidate_chain_structural_recovery`
+
+Use the [fresh-process launcher](../../scripts/cpu_memory_isolation.py) for
+the four cyclic rotations and their reversals. The raw sample index, child
+and launcher logs, and script are in `target/cpu-candidate-chain-resources/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `178933e4aa58138c2ef7926f80049bea92d5fce9cd34250815d154a2daf88206` |
+| Source proof | `5ab27a1adcfb03722de06bcfc3b6c6103f3267ae51f89c6b580c4cf636ac30b3` |
+| Capture script | `9f083e737243fdd72cdc10ec625954f9407d0471e5554985601d17a711c30fad` |
+| Measurement and raw sample index | `555ac63c8b267ceb45f52ec699468d27ba47d6e481caaa0bcdecc3d3f63f0676` |
+| Retained comparison | `cfe0b42e0b47fd27f714799772a3d5f306eca3c22be827a7751aefce67aaea08` |

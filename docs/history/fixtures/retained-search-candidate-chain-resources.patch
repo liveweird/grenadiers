@@ -1,0 +1,137 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_candidate_full_resource_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_candidate_full_resource_tests.rs
+@@ -5,2 +5,2 @@
+-        with_frontier_late_turn_filter, with_lateral_recovery_development,
+-        with_move_progress_experiment, with_rival_stop_plant_experiment,
++        with_frontier_late_turn_filter, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
+@@ -16 +16 @@
+-const MARKER: &str = "GRENADIERS_CPU_CANDIDATE_FULL_RESOURCE=";
++const MARKER: &str = "GRENADIERS_CPU_CANDIDATE_CHAIN_RESOURCE=";
+@@ -19,2 +19,2 @@
+-#[ignore = "full natural map-17 authentic Hard70 resource arm"]
+-fn selected_candidate_full_authentic_hard70() {
++#[ignore = "full natural map-41 authentic Hard70 resource arm"]
++fn selected_candidate_chain_authentic_hard70() {
+@@ -22 +22 @@
+-        .expect("authentic Hard70 full resource case");
++        .expect("authentic Hard70 map-41 resource case");
+@@ -28,11 +28,6 @@
+-#[ignore = "full natural map-17 retained Search resource arm"]
+-fn selected_candidate_full_retained_search() {
+-    let ((report, connectivity), _rival) =
+-        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
+-            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
+-                with_fresh_bomb_connectivity_development(|| {
+-                    run(case(Focal::Search), super::LEAGUE_UPDATE_CAP)
+-                        .expect("retained Search full resource case")
+-                })
+-            })
+-        });
++#[ignore = "source-rebuilt pure retained Search resource arm"]
++fn selected_candidate_chain_retained_reproduction() {
++    let report = with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        run(case(Focal::Search), super::LEAGUE_UPDATE_CAP)
++            .expect("retained Search map-41 resource case")
++    });
+@@ -39,0 +35,25 @@
++    print("retained-reproduction", report, serde_json::Value::Null);
++}
++
++#[test]
++#[ignore = "full natural map-41 optimized structural control without chain recovery"]
++fn selected_candidate_chain_structural_control() {
++    let (((report, connectivity), late), _rival) = structural(|| {
++        run(case(Focal::Search), super::LEAGUE_UPDATE_CAP)
++            .expect("structural control map-41 resource case")
++    });
++    assert_report(&report, Focal::Search);
++    print("structural-control", report, logical(connectivity, late, None));
++}
++
++#[test]
++#[ignore = "full natural map-41 optimized structural chain recovery arm"]
++fn selected_candidate_chain_structural_recovery() {
++    let ((((report, chain), connectivity), late), _rival) = structural(|| {
++        with_chain_recovery_development(|| {
++            run(case(Focal::Search), super::LEAGUE_UPDATE_CAP)
++                .expect("structural chain recovery map-41 resource case")
++        })
++    });
++    assert_report(&report, Focal::Search);
++    assert_eq!((chain.attempted, chain.selected), (1, 1));
+@@ -41 +61 @@
+-        "retained-search",
++        "structural-chain-recovery",
+@@ -43,2 +63 @@
+-        serde_json::json!({"connectivity":{"selected":connectivity.selected,
+-            "extraPlanningWork":connectivity.extra_work}}),
++        logical(connectivity, late, Some(chain)),
+@@ -48,29 +67 @@
+-#[test]
+-#[ignore = "full natural map-17 optimized structural chain resource arm"]
+-fn selected_candidate_full_structural_chain() {
+-    let ((((report, chain), connectivity), late), _rival) = structural(|| {
+-        run(case(Focal::Search), super::LEAGUE_UPDATE_CAP)
+-            .expect("structural chain full resource case")
+-    });
+-    assert_report(&report, Focal::Search);
+-    print("structural-chain", report, logical(chain, connectivity, late, None));
+-}
+-
+-#[test]
+-#[ignore = "full natural map-17 optimized structural chain lateral resource arm"]
+-fn selected_candidate_full_structural_chain_lateral() {
+-    let (((((report, lateral), chain), connectivity), late), _rival) = structural(|| {
+-        with_lateral_recovery_development(|| {
+-            run(case(Focal::Search), super::LEAGUE_UPDATE_CAP)
+-                .expect("structural chain lateral full resource case")
+-        })
+-    });
+-    assert_report(&report, Focal::Search);
+-    print(
+-        "structural-chain-lateral",
+-        report,
+-        logical(chain, connectivity, late, Some(lateral)),
+-    );
+-}
+-
+-fn structural<T>(operation: impl FnOnce() -> T) -> ((((T, grenadiers_core::cpu::experimental::ChainRecoveryDevelopmentSummary), grenadiers_core::cpu::experimental::FreshBombConnectivityDevelopmentSummary), grenadiers_core::cpu::experimental::FrontierLateTurnDevelopmentSummary), Option<grenadiers_core::cpu::experimental::RivalStopPlantWitness>) {
++fn structural<T>(operation: impl FnOnce() -> T) -> (((T, grenadiers_core::cpu::experimental::FreshBombConnectivityDevelopmentSummary), grenadiers_core::cpu::experimental::FrontierLateTurnDevelopmentSummary), Option<grenadiers_core::cpu::experimental::RivalStopPlantWitness>) {
+@@ -80,3 +71 @@
+-                with_fresh_bomb_connectivity_development(|| {
+-                    with_chain_recovery_development(operation)
+-                })
++                with_fresh_bomb_connectivity_development(operation)
+@@ -89 +77,0 @@
+-    chain: grenadiers_core::cpu::experimental::ChainRecoveryDevelopmentSummary,
+@@ -92 +80 @@
+-    lateral: Option<grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary>,
++    chain: Option<grenadiers_core::cpu::experimental::ChainRecoveryDevelopmentSummary>,
+@@ -97,2 +84,0 @@
+-        "chainRecovery":{"selected":chain.selected,"extraPlanningWork":chain.extra_planning_work,
+-            "attempted":chain.attempted},
+@@ -100,4 +86,5 @@
+-        "lateralRecovery":lateral.map(|value| serde_json::json!({
+-            "examined":value.examined,"eligible":value.eligible,"qualified":value.qualified,
+-            "selected":value.selected,"extraPlanningWork":value.extra_planning_work,
+-            "firstSelectedTick":value.first_selected_tick.map(|tick| tick.0)})),
++        "chainRecovery":chain.map(|value| serde_json::json!({
++            "attempted":value.attempted,"eligible":value.eligible,
++            "scenarioBuilt":value.scenario_built,"threatMatched":value.threat_matched,
++            "completed":value.completed,"selected":value.selected,
++            "extraPlanningWork":value.extra_planning_work})),
+@@ -111 +98 @@
+-        "focal decision-local laboratory Search plus authentic Standard62 worker phase; per-side controller time excludes queue and setup/drain"
++        "focal decision-local source-rebuilt Search plus authentic Reactive worker phase; per-side controller time excludes queue and setup/drain"
+@@ -120,3 +107,4 @@
+-        case.arena_seed == 17 && case.focal == focal && case.focal_seat == SeatId::One
+-            && case.reference == ReferenceProfile::Standard62 && case.simulation_seed == 101
+-    }).expect("published map-17 seat-One vs Standard62 case");
++        case.arena_seed == 41 && case.focal == focal && case.focal_seat == SeatId::Two
++            && case.reference == ReferenceProfile::AggressiveReactive
++            && case.simulation_seed == 101
++    }).expect("published map-41 seat-Two vs Reactive case");
+@@ -130 +118 @@
+-    assert_eq!(report.reference_identity, "standard-v62-authentic-driver");
++    assert_eq!(report.reference_identity, "aggressive-reactive-v2");

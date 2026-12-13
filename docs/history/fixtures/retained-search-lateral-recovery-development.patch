@@ -1,0 +1,494 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -57 +57 @@
+-    super::lateral_candidates::begin_search(execution_tick, scene.own.position, anchor);
++    super::lateral_recovery_development::begin_search(execution_tick, scene.own.position, anchor);
+@@ -115 +114,0 @@
+-                super::lateral_recovery::remember(execution_tick, direction, completed);
+@@ -157 +156 @@
+-    best = super::lateral_recovery::select_and_finish(execution_tick, exhausted, best);
++    best = super::lateral_recovery_development::finish_search(execution_tick, exhausted, best);
+@@ -236 +235 @@
+-    Ok(Some(Completed {
++    let completed = Completed {
+@@ -241 +240,4 @@
+-    }))
++    };
++    Ok(Some(super::lateral_recovery_development::record_candidate(
++        completed, &branches,
++    )))
+--- /dev/null
++++ b/core/src/cpu/experimental/lateral_recovery_development.rs
+@@ -0,0 +1,358 @@
++use std::cell::{Cell, RefCell};
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
++
++use super::Objective;
++use super::diagnostics::SelectionKind;
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::scoring::lateral_recovery_preserves;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct LateralRecoveryDevelopmentSummary {
++    pub examined: u64,
++    pub eligible: u64,
++    pub qualified: u64,
++    pub selected: u64,
++    pub extra_planning_work: u64,
++    pub first_selected_tick: Option<Tick>,
++}
++
++#[derive(Clone, Copy)]
++struct Candidate {
++    completed: Completed,
++    endpoints: [Option<CellId>; 2],
++}
++
++struct SearchCapture {
++    execution_tick: Tick,
++    candidates: Vec<Candidate>,
++    ordinary: Option<Completed>,
++    exhausted: bool,
++}
++
++#[derive(Default)]
++struct State {
++    summary: LateralRecoveryDevelopmentSummary,
++    search: Option<SearchCapture>,
++}
++
++thread_local! {
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| active.set(false));
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_lateral_recovery_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, LateralRecoveryDevelopmentSummary) {
++    ACTIVE.with(|active| {
++        assert!(
++            !active.get(),
++            "lateral recovery development cannot be nested"
++        );
++        active.set(true);
++    });
++    STATE.with(|state| *state.borrow_mut() = State::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn begin_search(
++    execution_tick: Tick,
++    own_position: Position,
++    anchor: super::foreign_recovery::HazardAnchor,
++) {
++    super::lateral_candidates::begin_search(execution_tick, own_position, anchor);
++    if !enabled() {
++        return;
++    }
++    STATE.with(|state| {
++        state.borrow_mut().search = Some(SearchCapture {
++            execution_tick,
++            candidates: Vec::with_capacity(4),
++            ordinary: None,
++            exhausted: false,
++        });
++    });
++}
++
++pub(super) fn record_candidate(completed: Completed, branches: &[BranchResult]) -> Completed {
++    let Some(continuation) = completed.continuation else {
++        return completed;
++    };
++    let execution_tick = completed.proposal.execution_tick;
++    let Some(direction) = completed.selected.root else {
++        return completed;
++    };
++    let straight = continuation.root == direction
++        && continuation.turn == direction
++        && continuation.switch_at == continuation.end_at;
++    if straight {
++        super::lateral_recovery::remember(execution_tick, direction, completed);
++    }
++    if !straight || !enabled() {
++        return completed;
++    }
++    let [first, second] = branches else {
++        return completed;
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if let Some(search) = state.search.as_mut()
++            && search.execution_tick == execution_tick
++            && search.candidates.len() < 4
++        {
++            search.candidates.push(Candidate {
++                completed,
++                endpoints: [first.own_endpoint.cell(), second.own_endpoint.cell()],
++            });
++        }
++    });
++    completed
++}
++
++pub(super) fn finish_search(
++    execution_tick: Tick,
++    exhausted: bool,
++    ordinary: Option<Completed>,
++) -> Option<Completed> {
++    if !enabled() {
++        return super::lateral_recovery::select_and_finish(execution_tick, exhausted, ordinary);
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(search) = state.search.as_mut() else {
++            return;
++        };
++        if search.execution_tick != execution_tick {
++            return;
++        }
++        search.exhausted = exhausted;
++        search.ordinary = ordinary;
++    });
++    super::lateral_recovery::select_and_finish(execution_tick, exhausted, ordinary)
++}
++
++pub(super) fn replace_outer(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++    fallback: Completed,
++    work: &mut WorkBudget,
++) -> Completed {
++    if !enabled() {
++        return fallback;
++    }
++    let before = work.spent();
++    update(|summary| summary.examined = summary.examined.saturating_add(1));
++    let selected = replace_inner(observation, scene, execution_tick, goal, fallback, work);
++    let extra = u64::from(work.spent().saturating_sub(before));
++    update(|summary| {
++        summary.extra_planning_work = summary.extra_planning_work.saturating_add(extra)
++    });
++    selected
++}
++
++fn replace_inner(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++    fallback: Completed,
++    work: &mut WorkBudget,
++) -> Completed {
++    let search = STATE.with(|state| state.borrow_mut().search.take());
++    let Some(search) = search else {
++        return fallback;
++    };
++    let Some(ordinary) = search.ordinary else {
++        return fallback;
++    };
++    if search.execution_tick != execution_tick
++        || search.exhausted
++        || work.exhausted()
++        || !same_completed(ordinary, fallback)
++        || fallback.selected.kind != SelectionKind::ObservedRecovery
++        || goal.objective != Objective::Frontier
++        || goal.target.and_then(Position::cell) != scene.own.position.cell()
++    {
++        return fallback;
++    }
++    let parts = observation.parts();
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return fallback;
++    };
++    let Some(continuation) = fallback.continuation else {
++        return fallback;
++    };
++    let units = bombs
++        .len()
++        .checked_add(parts.flames.len())
++        .and_then(|value| value.checked_add(parts.arena.blocks.len()))
++        .and_then(|value| value.checked_add(search.candidates.len().saturating_mul(8)));
++    let Some(units) = units.and_then(|value| u32::try_from(value).ok()) else {
++        return fallback;
++    };
++    if work.try_take(units).is_err()
++        || work.exhausted()
++        || !super::frontier_plant_development::renewal_eligible(
++            observation,
++            scene,
++            continuation,
++            fallback.proposal,
++        )
++    {
++        return fallback;
++    }
++    let Some(current) = scene.own.position.cell() else {
++        return fallback;
++    };
++    let Some(ordinary_record) = search
++        .candidates
++        .iter()
++        .copied()
++        .find(|candidate| same_completed(candidate.completed, ordinary))
++    else {
++        return fallback;
++    };
++    if !endpoint_is(ordinary_record.endpoints, current) {
++        return fallback;
++    }
++    update(|summary| summary.eligible = summary.eligible.saturating_add(1));
++    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    let best = search
++        .candidates
++        .into_iter()
++        .filter(|candidate| {
++            lateral_recovery_preserves(candidate.completed.score, ordinary.score)
++                && candidate.completed.continuation.is_some()
++                && candidate.completed.proposal.intent.manual.is_none()
++                && candidate.endpoints[0].is_some_and(|cell| cell != current)
++                && candidate.endpoints[0] == candidate.endpoints[1]
++                && candidate.endpoints[0].is_some_and(|cell| actionable(parts, &blocked, cell))
++        })
++        .fold(None, |best: Option<Candidate>, candidate| match best {
++            Some(current) if current.completed.score >= candidate.completed.score => Some(current),
++            _ => Some(candidate),
++        });
++    let Some(best) = best else { return fallback };
++    update(|summary| {
++        summary.qualified = summary.qualified.saturating_add(1);
++        summary.selected = summary.selected.saturating_add(1);
++        summary.first_selected_tick.get_or_insert(execution_tick);
++    });
++    best.completed
++}
++
++fn endpoint_is(endpoints: [Option<CellId>; 2], cell: CellId) -> bool {
++    endpoints == [Some(cell); 2]
++}
++
++fn same_completed(left: Completed, right: Completed) -> bool {
++    left.score == right.score
++        && left.proposal == right.proposal
++        && left.continuation == right.continuation
++        && left.selected == right.selected
++}
++
++fn actionable(
++    parts: &crate::cpu::ObservationParts,
++    blocked: &BTreeSet<CellId>,
++    cell: CellId,
++) -> bool {
++    actionable_shape(
++        terrain(parts, cell) == Some(Terrain::Floor) && !blocked.contains(&cell),
++        directions()
++            .into_iter()
++            .filter_map(|direction| adjacent(cell, direction))
++            .any(|next| blocked.contains(&next)),
++    )
++}
++
++const fn actionable_shape(open: bool, adjacent_soft: bool) -> bool {
++    open && adjacent_soft
++}
++
++fn terrain(parts: &crate::cpu::ObservationParts, cell: CellId) -> Option<Terrain> {
++    parts
++        .arena
++        .index(cell)
++        .and_then(|index| parts.arena.terrain.get(index))
++        .copied()
++}
++
++const fn directions() -> [Direction; 4] {
++    [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++fn enabled() -> bool {
++    ACTIVE.with(Cell::get)
++}
++
++fn update(operation: impl FnOnce(&mut LateralRecoveryDevelopmentSummary)) {
++    STATE.with(|state| operation(&mut state.borrow_mut().summary));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn endpoints_must_agree_and_leave_the_current_cell() {
++        let current = CellId::new(3, 1);
++        let other = CellId::new(4, 1);
++        assert!(endpoint_is([Some(current); 2], current));
++        assert!(!endpoint_is([Some(current), Some(other)], current));
++        assert!(!endpoint_is([Some(other); 2], current));
++    }
++
++    #[test]
++    fn actionable_frontier_requires_open_destination_and_visible_soft_neighbor() {
++        assert!(actionable_shape(true, true));
++        assert!(!actionable_shape(false, true));
++        assert!(!actionable_shape(true, false));
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -26,0 +27 @@
++mod lateral_recovery_development;
+@@ -87,0 +89,4 @@
++#[doc(hidden)]
++pub use lateral_recovery_development::{
++    LateralRecoveryDevelopmentSummary, with_lateral_recovery_development,
++};
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -187 +187 @@
+-            return super::foreign_recovery::search_observed(
++            let completed = super::foreign_recovery::search_observed(
+@@ -194 +194,9 @@
+-            );
++            )?;
++            return Ok(super::lateral_recovery_development::replace_outer(
++                observation,
++                scene,
++                execution_tick,
++                goal,
++                completed,
++                work,
++            ));
+@@ -271 +279,12 @@
+-            return Ok(fallback);
++            return Ok(if exhausted || work.exhausted() {
++                fallback
++            } else {
++                super::lateral_recovery_development::replace_outer(
++                    observation,
++                    scene,
++                    execution_tick,
++                    goal,
++                    fallback,
++                    work,
++                )
++            });
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -72,0 +73,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_lateral_recovery_development_tests.rs"]
++mod lateral_recovery_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -0,0 +1,66 @@
++use grenadiers_core::cpu::experimental::{
++    FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++    with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++    with_frontier_late_turn_filter, with_lateral_recovery_development,
++    with_move_progress_experiment, with_rival_stop_plant_experiment,
++};
++
++use super::{LeagueCase, move_progress_development_tests, run};
++
++macro_rules! map_test {
++    ($(($name:ident, $seed:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in lateral recovery development partition"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, run_case);
++        }
++    )+};
++}
++
++map_test!(
++    (selected_lateral_recovery_development_map_11, 11),
++    (selected_lateral_recovery_development_map_17, 17),
++    (selected_lateral_recovery_development_map_23, 23),
++    (selected_lateral_recovery_development_map_29, 29),
++    (selected_lateral_recovery_development_map_31, 31),
++    (selected_lateral_recovery_development_map_37, 37),
++    (selected_lateral_recovery_development_map_41, 41),
++    (selected_lateral_recovery_development_map_43, 43),
++);
++
++fn run_case(case: LeagueCase) {
++    let (((((report, lateral), _chain), _connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(|| {
++                                run(case, super::LEAGUE_UPDATE_CAP)
++                                    .expect("fixed lateral recovery development case")
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(lateral.eligible <= lateral.examined);
++    assert!(lateral.qualified <= lateral.eligible);
++    assert!(lateral.selected <= lateral.qualified);
++    assert_eq!(lateral.first_selected_tick.is_some(), lateral.selected > 0);
++    println!(
++        "GRENADIERS_CPU_LATERAL_DEVELOPMENT_CASE={}",
++        serde_json::json!({
++            "report": report,
++            "lateralRecovery": {
++                "examined": lateral.examined,
++                "eligible": lateral.eligible,
++                "qualified": lateral.qualified,
++                "selected": lateral.selected,
++                "extraPlanningWork": lateral.extra_planning_work,
++                "firstSelectedTick": lateral.first_selected_tick.map(|tick| tick.0),
++            },
++        })
++    );
++}

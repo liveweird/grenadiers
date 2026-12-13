@@ -89,9 +89,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     orders. The [native trial](docs/history/cpu-timed-west-contact-native-2026-12-13.md)
     exits 159 updates earlier and cuts the matched stationary count from 99
     to 69. The [two follow-up probes](docs/history/cpu-later-contact-recovery-2026-12-13.md)
-    find no safe tile exit in the existing candidate set. Test the other
-    perpendicular turn where the board permits it before generalizing the
-    renewal change.
+    find no safe tile exit in the existing candidate set. The
+    [map 41 East bend](docs/history/cpu-map41-east-bend-2026-12-13.md) reaches
+    a safe tile in both modeled movement orders. Compare native progress and
+    the full match before generalizing the renewal change.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

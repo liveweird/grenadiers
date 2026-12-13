@@ -1,0 +1,26 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_offense_audit.rs
+@@ -100,0 +101,23 @@
++}
++
++#[test]
++#[ignore = "controlled native pressure comparison for the remaining Reactive development pairs"]
++fn selected_remaining_reactive_pressure() {
++    let pairs = [
++        (17, SeatId::One, "8f195ef0c6cfa144", "518a9b69e846f665"),
++        (37, SeatId::One, "a74b8884f6b6ced8", "b401a74b282de231"),
++        (37, SeatId::Two, "339a128376c058e0", "6a8903371e686096"),
++        (43, SeatId::One, "2591df7ec3479600", "2069609997676ea1"),
++    ];
++    for (arena_seed, focal_seat, search_fingerprint, hard_fingerprint) in pairs {
++        selected_pressure(
++            LeagueCase {
++                label: "remaining-reactive-pressure-audit",
++                arena_seed,
++                focal_seat,
++                ..CASE
++            },
++            search_fingerprint,
++            hard_fingerprint,
++        );
++    }

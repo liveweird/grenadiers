@@ -36,7 +36,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     crosses zero and the gain is below the promotion threshold. Prioritize converting
     safe draws into wins, especially the six distinct Reactive matchups that Hard70 wins.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
-    finds repeated distant bombing on maps 11 and 31. At the traced quiet Pickup
+    finds repeated distant bombing on maps 11 and 31. The
+    [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)
+    finds Search stays at least nine tiles away in all six draws, with no nominal
+    detonation alignment. At the traced quiet Pickup
     decisions, a completed same-direction move ties the plant through three-update
     progress and the scripted plant wins on its final approach score. The
     [move preference screen](docs/history/cpu-pickup-move-development-2026-12-13.md)

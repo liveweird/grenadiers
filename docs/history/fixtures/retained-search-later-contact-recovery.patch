@@ -1,0 +1,287 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -152,0 +153 @@
++    with_timed_west_contact_recovery_probe_at,
+--- a/core/src/cpu/experimental/timed_west_contact_recovery_probe.rs
++++ b/core/src/cpu/experimental/timed_west_contact_recovery_probe.rs
+@@ -16,2 +15,0 @@
+-
+-const EXECUTION: Tick = Tick(2716);
+@@ -41,0 +40 @@
++    pub demolition: u16,
+@@ -72,0 +72,2 @@
++    execution: Tick,
++    retire_at: Option<Tick>,
+@@ -93,0 +95,7 @@
++    with_timed_west_contact_recovery_probe_at(Tick(2_716), operation)
++}
++
++pub fn with_timed_west_contact_recovery_probe_at<T>(
++    execution: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<TimedWestContactRecoveryProbe>) {
+@@ -97,0 +106,2 @@
++            execution,
++            retire_at: None,
+@@ -122,8 +132,6 @@
+-    if execution != EXECUTION
+-        || stationary != Some(scene.own.position)
+-        || !CAPTURE.with(|capture| {
+-            capture
+-                .borrow()
+-                .as_ref()
+-                .is_some_and(|state| state.witness.is_none())
+-        })
++    if !CAPTURE.with(|capture| {
++        capture
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.execution == execution && state.witness.is_none())
++    }) || stationary != Some(scene.own.position)
+@@ -169,0 +178 @@
++        state.retire_at = Some(continuation.retire_at);
+@@ -220 +229 @@
+-            terrain: terrain(observation),
++            terrain: terrain(observation, scene.own.position),
+@@ -226,5 +235,8 @@
+-    if execution == EXECUTION && CAPTURE.with(|capture| capture.borrow().is_some()) {
+-        ordinary.max(Tick(2_884))
+-    } else {
+-        ordinary
+-    }
++    CAPTURE.with(|capture| {
++        capture
++            .borrow()
++            .as_ref()
++            .filter(|state| state.execution == execution)
++            .and_then(|state| state.retire_at)
++            .map_or(ordinary, |retire_at| ordinary.max(retire_at))
++    })
+@@ -271,0 +284 @@
++        demolition: branch.own_demolition,
+@@ -281 +294 @@
+-fn terrain(observation: &Observation) -> Vec<TerrainCell> {
++fn terrain(observation: &Observation, position: Position) -> Vec<TerrainCell> {
+@@ -287,2 +300,9 @@
+-    (2..=5)
+-        .flat_map(|row| (0..=3).map(move |column| CellId::new(column, row)))
++    let center = position
++        .cell()
++        .expect("observed actor position is in arena");
++    let first_column = center.column.saturating_sub(2);
++    let last_column = (center.column + 2).min(parts.arena.width - 1);
++    let first_row = center.row.saturating_sub(2);
++    let last_row = (center.row + 2).min(parts.arena.height - 1);
++    (first_row..=last_row)
++        .flat_map(|row| (first_column..=last_column).map(move |column| CellId::new(column, row)))
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_later_contact_recovery_tests.rs
+@@ -0,0 +1,203 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        capture_lateral_candidates_at, with_frontier_lane_preference,
++        with_timed_west_contact_recovery_probe_at,
++    },
++    game::{SeatId, Tick},
++};
++
++use super::*;
++
++#[derive(Clone, Copy)]
++struct ContactCase {
++    map: u8,
++    seat: SeatId,
++    execution: u64,
++    fingerprint: &'static str,
++    stationary: u64,
++    origin: [u16; 2],
++    original: &'static str,
++    retire_at: u64,
++    actual_horizon: u64,
++}
++
++const CONTACTS: [ContactCase; 2] = [
++    ContactCase {
++        map: 17,
++        seat: SeatId::Two,
++        execution: 4_099,
++        fingerprint: "649e98570df82c28",
++        stationary: 106,
++        origin: [5, 10],
++        original: "Direction(North)",
++        retire_at: 4_249,
++        actual_horizon: 4_267,
++    },
++    ContactCase {
++        map: 41,
++        seat: SeatId::One,
++        execution: 4_123,
++        fingerprint: "ce3eebcb170a6181",
++        stationary: 28,
++        origin: [11, 2],
++        original: "Direction(South)",
++        retire_at: 4_258,
++        actual_horizon: 4_279,
++    },
++];
++
++#[test]
++#[ignore = "read-only later retained-contact recovery probes"]
++fn selected_later_contact_recovery_probes() {
++    for selected in CONTACTS {
++        probe(selected);
++    }
++}
++
++fn probe(selected: ContactCase) {
++    let case = LeagueCase {
++        label: "later-retained-contact-recovery",
++        arena_seed: selected.map,
++        focal_seat: selected.seat,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let ((baseline, baseline_trace), baseline_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let ((((active, trace), preference), probe), lateral) =
++        capture_lateral_candidates_at(Tick(selected.execution), || {
++            with_timed_west_contact_recovery_probe_at(Tick(selected.execution), || {
++                with_frontier_lane_preference(|| evaluate(case))
++            })
++        });
++    let probe = probe.expect("selected retained contact reached");
++    assert_eq!(baseline.physical_subset_fingerprint, selected.fingerprint);
++    assert_eq!(active.physical_subset_fingerprint, selected.fingerprint);
++    assert_eq!(
++        (baseline.running_updates, active.running_updates),
++        (10_800, 10_800)
++    );
++    assert_eq!(active.round_result, baseline.round_result);
++    assert_eq!(baseline_trace.steps, trace.steps);
++    assert_eq!(baseline_trace.inputs, trace.inputs);
++    assert_eq!(baseline_preference.selected, preference.selected);
++    assert_eq!(baseline_preference.geometry_work, preference.geometry_work);
++    assert_eq!(
++        baseline.sides[selected.seat.index()].controller_work,
++        active.sides[selected.seat.index()].controller_work
++    );
++    assert_eq!(
++        active.sides[selected.seat.index()]
++            .finite_wait_metrics
++            .as_ref()
++            .unwrap()
++            .non_exempt_stationary_updates,
++        selected.stationary
++    );
++    assert!(probe.original_work + probe.audit_work <= 65_536);
++    assert_eq!(probe.original, selected.original);
++    assert_eq!(probe.original_retire_at, selected.retire_at);
++    assert_eq!(probe.stop_error, None);
++    assert_eq!(probe.stop_branches.len(), 2);
++    assert!(
++        probe
++            .original_branches
++            .iter()
++            .all(|branch| !branch.different_tile)
++    );
++    assert!(
++        probe
++            .stop_branches
++            .iter()
++            .all(|branch| !branch.different_tile)
++    );
++    assert!(!lateral.overflowed);
++    let recovery = lateral
++        .snapshots
++        .iter()
++        .find(|snapshot| snapshot.execution_tick == selected.execution)
++        .expect("selected cardinal recovery search captured");
++    assert_eq!(recovery.anchor_retire_at, selected.actual_horizon);
++    assert!(!recovery.roots.is_empty());
++    assert!(
++        recovery
++            .roots
++            .iter()
++            .all(|root| root.continuation_retire_at == recovery.anchor_retire_at)
++    );
++    let completed = probe
++        .candidates
++        .iter()
++        .filter(|candidate| {
++            candidate.retire_at == recovery.anchor_retire_at
++                && candidate
++                    .branches
++                    .iter()
++                    .all(|branch| branch.different_tile)
++                && candidate
++                    .branches
++                    .iter()
++                    .zip(probe.original_branches.iter())
++                    .all(|(candidate, original)| {
++                        (candidate.win || !original.win)
++                            && candidate.demolition >= original.demolition
++                            && candidate.upgrade >= original.upgrade
++                    })
++        })
++        .collect::<Vec<_>>();
++    let index = selected.seat.index();
++    let steps = trace
++        .steps
++        .iter()
++        .filter(|step| {
++            (selected.execution.saturating_sub(9)..=recovery.anchor_retire_at + 3)
++                .contains(&step.tick)
++        })
++        .collect::<Vec<_>>();
++    let inputs = trace
++        .inputs
++        .iter()
++        .filter(|input| {
++            (selected.execution.saturating_sub(9)..=recovery.anchor_retire_at + 3)
++                .contains(&input.drained_at_tick)
++        })
++        .collect::<Vec<_>>();
++    let retained_input = trace
++        .inputs
++        .iter()
++        .find(|input| input.drained_at_tick + 1 == selected.execution)
++        .expect("retained decision input captured");
++    assert_eq!(retained_input.kind, "movement");
++    assert_eq!(
++        retained_input.movement.as_deref(),
++        Some(if selected.original == "Direction(North)" {
++            "North"
++        } else {
++            "South"
++        })
++    );
++    assert_eq!(recovery.own_cell, Some(selected.origin));
++    assert!(steps.iter().all(|step| step.actors[index].alive));
++    println!(
++        "GRENADIERS_CPU_LATER_CONTACT_RECOVERY={}",
++        json!({
++            "map": selected.map, "seat": super::super::super::seat_name(selected.seat),
++            "execution": selected.execution, "fingerprint": active.physical_subset_fingerprint,
++            "result": active.round_result, "runningUpdates": active.running_updates,
++            "stationary": active.sides[index].finite_wait_metrics,
++            "probe": probe, "qualityPreservingDifferentTileCandidates": completed,
++            "retainedInput": retained_input,
++            "cardinalRecovery": recovery, "allCapturedRecoverySearches": lateral,
++            "steps": steps, "inputs": inputs, "rivalPlantsModeled": false,
++            "shadowExact": active.shadow_exact, "replayExact": active.replay_exact,
++        })
++    );
++    assert!(completed.is_empty());
++    assert_eq!(probe.candidates.len(), 2);
++    assert!(probe.candidates.iter().all(|candidate| {
++        candidate
++            .branches
++            .iter()
++            .all(|branch| !branch.different_tile)
++    }));
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -271,0 +272,2 @@
++#[path = "cpu_challenger_league_later_contact_recovery_tests.rs"]
++mod later_contact_recovery_tests;

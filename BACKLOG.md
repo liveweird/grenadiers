@@ -86,8 +86,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The longest new stall renews South against a soft block for eight updates.
     The [fixed recovery model](docs/history/cpu-timed-west-contact-recovery-2026-12-13.md)
     completes a North-to-East route into a different tile in both movement
-    orders. Check native admission, survival and full-match progress before
-    changing the renewal.
+    orders. The [native trial](docs/history/cpu-timed-west-contact-native-2026-12-13.md)
+    exits 159 updates earlier and cuts the matched stationary count from 99
+    to 69. Check whether the same exit rule applies to the two later contacts
+    before changing the renewal.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

@@ -1,0 +1,819 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -94,0 +95,31 @@
++        }
++    }
++    if let Some(bend) = super::ordinary_root_development::candidate(
++        observation,
++        scene,
++        execution_tick,
++        root,
++        goal,
++        work,
++    )? {
++        let result = evaluate(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            OwnProgram::BentPlant(bend),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        super::ordinary_root_development::finish(&result, *work);
++        match result {
++            Ok(Some(completed)) if completed.continuation.is_some() => {
++                return Ok(Some(completed));
++            }
++            Ok(Some(_)) => {}
++            Err(NoPlan::WorkExhausted) => return Err(NoPlan::WorkExhausted),
++            Ok(None) | Err(_) => {}
+@@ -243,0 +275,4 @@
++    if super::ordinary_root_development::rejects_non_productive_branch(program, &branches, work)? {
++        super::stall_candidates::reject_program("ordinary_root_non_productive_branch");
++        return Ok(None);
++    }
+--- a/core/src/cpu/experimental/frontier_plant_development.rs
++++ b/core/src/cpu/experimental/frontier_plant_development.rs
+@@ -35,2 +35,2 @@
+-    root: Direction,
+-    arms: Vec<Direction>,
++    pub(super) root: Direction,
++    pub(super) arms: Vec<Direction>,
+@@ -257,5 +257,5 @@
+-    Ok(branches
+-        .iter()
+-        .map(|branch| branch.own_demolition)
+-        .min()
+-        .is_none_or(|minimum| minimum == 0))
++    Ok(branches.len() != 6 || !all_branches_demolish(branches))
++}
++
++pub(super) fn all_branches_demolish(branches: &[BranchResult]) -> bool {
++    branches.len() == 6 && branches.iter().all(|branch| branch.own_demolition > 0)
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -33,0 +34 @@
++mod ordinary_root_development;
+@@ -99,0 +101,4 @@
++#[doc(hidden)]
++pub use ordinary_root_development::{
++    OrdinaryRootDevelopmentSummary, OrdinaryRootDevelopmentWitness, with_ordinary_root_development,
++};
+--- /dev/null
++++ b/core/src/cpu/experimental/ordinary_root_development.rs
+@@ -0,0 +1,321 @@
++use std::cell::{Cell, RefCell};
++
++use serde::Serialize;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::{BlastKind, Direction, Tick};
++
++use super::approach_turn::approach_turn_programs;
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::program::{BendProgram, OwnProgram};
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{EscapeContinuation, NoPlan, Objective, Proposal};
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct OrdinaryRootDevelopmentWitness {
++    pub execution_tick: u64,
++    pub root: Option<&'static str>,
++    pub turn: Option<&'static str>,
++    pub switch_offset: Option<u8>,
++    pub end_offset: Option<u8>,
++    pub work_before: u32,
++    pub work_after_generation: u32,
++    pub work_after_evaluation: u32,
++    pub branches: usize,
++    pub minimum_demolition: Option<u16>,
++    pub score: Option<[i64; 6]>,
++    pub result: Option<&'static str>,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct OrdinaryRootDevelopmentSummary {
++    pub accepted_renewal_scopes: u64,
++    pub eligible_roots: u64,
++    pub attempts: u64,
++    pub completed: u64,
++    pub selected: u64,
++    pub rejected_non_productive: u64,
++    pub work_exhausted: u64,
++    pub later_root_coverage_prevented: u64,
++    pub first: Option<OrdinaryRootDevelopmentWitness>,
++    pub first_selected: Option<OrdinaryRootDevelopmentWitness>,
++}
++
++#[derive(Default)]
++struct State {
++    summary: OrdinaryRootDevelopmentSummary,
++    scope: bool,
++    geometry: Option<Option<super::frontier_plant_development::DevelopmentGeometry>>,
++    active: Option<BendProgram>,
++    current: Option<OrdinaryRootDevelopmentWitness>,
++    qualified: Option<super::SelectedProgramDiagnostic>,
++    qualified_witness: Option<OrdinaryRootDevelopmentWitness>,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_ordinary_root_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, OrdinaryRootDevelopmentSummary) {
++    ENABLED.with(|enabled| {
++        assert!(!enabled.get(), "ordinary-root development cannot be nested");
++        enabled.set(true);
++    });
++    STATE.with(|state| *state.borrow_mut() = State::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn with_accepted_renewal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++    operation: impl FnOnce() -> Result<Completed, NoPlan>,
++) -> Result<Completed, NoPlan> {
++    let eligible =
++        ENABLED.with(Cell::get) && renewal_eligible(observation, scene, continuation, renewed);
++    if eligible {
++        STATE.with(|state| {
++            let mut state = state.borrow_mut();
++            state.scope = true;
++            state.geometry = None;
++            state.summary.accepted_renewal_scopes =
++                state.summary.accepted_renewal_scopes.saturating_add(1);
++        });
++    }
++    let result = operation();
++    if eligible {
++        STATE.with(|state| {
++            let mut state = state.borrow_mut();
++            if state.qualified.is_some()
++                && result.as_ref().ok().map(|completed| completed.selected) == state.qualified
++            {
++                state.summary.selected = state.summary.selected.saturating_add(1);
++                if state.summary.first_selected.is_none() {
++                    state.summary.first_selected = state.qualified_witness;
++                }
++            }
++            state.scope = false;
++            state.geometry = None;
++            state.active = None;
++            state.current = None;
++            state.qualified = None;
++            state.qualified_witness = None;
++        });
++    }
++    result
++}
++
++fn renewal_eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++) -> bool {
++    if continuation.owner == scene.own.id
++        || continuation.placed_at >= continuation.started_at
++        || !matches!(renewed.intent.movement, MovementIntent::Direction(_))
++        || renewed.intent.manual.is_some()
++        || scene.own.live_bomb_count != 0
++        || scene.observed_owned_bomb
++        || !observation.parts().flames.is_empty()
++    {
++        return false;
++    }
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return false;
++    };
++    let [bomb] = bombs.as_slice() else {
++        return false;
++    };
++    bomb.owner == scene.rival.id
++        && bomb.blast == BlastKind::Standard
++        && matches!(
++            bomb.trigger,
++            crate::cpu::ObservedBombTrigger::Timed {
++                paused: false,
++                remaining_ticks: 1..
++            }
++        )
++}
++
++pub(super) fn candidate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    root: Direction,
++    goal: StrategicGoal,
++    work: &mut WorkBudget,
++) -> Result<Option<BendProgram>, NoPlan> {
++    let active = STATE.with(|state| state.borrow().scope);
++    if !active
++        || goal.objective != Objective::Frontier
++        || goal.target.and_then(crate::game::Position::cell) != scene.own.position.cell()
++    {
++        return Ok(None);
++    }
++    let before = work.spent();
++    let geometry = match STATE.with(|state| state.borrow().geometry.clone()) {
++        Some(geometry) => geometry,
++        None => {
++            let geometry = match super::frontier_plant_development::structural_geometry(
++                observation,
++                scene,
++                work,
++            ) {
++                Ok(geometry) => geometry,
++                Err(NoPlan::WorkExhausted) => {
++                    mark_exhausted();
++                    return Err(NoPlan::WorkExhausted);
++                }
++                Err(_) => return Ok(None),
++            };
++            STATE.with(|state| state.borrow_mut().geometry = Some(geometry.clone()));
++            geometry
++        }
++    };
++    let Some(geometry) = geometry else {
++        return Ok(None);
++    };
++    if root != geometry.root {
++        return Ok(None);
++    }
++    let programs = match approach_turn_programs(observation, scene, work) {
++        Ok(programs) => programs,
++        Err(NoPlan::WorkExhausted) => {
++            mark_exhausted();
++            return Err(NoPlan::WorkExhausted);
++        }
++        Err(_) => return Ok(None),
++    };
++    let candidate = programs.into_iter().find(|bend| {
++        bend.root == root
++            && bend.switch_offset > 0
++            && bend.end_offset.checked_sub(bend.switch_offset) == Some(60)
++            && geometry.arms.contains(&bend.turn)
++    });
++    let Some(candidate) = candidate else {
++        return Ok(None);
++    };
++    let witness = OrdinaryRootDevelopmentWitness {
++        execution_tick: execution_tick.0,
++        root: Some(direction_name(candidate.root)),
++        turn: Some(direction_name(candidate.turn)),
++        switch_offset: Some(candidate.switch_offset),
++        end_offset: Some(candidate.end_offset),
++        work_before: before,
++        work_after_generation: work.spent(),
++        ..OrdinaryRootDevelopmentWitness::default()
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        state.active = Some(candidate);
++        state.current = Some(witness);
++        state.summary.eligible_roots = state.summary.eligible_roots.saturating_add(1);
++        state.summary.attempts = state.summary.attempts.saturating_add(1);
++    });
++    Ok(Some(candidate))
++}
++
++pub(super) fn rejects_non_productive_branch(
++    program: OwnProgram,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let OwnProgram::BentPlant(bend) = program else {
++        return Ok(false);
++    };
++    if STATE.with(|state| state.borrow().active) != Some(bend) {
++        return Ok(false);
++    }
++    work.try_take(u32::try_from(branches.len()).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    let productive = super::frontier_plant_development::all_branches_demolish(branches);
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if let Some(current) = state.current.as_mut() {
++            current.branches = branches.len();
++            current.minimum_demolition = branches.iter().map(|branch| branch.own_demolition).min();
++        }
++        if !productive {
++            state.summary.rejected_non_productive =
++                state.summary.rejected_non_productive.saturating_add(1);
++        }
++    });
++    Ok(!productive)
++}
++
++pub(super) fn finish(result: &Result<Option<Completed>, NoPlan>, work: WorkBudget) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let mut witness = state.current.take().unwrap_or_default();
++        witness.work_after_evaluation = work.spent();
++        witness.result = Some(match result {
++            Ok(Some(completed)) if completed.continuation.is_some() => {
++                witness.score = Some(score_diagnostic(completed.score));
++                state.summary.completed = state.summary.completed.saturating_add(1);
++                state.qualified = Some(completed.selected);
++                "completed"
++            }
++            Ok(None) => "rejected",
++            Ok(Some(_)) => "unbound",
++            Err(NoPlan::WorkExhausted) => {
++                state.summary.work_exhausted = state.summary.work_exhausted.saturating_add(1);
++                state.summary.later_root_coverage_prevented = state
++                    .summary
++                    .later_root_coverage_prevented
++                    .saturating_add(1);
++                "workExhausted"
++            }
++            Err(_) => "unsupported",
++        });
++        if state.summary.first.is_none() {
++            state.summary.first = Some(witness);
++        }
++        if witness.result == Some("completed") {
++            state.qualified_witness = Some(witness);
++        }
++        state.active = None;
++    });
++}
++
++fn mark_exhausted() {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        state.summary.work_exhausted = state.summary.work_exhausted.saturating_add(1);
++        state.summary.later_root_coverage_prevented = state
++            .summary
++            .later_root_coverage_prevented
++            .saturating_add(1);
++    });
++}
++
++const fn direction_name(direction: Direction) -> &'static str {
++    match direction {
++        Direction::North => "north",
++        Direction::East => "east",
++        Direction::South => "south",
++        Direction::West => "west",
++    }
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -95,14 +95,21 @@
+-            && let Ok(completed) =
+-                super::move_progress_experiment::without_move_progress_guard(|| {
+-                    search_inner(
+-                        observation,
+-                        scene,
+-                        execution_tick,
+-                        false,
+-                        false,
+-                        &mut cache,
+-                        &mut terrain,
+-                        work,
+-                        &mut diagnostics,
+-                    )
+-                })
++            && let Ok(completed) = super::ordinary_root_development::with_accepted_renewal(
++                observation,
++                scene,
++                continuation,
++                proposal.expect("accepted renewal was gated above"),
++                || {
++                    super::move_progress_experiment::without_move_progress_guard(|| {
++                        search_inner(
++                            observation,
++                            scene,
++                            execution_tick,
++                            false,
++                            false,
++                            &mut cache,
++                            &mut terrain,
++                            work,
++                            &mut diagnostics,
++                        )
++                    })
++                },
++            )
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -81,0 +82 @@
++#[cfg(test)] #[path = "cpu_challenger_league_ordinary_root_development_tests.rs"] mod ordinary_root_development_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -5 +5,2 @@
+-    with_move_progress_experiment, with_rival_stop_plant_experiment,
++    with_move_progress_experiment, with_ordinary_root_development,
++    with_rival_stop_plant_experiment,
+@@ -30,0 +32,21 @@
++macro_rules! treatment_map_test {
++    ($(($name:ident, $seed:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in ordinary-root 96-case assessment partition"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, run_treatment_case);
++        }
++    )+};
++}
++
++treatment_map_test!(
++    (selected_ordinary_root_assessment_map_11, 11),
++    (selected_ordinary_root_assessment_map_17, 17),
++    (selected_ordinary_root_assessment_map_23, 23),
++    (selected_ordinary_root_assessment_map_29, 29),
++    (selected_ordinary_root_assessment_map_31, 31),
++    (selected_ordinary_root_assessment_map_37, 37),
++    (selected_ordinary_root_assessment_map_41, 41),
++    (selected_ordinary_root_assessment_map_43, 43),
++);
++
+@@ -31,0 +54,15 @@
++    let (report, lateral) = run_strongest(case);
++    emit(report, lateral, None);
++}
++
++fn run_treatment_case(case: LeagueCase) {
++    let ((report, lateral), ordinary) = with_ordinary_root_development(|| run_strongest(case));
++    emit(report, lateral, Some(serde_json::json!(ordinary)));
++}
++
++fn run_strongest(
++    case: LeagueCase,
++) -> (
++    super::LeagueReport,
++    grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary,
++) {
+@@ -46,0 +84,8 @@
++    (report, lateral)
++}
++
++fn emit(
++    report: super::LeagueReport,
++    lateral: grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary,
++    ordinary: Option<serde_json::Value>,
++) {
+@@ -63,0 +109 @@
++            "ordinaryRoot": ordinary,
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_development_tests.rs
+@@ -0,0 +1,329 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++        with_frontier_late_turn_filter, with_lateral_recovery_development,
++        with_move_progress_experiment, with_ordinary_root_development,
++        with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map23_stall_tests::{WaitWitnessRow, capture_waits},
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    label: &'static str,
++    arena: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    expected_control: Option<&'static str>,
++}
++
++const CASES: [FrozenCase; 7] = [
++    FrozenCase {
++        label: "MAP23_ONE_STANDARD62",
++        arena: 23,
++        seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++        expected_control: Some("e4c1d16a93b46fb9"),
++    },
++    FrozenCase {
++        label: "MAP23_ONE_HARD70",
++        arena: 23,
++        seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        expected_control: Some("f4d06c3492751e1b"),
++    },
++    FrozenCase {
++        label: "MAP17_ONE_HARD70",
++        arena: 17,
++        seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        expected_control: None,
++    },
++    FrozenCase {
++        label: "MAP17_TWO_HARD70",
++        arena: 17,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++        expected_control: None,
++    },
++    FrozenCase {
++        label: "MAP17_ONE_REACTIVE",
++        arena: 17,
++        seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        expected_control: Some("8f195ef0c6cfa144"),
++    },
++    FrozenCase {
++        label: "MAP17_TWO_REACTIVE",
++        arena: 17,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++        expected_control: Some("760af652710904bf"),
++    },
++    FrozenCase {
++        label: "MAP17_TWO_STANDARD62",
++        arena: 17,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        expected_control: Some("16872d1df559b8bd"),
++    },
++];
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<CommandWitness>,
++    waits: Vec<WaitWitnessRow>,
++}
++
++#[test]
++#[ignore = "opt-in fixed ordinary-root fallback seven-case development"]
++fn selected_ordinary_root_development_seven_cases() {
++    for frozen in CASES {
++        compare(frozen);
++    }
++}
++
++fn compare(frozen: FrozenCase) {
++    let control = strongest(|| capture(fixed_case(frozen)));
++    let (treatment, summary) =
++        strongest(|| with_ordinary_root_development(|| capture(fixed_case(frozen))));
++    assert_report(&control);
++    assert_report(&treatment);
++    if let Some(expected) = frozen.expected_control {
++        assert_eq!(
++            control.report.physical_subset_fingerprint, expected,
++            "{} control",
++            frozen.label
++        );
++    }
++    assert_safety(frozen, &control, &treatment);
++    if frozen.arena == 23 {
++        assert!(
++            summary.selected > 0,
++            "{} has no productive selection: {summary:?}",
++            frozen.label
++        );
++        assert_ne!(
++            control.report.physical_subset_fingerprint,
++            treatment.report.physical_subset_fingerprint,
++            "{} did not change",
++            frozen.label
++        );
++    }
++    if frozen.label == "MAP17_TWO_STANDARD62" {
++        assert_eq!(control.report.round_result.as_deref(), Some("Winner(Two)"));
++        assert_eq!(
++            treatment.report.round_result.as_deref(),
++            Some("Winner(Two)")
++        );
++    }
++    if let Some(first) = summary.first_selected {
++        assert_eq!(
++            first
++                .end_offset
++                .zip(first.switch_offset)
++                .map(|(end, switch)| end - switch),
++            Some(60)
++        );
++        assert_eq!(first.branches, 6);
++        assert!(first.minimum_demolition.is_some_and(|minimum| minimum > 0));
++        assert!(first.score.is_some());
++        assert_prefix(&control, &treatment, first.execution_tick);
++    }
++    println!(
++        "GRENADIERS_CPU_ORDINARY_ROOT_DEVELOPMENT={}",
++        serde_json::json!({
++            "case":{"label":frozen.label,"arenaSeed":frozen.arena,
++                "focalSeat":super::seat_name(frozen.seat),"simulationSeed":101,
++                "focalSeed":47,"referenceSeed":31,
++                "referenceIdentity":frozen.reference.identity()},
++            "control":compact(&control),"treatment":compact(&treatment),"development":summary,
++        })
++    );
++}
++
++fn strongest<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_chain_recovery_development(|| {
++                        with_lateral_recovery_development(operation).0
++                    })
++                    .0
++                })
++                .0
++            })
++            .0
++        })
++        .0
++    })
++}
++
++fn capture(case: LeagueCase) -> Captured {
++    let (((report, native), commands), waits) = capture_waits(case.focal_seat, || {
++        capture_commands(case.focal_seat, false, || {
++            map41_survival_capture::capture(case.focal_seat, || {
++                run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++            })
++        })
++    });
++    Captured {
++        report: report.expect("ordinary-root replay"),
++        native,
++        commands,
++        waits,
++    }
++}
++
++fn fixed_case(frozen: FrozenCase) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == frozen.arena
++                && case.focal_seat == frozen.seat
++                && case.simulation_seed == 101
++                && case.reference == frozen.reference
++        })
++        .expect("frozen ordinary-root case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_report(captured: &Captured) {
++    let report = &captured.report;
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(captured.native.steps.len() as u64, report.running_updates);
++    assert_eq!(captured.waits.len() as u64, report.running_updates);
++    assert_eq!(
++        captured.commands.len() as u64,
++        report.sides[report_focal(report)].decisions
++    );
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++}
++
++fn assert_safety(frozen: FrozenCase, control: &Captured, treatment: &Captured) {
++    let focal = super::seat_name(frozen.seat);
++    let focal_win = format!(
++        "Winner({})",
++        if frozen.seat == SeatId::One {
++            "One"
++        } else {
++            "Two"
++        }
++    );
++    let rival_win = format!(
++        "Winner({})",
++        if frozen.seat == SeatId::One {
++            "Two"
++        } else {
++            "One"
++        }
++    );
++    assert_ne!(
++        treatment.report.round_result.as_deref(),
++        Some(rival_win.as_str()),
++        "{} creates a focal loss",
++        frozen.label
++    );
++    if control.report.round_result.as_deref() == Some(focal_win.as_str()) {
++        assert_eq!(
++            treatment.report.round_result.as_deref(),
++            Some(focal_win.as_str()),
++            "{} loses a current win",
++            frozen.label
++        );
++    }
++    let control_alive = control.native.steps.last().unwrap().actors[frozen.seat.index()].alive;
++    let treatment_alive = treatment.native.steps.last().unwrap().actors[frozen.seat.index()].alive;
++    assert!(
++        !control_alive || treatment_alive,
++        "{} creates a new focal death",
++        frozen.label
++    );
++    let old = control.report.sides[frozen.seat.index()]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    let new = treatment.report.sides[frozen.seat.index()]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    assert!(
++        new <= old.saturating_add(old / 5),
++        "{} stall regression: {old} -> {new} ({focal})",
++        frozen.label
++    );
++}
++
++fn assert_prefix(control: &Captured, treatment: &Captured, execution_tick: u64) {
++    assert_eq!(
++        control
++            .native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution_tick)
++            .collect::<Vec<_>>(),
++        treatment
++            .native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution_tick)
++            .collect::<Vec<_>>(),
++    );
++    let prefix = |native: &Map41SurvivalCapture| {
++        native
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick + 1 < execution_tick)
++            .map(|input| (input.drained_at_tick, input.kind, input.movement.clone()))
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(prefix(&control.native), prefix(&treatment.native));
++}
++
++fn compact(captured: &Captured) -> serde_json::Value {
++    let report = &captured.report;
++    let focal = report_focal(report);
++    let metrics = report.sides[focal].finite_wait_metrics.as_ref().unwrap();
++    serde_json::json!({"fingerprint":report.physical_subset_fingerprint,
++        "result":report.round_result,"runningUpdates":report.running_updates,
++        "stationary":metrics.non_exempt_stationary_updates,
++        "longestStationary":metrics.longest_non_exempt_stationary_span,
++        "bombs":report.sides[focal].bombs_placed,"pickups":report.sides[focal].pickups,
++        "decisions":report.sides[focal].decisions})
++}
++
++fn report_focal(report: &LeagueReport) -> usize {
++    if report.focal_seat == "one" { 0 } else { 1 }
++}

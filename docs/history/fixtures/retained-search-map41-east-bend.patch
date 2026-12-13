@@ -1,0 +1,295 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/map41_east_bend_probe.rs
+@@ -0,0 +1,129 @@
++use std::cell::RefCell;
++
++use serde::Serialize;
++
++use crate::game::{Direction, EntityId, Position, SeatId, Tick};
++
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++use super::{EscapeContinuation, pair::MovementOrder};
++
++const EXECUTION: Tick = Tick(4_123);
++
++#[derive(Clone, Copy, Debug, Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct Map41EastBendProbe {
++    pub selected: bool,
++    pub root: Option<&'static str>,
++    pub ordinary_turn: Option<&'static str>,
++    pub alternate_turn: Option<&'static str>,
++    pub switch_offset: Option<u8>,
++    pub end_offset: Option<u8>,
++    pub first_exit_own_first: Option<u64>,
++    pub first_exit_rival_first: Option<u64>,
++}
++
++pub(super) fn observe_step(
++    continuation: EscapeContinuation,
++    order: MovementOrder,
++    tick: Tick,
++    position: Position,
++) {
++    if continuation.root != Direction::North
++        || continuation.turn != Direction::East
++        || continuation.started_at != EXECUTION
++        || position.cell()
++            == (Position {
++                x: 11_776,
++                y: 2_752,
++            })
++            .cell()
++    {
++        return;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(witness) = state.as_mut().filter(|witness| witness.selected) else {
++            return;
++        };
++        let first = match order {
++            MovementOrder::OwnFirst => &mut witness.first_exit_own_first,
++            MovementOrder::RivalFirst => &mut witness.first_exit_rival_first,
++        };
++        first.get_or_insert(tick.0);
++    });
++}
++
++thread_local! {
++    static STATE: RefCell<Option<Map41EastBendProbe>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_map41_east_bend_probe<T>(operation: impl FnOnce() -> T) -> (T, Map41EastBendProbe) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "Map-41 east-bend probe cannot nest"
++        );
++        *state.borrow_mut() = Some(Map41EastBendProbe::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().expect("active east-bend probe"));
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn select(
++    scene: &TacticalScene,
++    root: Direction,
++    ordinary: Option<BendProgram>,
++) -> Option<BendProgram> {
++    let Some(mut bend) = ordinary else {
++        return None;
++    };
++    if scene.tick != Tick(EXECUTION.0 - 1)
++        || scene.own.id != EntityId(1)
++        || scene.own.seat != SeatId::One
++        || scene.own.position
++            != (Position {
++                x: 11_776,
++                y: 2_752,
++            })
++        || root != Direction::North
++        || !super::timed_west_contact_recovery_probe::is_collecting(EXECUTION)
++    {
++        return Some(bend);
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(witness) = state.as_mut() else {
++            return;
++        };
++        assert!(!witness.selected, "Map-41 alternate bend selected twice");
++        witness.selected = true;
++        witness.root = Some(direction(root));
++        witness.ordinary_turn = Some(direction(bend.turn));
++        bend.turn = Direction::East;
++        witness.alternate_turn = Some(direction(bend.turn));
++        witness.switch_offset = Some(bend.switch_offset);
++        witness.end_offset = Some(bend.end_offset);
++    });
++    Some(bend)
++}
++
++const fn direction(value: Direction) -> &'static str {
++    match value {
++        Direction::North => "north",
++        Direction::East => "east",
++        Direction::South => "south",
++        Direction::West => "west",
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -30,0 +31 @@
++mod map41_east_bend_probe;
+@@ -112,0 +114,2 @@
++#[doc(hidden)]
++pub use map41_east_bend_probe::{Map41EastBendProbe, with_map41_east_bend_probe};
+--- a/core/src/cpu/experimental/program.rs
++++ b/core/src/cpu/experimental/program.rs
+@@ -124 +124 @@
+-    Ok(Some(BendProgram {
++    let ordinary = BendProgram {
+@@ -129 +129,6 @@
+-    }))
++    };
++    Ok(super::map41_east_bend_probe::select(
++        scene,
++        root,
++        Some(ordinary),
++    ))
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -334,0 +335 @@
++        super::map41_east_bend_probe::observe_step(continuation, order, tick, duel.own.position);
+--- a/core/src/cpu/experimental/timed_west_contact_recovery_probe.rs
++++ b/core/src/cpu/experimental/timed_west_contact_recovery_probe.rs
+@@ -244,0 +245,9 @@
++pub(super) fn is_collecting(execution: Tick) -> bool {
++    CAPTURE.with(|capture| {
++        capture
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.execution == execution && state.collecting)
++    })
++}
++
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_east_bend_tests.rs
+@@ -0,0 +1,119 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        capture_lateral_candidates_at, with_frontier_lane_preference, with_map41_east_bend_probe,
++        with_timed_west_contact_recovery_probe_at,
++    },
++    game::{SeatId, Tick},
++};
++
++use super::*;
++
++const EXECUTION: Tick = Tick(4_123);
++const RETIRE_AT: u64 = 4_279;
++
++#[test]
++#[ignore = "read-only Map-41 North-to-East alternate bend probe"]
++fn selected_map41_north_east_bend_probe() {
++    let case = LeagueCase {
++        label: "map41-north-east-bend-probe",
++        arena_seed: 41,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let ((baseline, baseline_trace), baseline_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let (((((active, trace), preference), recovery), lateral), bend) =
++        with_map41_east_bend_probe(|| {
++            capture_lateral_candidates_at(EXECUTION, || {
++                with_timed_west_contact_recovery_probe_at(EXECUTION, || {
++                    with_frontier_lane_preference(|| evaluate(case))
++                })
++            })
++        });
++    let recovery = recovery.expect("execution-4123 retained contact reached");
++    assert_eq!(baseline.physical_subset_fingerprint, "ce3eebcb170a6181");
++    assert_eq!(active.physical_subset_fingerprint, "ce3eebcb170a6181");
++    assert_eq!(
++        (baseline.running_updates, active.running_updates),
++        (10_800, 10_800)
++    );
++    assert_eq!(active.round_result, baseline.round_result);
++    assert!(active.shadow_exact && active.replay_exact);
++    assert_eq!(baseline_trace.steps, trace.steps);
++    assert_eq!(baseline_trace.inputs, trace.inputs);
++    assert_eq!(baseline_preference.selected, preference.selected);
++    assert_eq!(baseline_preference.geometry_work, preference.geometry_work);
++    assert_eq!(
++        baseline.sides[0].controller_work,
++        active.sides[0].controller_work
++    );
++    assert!(bend.selected);
++    assert_eq!(bend.root, Some("north"));
++    assert_eq!(bend.ordinary_turn, Some("west"));
++    assert_eq!(bend.alternate_turn, Some("east"));
++    assert_eq!((bend.switch_offset, bend.end_offset), (Some(24), Some(60)));
++    assert_eq!(
++        (bend.first_exit_own_first, bend.first_exit_rival_first),
++        (Some(4_136), Some(4_136))
++    );
++    assert_eq!(recovery.original, "Direction(South)");
++    assert_eq!(recovery.original_retire_at, 4_258);
++    assert!(recovery.original_work + recovery.audit_work <= 65_536);
++    let snapshot = lateral
++        .snapshots
++        .iter()
++        .find(|snapshot| snapshot.execution_tick == EXECUTION.0)
++        .expect("execution-4123 cardinal search captured");
++    assert_eq!(snapshot.anchor_retire_at, RETIRE_AT);
++    let ordinary_north = snapshot
++        .roots
++        .iter()
++        .find(|root| root.root == "north")
++        .expect("ordinary North-to-West attempt captured");
++    assert_eq!(ordinary_north.stationary_displacement_completed, Some(true));
++    assert_eq!(ordinary_north.branches.len(), 1);
++    assert!(!ordinary_north.branches[0].full_horizon_completed);
++    let north_east = recovery
++        .candidates
++        .iter()
++        .find(|candidate| candidate.root == "North" && candidate.turn == "East");
++    let steps = trace
++        .steps
++        .iter()
++        .filter(|step| (EXECUTION.0 - 3..=RETIRE_AT + 3).contains(&step.tick))
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP41_EAST_BEND={}",
++        json!({
++            "fingerprint": active.physical_subset_fingerprint,
++            "result": active.round_result, "runningUpdates": active.running_updates,
++            "bendProbe": bend, "recoveryProbe": recovery,
++            "northEast": north_east, "cardinalRecovery": snapshot,
++            "steps": steps, "rivalPlantsModeled": false,
++            "shadowExact": active.shadow_exact, "replayExact": active.replay_exact,
++        })
++    );
++    let north_east = north_east.expect("North-to-East alternate completed");
++    assert_eq!(
++        (
++            north_east.switch_at,
++            north_east.end_at,
++            north_east.retire_at
++        ),
++        (4_147, 4_280, RETIRE_AT)
++    );
++    assert_eq!(north_east.score, [0, 0, 0, 0, 153, -6_336]);
++    assert!(north_east.branches.iter().all(|branch| {
++        branch.different_tile
++            && branch.endpoint_position == [14_016, 1_536]
++            && branch.endpoint_cell == Some([13, 1])
++            && !branch.win
++            && branch.demolition == 0
++            && branch.upgrade == 0
++    }));
++    assert_eq!(
++        (recovery.original_work, recovery.audit_work),
++        (5_518, 34_030)
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -273,0 +274,2 @@
++#[path = "cpu_challenger_league_map41_east_bend_tests.rs"]
++mod map41_east_bend_tests;

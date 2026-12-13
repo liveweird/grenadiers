@@ -171,7 +171,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     repetitions than between modes. The [matched map-11 sample](docs/history/cpu-matched-resource-2026-12-13.md)
     adds native Hard70 to the comparison. The three modes share the executable,
     schedule conditions and update count. Production worker load and numerical
-    acceptance remain open.
+    acceptance remain open. The [paired map-37 sample](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#elapsed-time-in-the-map-37-hard70-match)
+    records a 47.69 ms paired median reduction in Search intake and planning
+    under early demolition rejection, with identical match behavior.
     Monitor the high strategic-refusal rate
     against Search using the new reason counters; changes require a distinct frozen identity.
     Authentic-only

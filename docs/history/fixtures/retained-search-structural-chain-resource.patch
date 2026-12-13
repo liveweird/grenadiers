@@ -1,0 +1,77 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_chain_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_chain_recovery_development_tests.rs
+@@ -7,2 +7,6 @@
+-
+-use super::{LeagueCase, move_progress_development_tests, run, seat_name};
++use grenadiers_core::game::SeatId;
++
++use super::{
++    Focal, LeagueCase, ReferenceProfile, cases::development_cases, move_progress_development_tests,
++    run, seat_name,
++};
+@@ -37,0 +42,12 @@
++
++#[test]
++#[ignore = "fixed map-37 structural chain resource arm"]
++fn selected_structural_chain_resource_structural_map_37() {
++    run_resource_arm(FrontierLateTurnFilterArm::Structural, "structural");
++}
++
++#[test]
++#[ignore = "fixed map-37 structural-cost chain resource arm"]
++fn selected_structural_chain_resource_structural_cost_map_37() {
++    run_resource_arm(FrontierLateTurnFilterArm::StructuralCost, "structural-cost");
++}
+@@ -143,0 +160,52 @@
++
++fn run_resource_arm(arm: FrontierLateTurnFilterArm, label: &'static str) {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 37
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.reference == ReferenceProfile::Hard70
++                && case.simulation_seed == 101
++        })
++        .expect("fixed map-37 Search-vs-Hard70 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    let ((((report, recovery), connectivity), late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(arm, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            run(case, super::LEAGUE_UPDATE_CAP).expect("fixed resource case")
++                        })
++                    })
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(report.physical_subset_fingerprint, "ca7cae5020aea2c1");
++    assert_eq!(recovery.selected, 0);
++    let recovery = serde_json::json!({
++        "attempted": recovery.attempted, "eligible": recovery.eligible,
++        "scenarioBuilt": recovery.scenario_built, "threatMatched": recovery.threat_matched,
++        "completed": recovery.completed, "selected": recovery.selected,
++        "ineligible": recovery.ineligible, "scenarioRejected": recovery.scenario_rejected,
++        "threatAbsent": recovery.threat_absent, "searchRejected": recovery.search_rejected,
++        "workExhausted": recovery.work_exhausted,
++        "extraPlanningWork": recovery.extra_planning_work,
++    });
++    println!(
++        "GRENADIERS_CPU_STRUCTURAL_CHAIN_RESOURCE={}",
++        serde_json::json!({
++            "arm": label, "report": report,
++            "chainRecovery": recovery,
++            "connectivitySelected": connectivity.selected,
++            "connectivityExtraWork": connectivity.extra_work,
++            "lateTurnWork": late.extra_charged_work,
++            "lateTurnSelected": late.selected,
++            "earlyRejected": late.early_rejected,
++        })
++    );
++}

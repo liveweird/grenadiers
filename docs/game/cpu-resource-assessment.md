@@ -52,7 +52,10 @@ adds frozen Search decisions to that worker topology and measures delivery
 at the next live update. The [controlled application](../history/cpu-applied-search-worker-2026-12-13.md)
 compares ordinary admission on native Search workers against synchronous
 Search with a per-result barrier. The candidate's paced, applied workload
-remains the subject of the runtime acceptance decision.
+remains the subject of the runtime acceptance decision. The [paced Driver experiment](../history/cpu-paced-search-worker-2026-12-13.md)
+samples ordinary Search and Hard70 application on one shared pool during one
+supported two-seat match. Its Driver timing excludes the production owner command
+loop, registry and sockets.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

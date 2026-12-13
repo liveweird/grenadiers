@@ -1,0 +1,2025 @@
+--- a/server/src/game/rooms/cpu/mod.rs
++++ b/server/src/game/rooms/cpu/mod.rs
+@@ -15,0 +16,2 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++pub(in crate::game::rooms) use worker::{SearchShadowJob, SearchShadowReceipt, SearchShadowResult};
+--- a/server/src/game/rooms/cpu/worker.rs
++++ b/server/src/game/rooms/cpu/worker.rs
+@@ -20,43 +20,18 @@
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-enum JobStatus {
+-    Delivered,
+-    Cancelled,
+-    Failed,
+-    Dropped,
+-}
+-
+-#[cfg(test)]
+-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+-pub(in crate::game::rooms) struct PumpReport {
+-    pub(in crate::game::rooms) dequeued: usize,
+-    pub(in crate::game::rooms) delivered: usize,
+-    pub(in crate::game::rooms) cancelled: usize,
+-    pub(in crate::game::rooms) failed: usize,
+-    pub(in crate::game::rooms) dropped: usize,
+-    pub(in crate::game::rooms) work: Vec<u32>,
+-    pub(in crate::game::rooms) planned_intents: Vec<grenadiers_core::cpu::Intent>,
+-    pub(in crate::game::rooms) planned_intents_by_job: Vec<Option<grenadiers_core::cpu::Intent>>,
+-    pub(in crate::game::rooms) planner_times: Vec<std::time::Duration>,
+-}
+-
+-#[cfg(test)]
+-pub(in crate::game::rooms) struct PlanningBasis<'a> {
+-    pub policy: &'a CpuPolicy,
+-    pub observation: &'a Observation,
+-    pub memory: &'a UtilityMemory,
+-    pub hazard_memory: &'a ObservedHazardMemory,
+-    pub settled_stop_tick: Tick,
+-    pub rng: &'a CpuRng,
+-    pub escape_origin: Option<&'a PlantEscapeOrigin>,
+-}
+-
+-#[cfg(test)]
+-pub(in crate::game::rooms) struct PlannedResultWitness<'a> {
+-    pub basis: PlanningBasis<'a>,
+-    pub rng_before: &'a CpuRng,
+-    pub plan: Option<&'a grenadiers_core::cpu::survival::SurvivalPlan>,
+-    pub has_contact: bool,
+-    pub work_spent: u32,
+-    pub rng_draws_before: u64,
+-    pub rng_draws_after: u64,
+-}
++use status::JobStatus;
++
++#[cfg(test)]
++pub(in crate::game::rooms) use test_support::{PlannedResultWitness, PlanningBasis, PumpReport};
++
++#[cfg(all(test, feature = "cpu-experiments"))]
++pub(in crate::game::rooms) use search_shadow::{
++    SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
++};
++
++#[cfg(all(test, feature = "cpu-experiments"))]
++enum QueuedJob {
++    Native(PlanJob),
++    Search(Box<SearchShadowJob>),
++}
++
++#[cfg(not(all(test, feature = "cpu-experiments")))]
++type QueuedJob = PlanJob;
+@@ -116 +91 @@
+-    sender: Mutex<Option<SyncSender<PlanJob>>>,
++    sender: Mutex<Option<SyncSender<QueuedJob>>>,
+@@ -118 +93 @@
+-    _receiver: Arc<Mutex<Receiver<PlanJob>>>,
++    _receiver: Arc<Mutex<Receiver<QueuedJob>>>,
+@@ -189,0 +165,2 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        let job = QueuedJob::Native(job);
+@@ -195,57 +171,0 @@
+-
+-    #[cfg(test)]
+-    pub(in crate::game::rooms) fn pump_for_test(&self, limit: usize) -> PumpReport {
+-        self.pump_for_test_inspecting(limit, |_| {})
+-    }
+-
+-    #[cfg(test)]
+-    pub(in crate::game::rooms) fn pump_for_test_inspecting(
+-        &self,
+-        limit: usize,
+-        mut inspect: impl FnMut(PlanningBasis<'_>),
+-    ) -> PumpReport {
+-        assert!(
+-            self.inner
+-                .workers
+-                .lock()
+-                .unwrap_or_else(|error| error.into_inner())
+-                .is_empty(),
+-            "only a zero-worker planner may be pumped"
+-        );
+-        let mut report = PumpReport::default();
+-        for _ in 0..limit.min(QUEUE_CAPACITY) {
+-            let job = self
+-                .inner
+-                ._receiver
+-                .lock()
+-                .unwrap_or_else(|error| error.into_inner())
+-                .try_recv();
+-            let job = match job {
+-                Ok(job) => job,
+-                Err(
+-                    std::sync::mpsc::TryRecvError::Empty
+-                    | std::sync::mpsc::TryRecvError::Disconnected,
+-                ) => break,
+-            };
+-            inspect(PlanningBasis {
+-                policy: &job.policy,
+-                observation: &job.observation,
+-                memory: &job.memory,
+-                hazard_memory: &job.hazard_memory,
+-                settled_stop_tick: job.settled_stop_tick,
+-                rng: &job.rng,
+-                escape_origin: job.escape_origin.as_ref(),
+-            });
+-            record(&mut report, execute_job(job, true, None));
+-        }
+-        report
+-    }
+-
+-    #[cfg(test)]
+-    pub(in crate::game::rooms) fn trace_for_test(&self) -> PumpReport {
+-        self.inner
+-            .trace
+-            .lock()
+-            .unwrap_or_else(|error| error.into_inner())
+-            .clone()
+-    }
+@@ -255 +175 @@
+-fn worker_loop(receiver: &Arc<Mutex<Receiver<PlanJob>>>) {
++fn worker_loop(receiver: &Arc<Mutex<Receiver<QueuedJob>>>) {
+@@ -269 +189 @@
+-fn worker_loop(receiver: &Arc<Mutex<Receiver<PlanJob>>>, trace: &Arc<Mutex<PumpReport>>) {
++fn worker_loop(receiver: &Arc<Mutex<Receiver<QueuedJob>>>, trace: &Arc<Mutex<PumpReport>>) {
+@@ -278,5 +198,25 @@
+-        let result = execute_job(job, true, None);
+-        record(
+-            &mut trace.lock().unwrap_or_else(|error| error.into_inner()),
+-            result,
+-        );
++        #[cfg(feature = "cpu-experiments")]
++        match job {
++            QueuedJob::Native(job) => {
++                let result = execute_job(job, true, None);
++                record(
++                    &mut trace.lock().unwrap_or_else(|error| error.into_inner()),
++                    result,
++                );
++            }
++            QueuedJob::Search(job) => {
++                let result = search_shadow::execute(*job, std::time::Instant::now());
++                search_shadow::record(
++                    &mut trace.lock().unwrap_or_else(|error| error.into_inner()),
++                    result,
++                );
++            }
++        }
++        #[cfg(not(feature = "cpu-experiments"))]
++        {
++            let result = execute_job(job, true, None);
++            record(
++                &mut trace.lock().unwrap_or_else(|error| error.into_inner()),
++                result,
++            );
++        }
+@@ -394,0 +335,15 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++#[path = "worker_search_shadow.rs"]
++mod search_shadow;
++
++#[cfg(all(test, feature = "cpu-experiments"))]
++#[path = "worker_search_shadow_tests.rs"]
++mod search_shadow_tests;
++
++#[cfg(test)]
++#[path = "worker_test_support.rs"]
++mod test_support;
++
++#[path = "worker_status.rs"]
++mod status;
++
+--- /dev/null
++++ b/server/src/game/rooms/cpu/worker_search_shadow.rs
+@@ -0,0 +1,210 @@
++use std::{
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++        mpsc::SyncSender,
++    },
++    time::Instant,
++};
++
++use grenadiers_core::{
++    cpu::{
++        Observation, WorkBudget,
++        experimental::{
++            Decision, FrontierLateTurnFilterArm, History, MoveProgressExperiment,
++            RivalStopPlantExperiment, decide, with_chain_recovery_development,
++            with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++            with_lateral_recovery_development, with_move_progress_experiment,
++            with_rival_stop_plant_experiment,
++        },
++    },
++    game::{SeatId, Tick},
++};
++
++use super::{CpuPlanner, JobStatus, PumpReport, QueuedJob};
++
++const SEARCH_WORK_ALLOWANCE: u32 = 65_536;
++
++impl CpuPlanner {
++    pub(in crate::game::rooms) fn try_submit_search(&self, job: SearchShadowJob) -> bool {
++        let sender = self
++            .inner
++            .sender
++            .lock()
++            .unwrap_or_else(|error| error.into_inner());
++        let Some(sender) = sender.as_ref() else {
++            return false;
++        };
++        match sender.try_send(QueuedJob::Search(Box::new(job))) {
++            Ok(()) => true,
++            Err(
++                std::sync::mpsc::TrySendError::Full(_)
++                | std::sync::mpsc::TrySendError::Disconnected(_),
++            ) => false,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms) struct SearchShadowReceipt {
++    pub world: grenadiers_core::cpu::WorldId,
++    pub seat: SeatId,
++    pub epoch: u64,
++    pub request_serial: u64,
++    pub observation_tick: Tick,
++    pub expected_execution_tick: Tick,
++    pub receipt_generation: u64,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms) enum SearchShadowJobError {
++    WrongWorld,
++    WrongSeat,
++    WrongObservationTick,
++    InvalidExecutionTick,
++}
++
++pub(in crate::game::rooms) struct SearchShadowJob {
++    receipt: SearchShadowReceipt,
++    observation: Observation,
++    history: History,
++    cancelled: Arc<AtomicBool>,
++    result: SyncSender<SearchShadowResult>,
++    #[cfg(test)]
++    gate: Option<SearchShadowTestGate>,
++}
++
++impl SearchShadowJob {
++    pub(in crate::game::rooms) fn new(
++        receipt: SearchShadowReceipt,
++        observation: Observation,
++        history: &History,
++        cancelled: Arc<AtomicBool>,
++        result: SyncSender<SearchShadowResult>,
++    ) -> Result<Self, SearchShadowJobError> {
++        let parts = observation.parts();
++        if receipt.world != parts.world {
++            return Err(SearchShadowJobError::WrongWorld);
++        }
++        if receipt.seat != parts.recipient {
++            return Err(SearchShadowJobError::WrongSeat);
++        }
++        if receipt.observation_tick != parts.tick {
++            return Err(SearchShadowJobError::WrongObservationTick);
++        }
++        if parts.tick.0.checked_add(1).map(Tick) != Some(receipt.expected_execution_tick) {
++            return Err(SearchShadowJobError::InvalidExecutionTick);
++        }
++        Ok(Self {
++            receipt,
++            observation,
++            history: history.clone(),
++            cancelled,
++            result,
++            #[cfg(test)]
++            gate: None,
++        })
++    }
++
++    #[cfg(test)]
++    pub(super) fn with_test_gate(mut self, gate: SearchShadowTestGate) -> Self {
++        self.gate = Some(gate);
++        self
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms) struct SearchShadowResult {
++    pub receipt: SearchShadowReceipt,
++    pub decision: Decision,
++    pub charged_work: u32,
++    pub dequeued_at: Instant,
++    pub completed_at: Instant,
++}
++
++#[cfg(test)]
++pub(super) struct SearchShadowTestGate {
++    pub dequeued: SyncSender<()>,
++    pub resume: std::sync::mpsc::Receiver<()>,
++}
++
++pub(super) struct SearchExecution {
++    status: JobStatus,
++    work: u32,
++}
++
++pub(super) fn execute(job: SearchShadowJob, dequeued_at: Instant) -> SearchExecution {
++    if job.cancelled.load(Ordering::Acquire) {
++        return cancelled(0);
++    }
++    #[cfg(test)]
++    if let Some(gate) = &job.gate {
++        let _ = gate.dequeued.send(());
++        if gate.resume.recv().is_err() {
++            return cancelled(0);
++        }
++    }
++    if job.cancelled.load(Ordering::Acquire) {
++        return cancelled(0);
++    }
++
++    let mut work = WorkBudget::new(SEARCH_WORK_ALLOWANCE);
++    let (((((decision, _lateral), _chain), _connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(|| {
++                                decide(
++                                    &job.observation,
++                                    &job.history,
++                                    job.receipt.expected_execution_tick,
++                                    &mut work,
++                                )
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    let completed_at = Instant::now();
++    if job.cancelled.load(Ordering::Acquire) {
++        return cancelled(work.spent());
++    }
++    let result = SearchShadowResult {
++        receipt: job.receipt,
++        decision,
++        charged_work: work.spent(),
++        dequeued_at,
++        completed_at,
++    };
++    let status = if job.result.try_send(result).is_ok() {
++        JobStatus::Delivered
++    } else {
++        JobStatus::Dropped
++    };
++    SearchExecution {
++        status,
++        work: work.spent(),
++    }
++}
++
++fn cancelled(work: u32) -> SearchExecution {
++    SearchExecution {
++        status: JobStatus::Cancelled,
++        work,
++    }
++}
++
++#[cfg(test)]
++pub(super) fn record(report: &mut PumpReport, result: SearchExecution) {
++    report.search_dequeued += 1;
++    match result.status {
++        JobStatus::Delivered => report.search_delivered += 1,
++        JobStatus::Cancelled => report.search_cancelled += 1,
++        JobStatus::Failed => report.search_failed += 1,
++        JobStatus::Dropped => report.search_dropped += 1,
++    }
++    report.search_work.push(result.work);
++}
+--- /dev/null
++++ b/server/src/game/rooms/cpu/worker_search_shadow_tests.rs
+@@ -0,0 +1,313 @@
++use std::sync::{
++    Arc,
++    atomic::{AtomicBool, Ordering},
++    mpsc::sync_channel,
++};
++use std::time::Duration;
++
++use grenadiers_core::{
++    cpu::{
++        MemoryKey, Observation, WorkBudget,
++        experimental::{
++            Decision, FrontierLateTurnFilterArm, History, MoveProgressExperiment,
++            RivalStopPlantExperiment, decide, with_chain_recovery_development,
++            with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++            with_lateral_recovery_development, with_move_progress_experiment,
++            with_rival_stop_plant_experiment,
++        },
++    },
++    game::{SeatId, Tick},
++};
++
++use super::search_shadow::{
++    SearchShadowJob, SearchShadowJobError, SearchShadowReceipt, SearchShadowTestGate,
++};
++use super::{CpuPlanner, QUEUE_CAPACITY};
++
++fn fixture() -> (Observation, History, SearchShadowReceipt) {
++    let observation = super::super::tests::observation();
++    let parts = observation.parts();
++    let history = History::new(MemoryKey {
++        world: parts.world,
++        cpu_seat: parts.recipient,
++    });
++    let receipt = SearchShadowReceipt {
++        world: parts.world,
++        seat: parts.recipient,
++        epoch: 11,
++        request_serial: 17,
++        observation_tick: parts.tick,
++        expected_execution_tick: Tick(parts.tick.0 + 1),
++        receipt_generation: 23,
++    };
++    (observation, history, receipt)
++}
++
++fn job(
++    observation: Observation,
++    history: &History,
++    receipt: SearchShadowReceipt,
++    cancelled: Arc<AtomicBool>,
++    result: std::sync::mpsc::SyncSender<super::search_shadow::SearchShadowResult>,
++) -> SearchShadowJob {
++    SearchShadowJob::new(receipt, observation, history, cancelled, result)
++        .expect("valid Search shadow job")
++}
++
++fn exact_decision(observation: &Observation, history: &History, tick: Tick) -> (Decision, u32) {
++    let mut work = WorkBudget::new(65_536);
++    let (((((decision, _lateral), _chain), _connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(|| {
++                                decide(observation, history, tick, &mut work)
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    (decision, work.spent())
++}
++
++#[test]
++fn actual_workers_return_exact_pure_search_result_without_native_trace() {
++    let (observation, history, receipt) = fixture();
++    let original_observation = observation.clone();
++    let original_history = history.clone();
++    let (expected, expected_work) =
++        exact_decision(&observation, &history, receipt.expected_execution_tick);
++    let planner = CpuPlanner::new().expect("workers");
++    let (sender, receiver) = sync_channel(1);
++
++    assert!(planner.try_submit_search(job(
++        observation,
++        &history,
++        receipt,
++        Arc::new(AtomicBool::new(false)),
++        sender,
++    )));
++    let result = receiver.recv().expect("worker result");
++    assert_eq!(result.receipt, receipt);
++    assert_eq!(result.decision, expected);
++    assert_eq!(result.charged_work, expected_work);
++    assert!(result.completed_at >= result.dequeued_at);
++    assert_eq!(history, original_history);
++    assert_eq!(
++        original_observation.parts(),
++        super::super::tests::observation().parts()
++    );
++
++    let trace = planner.join_and_trace_for_test();
++    assert_eq!(trace.search_dequeued, 1);
++    assert_eq!(trace.search_delivered, 1);
++    assert_eq!(trace.search_work, vec![expected_work]);
++    assert_eq!(trace.dequeued, 0);
++    assert!(trace.planned_intents.is_empty());
++}
++
++#[test]
++fn queued_cancellation_is_pumped_without_planning_or_delivery() {
++    let (observation, history, receipt) = fixture();
++    let planner = CpuPlanner::without_workers();
++    let cancelled = Arc::new(AtomicBool::new(true));
++    let (sender, receiver) = sync_channel(1);
++    assert!(planner.try_submit_search(job(observation, &history, receipt, cancelled, sender,)));
++
++    let report = planner.pump_for_test(1);
++    assert_eq!(report.search_cancelled, 1);
++    assert_eq!(report.search_work, vec![0]);
++    assert!(receiver.try_recv().is_err());
++    assert_eq!(report.dequeued, 0);
++}
++
++#[test]
++fn in_flight_cancellation_after_dequeue_suppresses_result() {
++    let (observation, history, receipt) = fixture();
++    let planner = CpuPlanner::new().expect("workers");
++    let cancelled = Arc::new(AtomicBool::new(false));
++    let (sender, receiver) = sync_channel(1);
++    let (dequeued_sender, dequeued_receiver) = sync_channel(0);
++    let (resume_sender, resume_receiver) = sync_channel(0);
++    let gated = job(
++        observation,
++        &history,
++        receipt,
++        Arc::clone(&cancelled),
++        sender,
++    )
++    .with_test_gate(SearchShadowTestGate {
++        dequeued: dequeued_sender,
++        resume: resume_receiver,
++    });
++    assert!(planner.try_submit_search(gated));
++    dequeued_receiver.recv().expect("dequeued barrier");
++    cancelled.store(true, Ordering::Release);
++    resume_sender.send(()).expect("release worker");
++
++    let report = planner.join_and_trace_for_test();
++    assert_eq!(report.search_cancelled, 1);
++    assert_eq!(report.search_work, vec![0]);
++    assert!(receiver.try_recv().is_err());
++}
++
++#[test]
++fn two_workers_dequeue_independently_while_one_search_is_gated() {
++    let (observation, history, receipt) = fixture();
++    let planner = CpuPlanner::new().expect("workers");
++    let (first_result_sender, first_result_receiver) = sync_channel(1);
++    let (second_result_sender, second_result_receiver) = sync_channel(1);
++    let (first_dequeued_sender, first_dequeued_receiver) = sync_channel(0);
++    let (first_resume_sender, first_resume_receiver) = sync_channel(0);
++    let (second_dequeued_sender, second_dequeued_receiver) = sync_channel(0);
++    let (second_resume_sender, second_resume_receiver) = sync_channel(0);
++    let cancellation = Arc::new(AtomicBool::new(false));
++
++    let first = job(
++        observation.clone(),
++        &history,
++        receipt,
++        Arc::clone(&cancellation),
++        first_result_sender,
++    )
++    .with_test_gate(SearchShadowTestGate {
++        dequeued: first_dequeued_sender,
++        resume: first_resume_receiver,
++    });
++    assert!(planner.try_submit_search(first));
++    first_dequeued_receiver
++        .recv()
++        .expect("first worker dequeued");
++
++    let mut second_receipt = receipt;
++    second_receipt.request_serial += 1;
++    let second = job(
++        observation,
++        &history,
++        second_receipt,
++        cancellation,
++        second_result_sender,
++    )
++    .with_test_gate(SearchShadowTestGate {
++        dequeued: second_dequeued_sender,
++        resume: second_resume_receiver,
++    });
++    assert!(planner.try_submit_search(second));
++    if second_dequeued_receiver
++        .recv_timeout(Duration::from_secs(1))
++        .is_err()
++    {
++        let _ = first_resume_sender.send(());
++        panic!("second worker did not dequeue independently");
++    }
++    first_resume_sender.send(()).expect("release first worker");
++    second_resume_sender
++        .send(())
++        .expect("release second worker");
++    assert_eq!(
++        first_result_receiver.recv().expect("first result").receipt,
++        receipt
++    );
++    assert_eq!(
++        second_result_receiver
++            .recv()
++            .expect("second result")
++            .receipt,
++        second_receipt
++    );
++    let report = planner.join_and_trace_for_test();
++    assert_eq!(report.search_dequeued, 2);
++    assert_eq!(report.search_delivered, 2);
++}
++
++#[test]
++fn search_jobs_obey_the_shared_bounded_queue() {
++    let (observation, history, receipt) = fixture();
++    let planner = CpuPlanner::without_workers();
++    let cancelled = Arc::new(AtomicBool::new(false));
++    let mut receivers = Vec::new();
++    for serial in 0..QUEUE_CAPACITY {
++        let (sender, receiver) = sync_channel(1);
++        receivers.push(receiver);
++        let mut next = receipt;
++        next.request_serial = serial as u64;
++        assert!(planner.try_submit_search(job(
++            observation.clone(),
++            &history,
++            next,
++            Arc::clone(&cancelled),
++            sender,
++        )));
++    }
++    let (sender, receiver) = sync_channel(1);
++    receivers.push(receiver);
++    assert!(!planner.try_submit_search(job(observation, &history, receipt, cancelled, sender,)));
++}
++
++#[test]
++fn closed_result_channel_is_reported_as_search_drop_without_scope_leakage() {
++    let (observation, history, receipt) = fixture();
++    let mut before_work = WorkBudget::new(65_536);
++    let before = decide(
++        &observation,
++        &history,
++        receipt.expected_execution_tick,
++        &mut before_work,
++    );
++    let planner = CpuPlanner::without_workers();
++    let (sender, receiver) = sync_channel(1);
++    drop(receiver);
++    assert!(planner.try_submit_search(job(
++        observation.clone(),
++        &history,
++        receipt,
++        Arc::new(AtomicBool::new(false)),
++        sender,
++    )));
++    let report = planner.pump_for_test(1);
++    assert_eq!(report.search_dropped, 1);
++    assert_eq!(report.dequeued, 0);
++
++    let mut after_work = WorkBudget::new(65_536);
++    let after = decide(
++        &observation,
++        &history,
++        receipt.expected_execution_tick,
++        &mut after_work,
++    );
++    assert_eq!(after, before);
++    assert_eq!(after_work.spent(), before_work.spent());
++}
++
++#[test]
++fn constructor_rejects_receipts_that_are_not_exactly_bound() {
++    let (observation, history, receipt) = fixture();
++    let make = |receipt| {
++        let (sender, _receiver) = sync_channel(1);
++        SearchShadowJob::new(
++            receipt,
++            observation.clone(),
++            &history,
++            Arc::new(AtomicBool::new(false)),
++            sender,
++        )
++    };
++    let mut wrong = receipt;
++    wrong.seat = SeatId::One;
++    assert!(matches!(make(wrong), Err(SearchShadowJobError::WrongSeat)));
++    wrong = receipt;
++    wrong.observation_tick = Tick(receipt.observation_tick.0 + 1);
++    assert!(matches!(
++        make(wrong),
++        Err(SearchShadowJobError::WrongObservationTick)
++    ));
++    wrong = receipt;
++    wrong.expected_execution_tick = receipt.observation_tick;
++    assert!(matches!(
++        make(wrong),
++        Err(SearchShadowJobError::InvalidExecutionTick)
++    ));
++}
+--- /dev/null
++++ b/server/src/game/rooms/cpu/worker_status.rs
+@@ -0,0 +1,7 @@
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum JobStatus {
++    Delivered,
++    Cancelled,
++    Failed,
++    Dropped,
++}
+--- /dev/null
++++ b/server/src/game/rooms/cpu/worker_test_support.rs
+@@ -0,0 +1,136 @@
++use grenadiers_core::{
++    cpu::{
++        CpuRng, Intent, Observation,
++        forecast::ObservedHazardMemory,
++        policy::UtilityMemory,
++        survival::{PlantEscapeOrigin, SurvivalPlan},
++    },
++    game::Tick,
++    room::CpuPolicy,
++};
++
++use super::{CpuPlanner, QUEUE_CAPACITY, execute_job, record};
++
++impl CpuPlanner {
++    pub(in crate::game::rooms) fn pump_for_test(&self, limit: usize) -> PumpReport {
++        self.pump_for_test_inspecting(limit, |_| {})
++    }
++
++    pub(in crate::game::rooms) fn pump_for_test_inspecting(
++        &self,
++        limit: usize,
++        mut inspect: impl FnMut(PlanningBasis<'_>),
++    ) -> PumpReport {
++        assert!(
++            self.inner
++                .workers
++                .lock()
++                .unwrap_or_else(|error| error.into_inner())
++                .is_empty(),
++            "only a zero-worker planner may be pumped"
++        );
++        let mut report = PumpReport::default();
++        for _ in 0..limit.min(QUEUE_CAPACITY) {
++            let job = self
++                .inner
++                ._receiver
++                .lock()
++                .unwrap_or_else(|error| error.into_inner())
++                .try_recv();
++            let job = match job {
++                Ok(job) => job,
++                Err(
++                    std::sync::mpsc::TryRecvError::Empty
++                    | std::sync::mpsc::TryRecvError::Disconnected,
++                ) => break,
++            };
++            #[cfg(feature = "cpu-experiments")]
++            match job {
++                super::QueuedJob::Native(job) => {
++                    inspect_basis(&mut inspect, &job);
++                    record(&mut report, execute_job(job, true, None));
++                }
++                super::QueuedJob::Search(job) => super::search_shadow::record(
++                    &mut report,
++                    super::search_shadow::execute(*job, std::time::Instant::now()),
++                ),
++            }
++            #[cfg(not(feature = "cpu-experiments"))]
++            {
++                inspect_basis(&mut inspect, &job);
++                record(&mut report, execute_job(job, true, None));
++            }
++        }
++        report
++    }
++
++    pub(in crate::game::rooms) fn trace_for_test(&self) -> PumpReport {
++        self.inner
++            .trace
++            .lock()
++            .unwrap_or_else(|error| error.into_inner())
++            .clone()
++    }
++
++    #[cfg(feature = "cpu-experiments")]
++    pub(in crate::game::rooms) fn join_and_trace_for_test(self) -> PumpReport {
++        let mut inner = std::sync::Arc::try_unwrap(self.inner)
++            .unwrap_or_else(|_| panic!("a room still owns the shared CPU planner"));
++        inner.sender.get_mut().unwrap().take();
++        for worker in inner.workers.get_mut().unwrap().drain(..) {
++            worker.join().expect("native CPU worker failed");
++        }
++        inner.trace.lock().unwrap().clone()
++    }
++}
++
++fn inspect_basis(job_inspector: &mut impl FnMut(PlanningBasis<'_>), job: &super::PlanJob) {
++    job_inspector(PlanningBasis {
++        policy: &job.policy,
++        observation: &job.observation,
++        memory: &job.memory,
++        hazard_memory: &job.hazard_memory,
++        settled_stop_tick: job.settled_stop_tick,
++        rng: &job.rng,
++        escape_origin: job.escape_origin.as_ref(),
++    });
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(in crate::game::rooms) struct PumpReport {
++    pub(in crate::game::rooms) dequeued: usize,
++    pub(in crate::game::rooms) delivered: usize,
++    pub(in crate::game::rooms) cancelled: usize,
++    pub(in crate::game::rooms) failed: usize,
++    pub(in crate::game::rooms) dropped: usize,
++    pub(in crate::game::rooms) work: Vec<u32>,
++    pub(in crate::game::rooms) planned_intents: Vec<Intent>,
++    pub(in crate::game::rooms) planned_intents_by_job: Vec<Option<Intent>>,
++    pub(in crate::game::rooms) planner_times: Vec<std::time::Duration>,
++    pub(in crate::game::rooms) search_dequeued: usize,
++    pub(in crate::game::rooms) search_delivered: usize,
++    pub(in crate::game::rooms) search_cancelled: usize,
++    pub(in crate::game::rooms) search_failed: usize,
++    pub(in crate::game::rooms) search_dropped: usize,
++    pub(in crate::game::rooms) search_work: Vec<u32>,
++}
++
++pub(in crate::game::rooms) struct PlanningBasis<'a> {
++    pub policy: &'a CpuPolicy,
++    pub observation: &'a Observation,
++    pub memory: &'a UtilityMemory,
++    pub hazard_memory: &'a ObservedHazardMemory,
++    pub settled_stop_tick: Tick,
++    pub rng: &'a CpuRng,
++    pub escape_origin: Option<&'a PlantEscapeOrigin>,
++}
++
++pub(in crate::game::rooms) struct PlannedResultWitness<'a> {
++    pub basis: PlanningBasis<'a>,
++    pub rng_before: &'a CpuRng,
++    pub plan: Option<&'a SurvivalPlan>,
++    pub has_contact: bool,
++    pub work_spent: u32,
++    pub rng_draws_before: u64,
++    pub rng_draws_after: u64,
++}
+--- a/server/src/game/rooms/cpu/worker_witness.rs
++++ b/server/src/game/rooms/cpu/worker_witness.rs
+@@ -31,0 +32,11 @@
++            #[cfg(feature = "cpu-experiments")]
++            match job {
++                super::QueuedJob::Native(job) => {
++                    record(&mut report, execute_job(job, true, Some(&mut inspect)));
++                }
++                super::QueuedJob::Search(job) => super::search_shadow::record(
++                    &mut report,
++                    super::search_shadow::execute(*job, std::time::Instant::now()),
++                ),
++            }
++            #[cfg(not(feature = "cpu-experiments"))]
+--- a/server/src/game/rooms/roster_owner/cpu_challenger.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger.rs
+@@ -202 +202 @@
+-mod search;
++pub(super) mod search;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -141 +140,0 @@
+-
+@@ -142,0 +142,6 @@
++#[test]
++#[ignore = "bounded fair Search decision snapshot tape"]
++fn selected_search_snapshot_tape_fixture() {
++    let snapshots = super::search::snapshot_tape::selected_supported_snapshot_tape();
++    assert!(!snapshots.is_empty());
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -22,0 +23,4 @@
++
++#[cfg(test)]
++#[path = "cpu_challenger_search_snapshot_tape.rs"]
++pub(in crate::game::rooms::roster_owner) mod snapshot_tape;
+@@ -236,0 +241,8 @@
++        #[cfg(test)]
++        snapshot_tape::record(
++            observation,
++            self.history.as_ref().expect("ingested search history"),
++            execution_tick,
++            decision,
++            work.spent(),
++        );
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search_snapshot_tape.rs
+@@ -0,0 +1,226 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::experimental::{Decision, History, RenewalDiagnostic, SelectionKind, decide},
++    cpu::{Observation, WorkBudget},
++    game::{SeatId, Tick},
++};
++
++use super::PLANNING_WORK_LIMIT;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) enum SearchSnapshotPhase {
++    FreshPlant,
++    RetainedRenewal,
++    Targeted,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) struct SearchSnapshotRequest {
++    pub max_snapshots: usize,
++    pub execution_ticks: Vec<Tick>,
++    pub first_fresh_plant: bool,
++    pub first_retained_renewal: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(in crate::game::rooms::roster_owner) struct SearchDecisionSnapshot {
++    pub phase: SearchSnapshotPhase,
++    pub observation: Observation,
++    pub history: History,
++    pub execution_tick: Tick,
++    pub expected_decision: Decision,
++    pub expected_planning_work: u32,
++}
++
++impl SearchDecisionSnapshot {
++    pub(in crate::game::rooms::roster_owner) fn replay(&self) -> (Decision, u32) {
++        let mut work = WorkBudget::new(PLANNING_WORK_LIMIT);
++        let decision = decide(
++            &self.observation,
++            &self.history,
++            self.execution_tick,
++            &mut work,
++        );
++        (decision, work.spent())
++    }
++}
++
++#[derive(Debug)]
++struct Capture {
++    request: SearchSnapshotRequest,
++    snapshots: Vec<SearchDecisionSnapshot>,
++    fresh_seen: bool,
++    renewal_seen: bool,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++pub(in crate::game::rooms::roster_owner) fn with_search_snapshot_tape<T>(
++    mut request: SearchSnapshotRequest,
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<SearchDecisionSnapshot>) {
++    request.max_snapshots = request.max_snapshots.min(4);
++    request.execution_ticks.sort_unstable();
++    request.execution_ticks.dedup();
++    CAPTURE.with_borrow_mut(|slot| {
++        assert!(slot.is_none(), "Search snapshot capture cannot be nested");
++        *slot = Some(Capture {
++            request,
++            snapshots: Vec::new(),
++            fresh_seen: false,
++            renewal_seen: false,
++        });
++    });
++    let result = operation();
++    let capture = CAPTURE
++        .with_borrow_mut(Option::take)
++        .expect("Search snapshot capture ended");
++    (result, capture.snapshots)
++}
++
++pub(super) fn record(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++    decision: Decision,
++    planning_work: u32,
++) {
++    CAPTURE.with_borrow_mut(|slot| {
++        let Some(capture) = slot else { return };
++        if capture.snapshots.len() >= capture.request.max_snapshots {
++            return;
++        }
++        let targeted = capture
++            .request
++            .execution_ticks
++            .binary_search(&execution_tick)
++            .is_ok();
++        let fresh = capture.request.first_fresh_plant
++            && !capture.fresh_seen
++            && decision
++                .diagnostics
++                .selected
++                .is_some_and(|selected| selected.kind == SelectionKind::FreshTimedPlant);
++        let renewal = capture.request.first_retained_renewal
++            && !capture.renewal_seen
++            && decision.diagnostics.renewal == RenewalDiagnostic::Accepted
++            && decision
++                .diagnostics
++                .selected
++                .is_some_and(|selected| selected.kind == SelectionKind::RetainedEscape);
++        let phase = if targeted {
++            SearchSnapshotPhase::Targeted
++        } else if fresh {
++            SearchSnapshotPhase::FreshPlant
++        } else if renewal {
++            SearchSnapshotPhase::RetainedRenewal
++        } else {
++            return;
++        };
++        capture.fresh_seen |= fresh;
++        capture.renewal_seen |= renewal;
++        capture.snapshots.push(SearchDecisionSnapshot {
++            phase,
++            observation: observation.clone(),
++            history: history.clone(),
++            execution_tick,
++            expected_decision: decision,
++            expected_planning_work: planning_work,
++        });
++    });
++}
++
++pub(in crate::game::rooms::roster_owner) fn selected_supported_snapshot_tape()
++-> Vec<SearchDecisionSnapshot> {
++    use super::super::league::{Focal, LeagueCase, ReferenceProfile, run};
++    use grenadiers_core::cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++        with_frontier_late_turn_filter, with_lateral_recovery_development,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    };
++
++    let case = LeagueCase {
++        label: "snapshot-tape-search",
++        arena_seed: 17,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++    };
++    let request = SearchSnapshotRequest {
++        max_snapshots: 3,
++        execution_ticks: vec![Tick(1273)],
++        first_fresh_plant: true,
++        first_retained_renewal: true,
++    };
++    let ((((((report, snapshots), lateral), _chain), _connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(|| {
++                                let (report, snapshots) =
++                                    with_search_snapshot_tape(request, || {
++                                        run(case, 1_500).expect("snapshot tape league replay")
++                                    });
++                                for snapshot in &snapshots {
++                                    assert_eq!(
++                                        snapshot
++                                            .observation
++                                            .parts()
++                                            .tick
++                                            .0
++                                            .checked_add(1)
++                                            .map(Tick),
++                                        Some(snapshot.execution_tick)
++                                    );
++                                    let (decision, work) = snapshot.replay();
++                                    assert_eq!(decision, snapshot.expected_decision);
++                                    assert_eq!(work, snapshot.expected_planning_work);
++                                }
++                                (report, snapshots)
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    assert!(report.shadow_exact && report.replay_exact);
++    assert_eq!(report.experiment_identity, "experiment-search-v1");
++    assert_eq!(report.focal_seat, "one");
++    assert_eq!(
++        (
++            report.outstanding_controllers,
++            report.pending_queue_after_drain
++        ),
++        (0, 0)
++    );
++    assert_eq!(snapshots.len(), 3);
++    assert!(
++        snapshots
++            .iter()
++            .any(|row| row.phase == SearchSnapshotPhase::FreshPlant)
++    );
++    assert!(
++        snapshots
++            .iter()
++            .any(|row| row.phase == SearchSnapshotPhase::RetainedRenewal)
++    );
++    assert!(snapshots.iter().any(|row| row.execution_tick == Tick(1273)));
++    assert!(lateral.selected > 0);
++    snapshots
++}
++
++#[test]
++fn disabled_tape_is_empty() {
++    let (value, snapshots) = with_search_snapshot_tape(SearchSnapshotRequest::default(), || 7);
++    assert_eq!(value, 7);
++    assert!(snapshots.is_empty());
++}
+--- a/server/src/game/rooms/roster_owner/driver.rs
++++ b/server/src/game/rooms/roster_owner/driver.rs
+@@ -53,0 +54,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) search_shadow: Option<super::native_search_shadow::SearchShadow>,
+@@ -86,0 +89,2 @@
++            #[cfg(all(test, feature = "cpu-experiments"))]
++            search_shadow: None,
+--- a/server/src/game/rooms/roster_owner/driver/lifecycle.rs
++++ b/server/src/game/rooms/roster_owner/driver/lifecycle.rs
+@@ -84,0 +85,9 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        if let Some(shadow) = &mut self.search_shadow {
++            let lifecycle = self.runtime.lifecycle();
++            shadow.before_step(
++                lifecycle.tick().0 + 1,
++                lifecycle.round_attempt(),
++                lifecycle.phase(),
++            );
++        }
+@@ -121,0 +131,9 @@
++        #[cfg(all(test, feature = "cpu-experiments"))]
++        if let Some(shadow) = &mut self.search_shadow {
++            let lifecycle = self.runtime.lifecycle();
++            shadow.on_publication(
++                lifecycle.tick().0,
++                lifecycle.round_attempt(),
++                lifecycle.phase(),
++            );
++        }
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -2,0 +3,4 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod native_search_shadow;
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod native_search_shadow_load_tests;
+@@ -55,0 +60,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                search_shadow: None,
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/native_search_shadow.rs
+@@ -0,0 +1,308 @@
++use std::{
++    collections::BTreeMap,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++        mpsc::{Receiver, TryRecvError, sync_channel},
++    },
++    time::Instant,
++};
++
++use grenadiers_core::{game::Tick, room::MatchPhase};
++use serde::Serialize;
++
++use super::{cpu_challenger::search::snapshot_tape::SearchDecisionSnapshot, runner::tick_deadline};
++use crate::game::rooms::cpu::{
++    CpuPlanner, SearchShadowJob, SearchShadowReceipt, SearchShadowResult,
++};
++
++#[derive(Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct ShadowReport {
++    pub(super) scheduled: u64,
++    pub(super) submitted: u64,
++    pub(super) queue_denied: u64,
++    pub(super) blocked_by_outstanding: u64,
++    pub(super) missed_pre_step: u64,
++    pub(super) cancelled_before_slot: u64,
++    pub(super) expired_mailbox_drained: u64,
++    pub(super) expired_result_discarded: u64,
++    pub(super) missed_by_source_tick: BTreeMap<u64, u64>,
++    pub(super) timely: Vec<ShadowSample>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct ShadowSample {
++    pub(super) phase: String,
++    pub(super) source_execution_tick: u64,
++    pub(super) owner_execution_tick: u64,
++    pub(super) owner_round: u64,
++    pub(super) preparation_nanos: u128,
++    pub(super) queue_nanos: u128,
++    pub(super) worker_nanos: u128,
++    pub(super) result_to_service_nanos: u128,
++    pub(super) submitted_to_service_nanos: u128,
++    pub(super) complete_by_scheduled_deadline: bool,
++    pub(super) charged_work: u32,
++}
++
++struct Pending {
++    receipt: SearchShadowReceipt,
++    owner_round: u64,
++    owner_execution: u64,
++    owner_deadline: Instant,
++    preparation_nanos: u128,
++    submitted: Instant,
++    cancelled: Arc<AtomicBool>,
++    receiver: Receiver<SearchShadowResult>,
++    tape_index: usize,
++    expired: bool,
++}
++
++pub(super) struct SearchShadow {
++    planner: CpuPlanner,
++    tape: Arc<[SearchDecisionSnapshot]>,
++    clock_epoch: tokio::time::Instant,
++    report: Arc<Mutex<ShadowReport>>,
++    last_publication: Option<(u64, u64)>,
++    pending: Option<Pending>,
++    next_tape: usize,
++    request_serial: u64,
++}
++
++impl SearchShadow {
++    pub(super) fn new(
++        planner: CpuPlanner,
++        tape: Arc<[SearchDecisionSnapshot]>,
++        clock_epoch: tokio::time::Instant,
++    ) -> (Self, Arc<Mutex<ShadowReport>>) {
++        assert!(!tape.is_empty());
++        let report = Arc::new(Mutex::new(ShadowReport::default()));
++        (
++            Self {
++                planner,
++                tape,
++                clock_epoch,
++                report: Arc::clone(&report),
++                last_publication: None,
++                pending: None,
++                next_tape: 0,
++                request_serial: 0,
++            },
++            report,
++        )
++    }
++
++    pub(super) fn on_publication(&mut self, tick: u64, round: u64, phase: MatchPhase) {
++        self.reap_expired();
++        if !matches!(phase, MatchPhase::Running) {
++            self.invalidate();
++            return;
++        }
++        if self.last_publication == Some((round, tick)) {
++            return;
++        }
++        self.last_publication = Some((round, tick));
++        self.request_serial = self.request_serial.checked_add(1).unwrap();
++        let mut report = self.report.lock().unwrap();
++        report.scheduled += 1;
++        if self.pending.is_some() {
++            report.blocked_by_outstanding += 1;
++            return;
++        }
++        let tape_index = self.next_tape;
++        self.next_tape = (self.next_tape + 1) % self.tape.len();
++        let sample = &self.tape[tape_index];
++        let parts = sample.observation.parts();
++        let owner_execution = tick + 1;
++        let receipt = SearchShadowReceipt {
++            world: parts.world,
++            seat: parts.recipient,
++            epoch: round,
++            request_serial: self.request_serial,
++            observation_tick: parts.tick,
++            expected_execution_tick: sample.execution_tick,
++            receipt_generation: self.request_serial,
++        };
++        assert_eq!(
++            receipt.expected_execution_tick,
++            Tick(receipt.observation_tick.0 + 1)
++        );
++        let prepare_started = Instant::now();
++        let (sender, receiver) = sync_channel(1);
++        let cancelled = Arc::new(AtomicBool::new(false));
++        let job = SearchShadowJob::new(
++            receipt,
++            sample.observation.clone(),
++            &sample.history,
++            Arc::clone(&cancelled),
++            sender,
++        )
++        .expect("checked fair snapshot and request identity");
++        let submitted = Instant::now();
++        if self.planner.try_submit_search(job) {
++            report.submitted += 1;
++            self.pending = Some(Pending {
++                receipt,
++                owner_round: round,
++                owner_execution,
++                owner_deadline: tick_deadline(self.clock_epoch, owner_execution).into_std(),
++                preparation_nanos: submitted.duration_since(prepare_started).as_nanos(),
++                submitted,
++                cancelled,
++                receiver,
++                tape_index,
++                expired: false,
++            });
++        } else {
++            report.queue_denied += 1;
++        }
++    }
++
++    pub(super) fn before_step(&mut self, next_tick: u64, round: u64, phase: MatchPhase) {
++        self.reap_expired();
++        let Some(pending) = &mut self.pending else {
++            return;
++        };
++        if pending.expired {
++            return;
++        }
++        match slot_state(
++            pending.owner_execution,
++            pending.owner_round,
++            next_tick,
++            round,
++            phase,
++        ) {
++            SlotState::Wait => return,
++            SlotState::Closed => {
++                self.invalidate();
++                return;
++            }
++            SlotState::Due => {}
++        }
++        if let Ok(result) = pending.receiver.try_recv() {
++            let service = Instant::now();
++            let sample = &self.tape[pending.tape_index];
++            assert_eq!(
++                result.receipt, pending.receipt,
++                "stale or foreign Search shadow result"
++            );
++            assert_eq!(result.decision, sample.expected_decision);
++            assert_eq!(result.charged_work, sample.expected_planning_work);
++            let data = ShadowSample {
++                phase: format!("{:?}", sample.phase),
++                source_execution_tick: sample.execution_tick.0,
++                owner_execution_tick: pending.owner_execution,
++                owner_round: round,
++                preparation_nanos: pending.preparation_nanos,
++                queue_nanos: result
++                    .dequeued_at
++                    .duration_since(pending.submitted)
++                    .as_nanos(),
++                worker_nanos: result
++                    .completed_at
++                    .duration_since(result.dequeued_at)
++                    .as_nanos(),
++                result_to_service_nanos: service.duration_since(result.completed_at).as_nanos(),
++                submitted_to_service_nanos: service.duration_since(pending.submitted).as_nanos(),
++                complete_by_scheduled_deadline: result.completed_at <= pending.owner_deadline,
++                charged_work: result.charged_work,
++            };
++            self.report.lock().unwrap().timely.push(data);
++            self.pending = None;
++        } else {
++            pending.cancelled.store(true, Ordering::Release);
++            pending.expired = true;
++            let mut report = self.report.lock().unwrap();
++            report.missed_pre_step += 1;
++            *report
++                .missed_by_source_tick
++                .entry(pending.receipt.expected_execution_tick.0)
++                .or_default() += 1;
++        }
++    }
++
++    fn invalidate(&mut self) {
++        if let Some(pending) = &mut self.pending
++            && !pending.expired
++        {
++            pending.cancelled.store(true, Ordering::Release);
++            pending.expired = true;
++            self.report.lock().unwrap().cancelled_before_slot += 1;
++        }
++    }
++
++    fn reap_expired(&mut self) {
++        let Some(pending) = &self.pending else { return };
++        if !pending.expired {
++            return;
++        }
++        let mut report = self.report.lock().unwrap();
++        match pending.receiver.try_recv() {
++            Ok(_) => report.expired_result_discarded += 1,
++            Err(TryRecvError::Disconnected) => report.expired_mailbox_drained += 1,
++            Err(TryRecvError::Empty) => return,
++        }
++        self.pending = None;
++    }
++}
++
++impl Drop for SearchShadow {
++    fn drop(&mut self) {
++        self.invalidate();
++        self.reap_expired();
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum SlotState {
++    Wait,
++    Due,
++    Closed,
++}
++
++fn slot_state(
++    expected_tick: u64,
++    expected_round: u64,
++    tick: u64,
++    round: u64,
++    phase: MatchPhase,
++) -> SlotState {
++    if round != expected_round || !matches!(phase, MatchPhase::Running) || tick > expected_tick {
++        return SlotState::Closed;
++    }
++    if tick == expected_tick {
++        SlotState::Due
++    } else {
++        SlotState::Wait
++    }
++}
++
++#[test]
++fn exact_pre_step_slot_has_no_late_or_round_shift_extension() {
++    assert_eq!(
++        slot_state(20, 1, 19, 1, MatchPhase::Running),
++        SlotState::Wait
++    );
++    assert_eq!(
++        slot_state(20, 1, 20, 1, MatchPhase::Running),
++        SlotState::Due
++    );
++    assert_eq!(
++        slot_state(20, 1, 21, 1, MatchPhase::Running),
++        SlotState::Closed
++    );
++    assert_eq!(
++        slot_state(20, 1, 20, 2, MatchPhase::Running),
++        SlotState::Closed
++    );
++    assert_eq!(
++        slot_state(20, 1, 20, 1, MatchPhase::Waiting),
++        SlotState::Closed
++    );
++}
++
++#[path = "native_search_shadow_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/native_search_shadow_load_tests.rs
+@@ -0,0 +1,400 @@
++use std::sync::{
++    Arc, Mutex,
++    atomic::{AtomicU8, AtomicUsize, Ordering},
++};
++use std::time::Duration;
++
++use grenadiers_core::{
++    game::{
++        Direction, EnabledItems, MobNavigationPolicy, SeatId, SimulationSeed, StormCloudConfig,
++    },
++    protocol::{Counter, RoomCode, RoomId, v21},
++    room::{
++        BoardSize, BombCapacityDropMultiplier, CpuDifficulty, CpuProfile, RespawnLairTuning,
++        RoomConfiguration, RoomSettings, SeatControl, SpikePitTuning,
++    },
++};
++use serde_json::json;
++use tokio::{
++    sync::watch,
++    task::JoinHandle,
++    time::{Instant, MissedTickBehavior, interval_at, timeout},
++};
++
++use super::{
++    PreparedRosterOwner, RosterAdmission, RosterOwnerHandle, RosterOwnerNotice,
++    cpu_challenger::search::snapshot_tape::{
++        SearchDecisionSnapshot, selected_supported_snapshot_tape,
++    },
++    native_search_shadow::{SearchShadow, ShadowReport},
++    runner::tick_deadline,
++    tests::binding,
++};
++use crate::{
++    game::rooms::{
++        BindingKey, ClosingReason, RandomFill,
++        cpu::{CpuController, CpuPlanner},
++        measurement,
++        roster_runtime::{RosterAction, RosterIdentity, RosterRuntime, SpikeRuntimeEnvironment},
++        types::RoomError,
++    },
++    round_seed::RoundSeedSource,
++};
++
++const WINDOW: Duration = Duration::from_secs(30);
++const DEADLINE: Duration = Duration::from_secs(5);
++const REFRESH: Duration = Duration::from_millis(100);
++
++struct Room {
++    admission: RosterAdmission,
++    binding: BindingKey,
++    handle: RosterOwnerHandle,
++    shutdown: watch::Sender<bool>,
++    task: JoinHandle<()>,
++    cleaned: Arc<AtomicUsize>,
++    clock_epoch: Instant,
++    shadow: Arc<Mutex<ShadowReport>>,
++}
++
++#[derive(Default)]
++struct Observations {
++    running_lag: Vec<Duration>,
++    running_ticks: Vec<u64>,
++    max_frame_bytes: usize,
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "real owner with one additive Search shadow seat and native Hard70 actors"]
++async fn native_search_shadow_one_room() {
++    run(1).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight real owners with Search shadow submissions on the shared native queue"]
++async fn native_search_shadow_eight_rooms() {
++    run(8).await;
++}
++
++async fn run(room_count: u8) {
++    measurement::require_release();
++    let tape: Arc<[SearchDecisionSnapshot]> = selected_supported_snapshot_tape().into();
++    let planner = CpuPlanner::new().expect("start two native planning workers");
++    let mut rooms = Vec::with_capacity(usize::from(room_count));
++    for index in 1..=room_count {
++        rooms.push(start_room(index, &planner, Arc::clone(&tape)).await);
++    }
++    for room in &rooms {
++        wait_until_running(room.admission.notices.clone()).await;
++    }
++    let began = Instant::now();
++    let end_at = began + WINDOW;
++    let observers = rooms
++        .iter()
++        .map(|room| {
++            tokio::spawn(observe(
++                room.admission.notices.clone(),
++                room.clock_epoch,
++                end_at,
++            ))
++        })
++        .collect::<Vec<_>>();
++    let (accepted, normal_boundaries) = human_refreshes(&rooms, began, end_at).await;
++    let mut lags = Vec::new();
++    let mut max_frame_bytes = 0;
++    for (room, observer) in rooms.iter().zip(observers) {
++        let stats = observer.await.unwrap();
++        assert!(!stats.running_lag.is_empty());
++        if phase(&room.admission.notices).0 {
++            let expected = end_at.duration_since(room.clock_epoch).as_nanos() * 60 / 1_000_000_000;
++            assert!(u128::from(*stats.running_ticks.last().unwrap()) + 6 >= expected);
++        }
++        max_frame_bytes = max_frame_bytes.max(stats.max_frame_bytes);
++        lags.extend(stats.running_lag);
++    }
++    assert!(max_frame_bytes <= 65_536);
++    assert!(measurement::percentile_duration(&lags, 99) <= measurement::OWNER_LAG_P99_BUDGET);
++    let cleanup_began = Instant::now();
++    for room in &rooms {
++        room.shutdown.send(true).unwrap();
++    }
++    let reports = rooms
++        .iter()
++        .map(|room| Arc::clone(&room.shadow))
++        .collect::<Vec<_>>();
++    for room in rooms {
++        timeout(DEADLINE, room.task).await.unwrap().unwrap();
++        assert_eq!(room.cleaned.load(Ordering::SeqCst), 1);
++        assert!(matches!(
++            &*room.admission.notices.borrow(),
++            RosterOwnerNotice::Closing {
++                reason: ClosingReason::ServerStopped,
++                ..
++            }
++        ));
++    }
++    let native = timeout(
++        DEADLINE,
++        tokio::task::spawn_blocking(move || planner.join_and_trace_for_test()),
++    )
++    .await
++    .unwrap()
++    .unwrap();
++    assert!(native.delivered > 0);
++    assert_eq!(
++        native.dequeued,
++        native.delivered + native.cancelled + native.failed + native.dropped
++    );
++    assert_eq!(
++        native.search_dequeued,
++        native.search_delivered
++            + native.search_cancelled
++            + native.search_failed
++            + native.search_dropped
++    );
++    assert_eq!(
++        native.search_dequeued as u64,
++        reports
++            .iter()
++            .map(|report| report.lock().unwrap().submitted)
++            .sum::<u64>()
++    );
++    let shadow = reports
++        .iter()
++        .map(|report| {
++            let report = report.lock().unwrap();
++            assert_eq!(
++                report.scheduled,
++                report.submitted + report.queue_denied + report.blocked_by_outstanding
++            );
++            assert_eq!(
++                report.submitted,
++                report.timely.len() as u64 + report.missed_pre_step + report.cancelled_before_slot
++            );
++            assert!(
++                report.expired_result_discarded + report.expired_mailbox_drained
++                    <= report.missed_pre_step + report.cancelled_before_slot
++            );
++            serde_json::to_value(&*report).unwrap()
++        })
++        .collect::<Vec<_>>();
++    measurement::emit(
++        "native-search-shadow",
++        json!({
++            "rooms": room_count,
++            "nativeHard70SeatsPerRoom": 3,
++            "replayedShadowSeatsPerRoom": 1,
++            "sharedCpuWorkers": 2,
++            "runningWindowMs": WINDOW.as_millis(),
++            "acceptedHumanRefreshes": accepted,
++            "normalRoundBoundaryRefusals": normal_boundaries,
++            "runningPublicationLag": measurement::summary(&lags),
++            "maxObservedFrameBytes": max_frame_bytes,
++            "nativeJobs": {"dequeued": native.dequeued, "delivered": native.delivered,
++                "cancelled": native.cancelled,"failed": native.failed,"dropped": native.dropped},
++        "searchJobs": {"dequeued": native.search_dequeued, "delivered": native.search_delivered,
++            "cancelled": native.search_cancelled,"failed": native.search_failed,"dropped": native.search_dropped},
++            "ownerAndWorkerCleanupMs": cleanup_began.elapsed().as_millis(),
++            "shadow": shadow,
++        }),
++    );
++}
++
++async fn human_refreshes(rooms: &[Room], began: Instant, end_at: Instant) -> (u64, u64) {
++    let mut refresh = interval_at(began + REFRESH, REFRESH);
++    refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
++    let mut accepted = 0;
++    let mut boundaries = 0;
++    while refresh.tick().await < end_at {
++        for room in rooms {
++            let (running, round) = phase(&room.admission.notices);
++            if !running {
++                continue;
++            }
++            let reply = room.handle.action(
++                room.binding,
++                room.admission.room_id.clone(),
++                round,
++                RosterAction::Movement(Some(Direction::North)),
++            );
++            match timeout(DEADLINE, reply).await.unwrap().unwrap() {
++                Ok(()) => accepted += 1,
++                Err(RoomError::InvalidPhase | RoomError::StaleRoom)
++                    if phase(&room.admission.notices) != (true, round) =>
++                {
++                    boundaries += 1
++                }
++                rejected => panic!("rejected running-room movement refresh {rejected:?}"),
++            }
++        }
++    }
++    assert!(accepted > 0);
++    (accepted, boundaries)
++}
++
++async fn start_room(index: u8, planner: &CpuPlanner, tape: Arc<[SearchDecisionSnapshot]>) -> Room {
++    let configuration = RoomConfiguration::new(
++        &[
++            SeatControl::Human,
++            SeatControl::Cpu,
++            SeatControl::Cpu,
++            SeatControl::Cpu,
++        ],
++        Some(CpuDifficulty::Hard),
++        BoardSize::FifteenByThirteen,
++    )
++    .unwrap();
++    let serial = u64::from(index);
++    let identity = RosterIdentity {
++        id: RoomId::new(&format!("{serial:032x}")).unwrap(),
++        code: RoomCode::new(&format!("ABCDEFG{}", char::from(b'A' + index - 1))).unwrap(),
++        registry_serial: serial,
++        configuration,
++    };
++    let runtime = RosterRuntime::new_spike_v21_rewards_with_navigation(
++        identity,
++        RoomSettings::DEFAULT
++            .with_enabled_items(EnabledItems::ALL)
++            .with_bomb_capacity_drop_multiplier(BombCapacityDropMultiplier::DEFAULT),
++        SpikeRuntimeEnvironment {
++            cloud: StormCloudConfig::Single,
++            lairs: RespawnLairTuning::DEFAULT,
++            spike_pits: SpikePitTuning::DEFAULT,
++            navigation: MobNavigationPolicy::SightEscapeV7,
++        },
++        RoundSeedSource::with_entropy(move |bytes| {
++            bytes.fill(index);
++            Ok(())
++        }),
++        Arc::new(move |round| Ok(SimulationSeed::new([index + round as u8; 32]))),
++    )
++    .unwrap();
++    let controllers = [SeatId::Two, SeatId::Three, SeatId::Four]
++        .into_iter()
++        .map(|seat| {
++            CpuController::new(
++                planner.clone(),
++                seat,
++                serial,
++                [index + u8::try_from(seat.index()).unwrap(); 32],
++                CpuProfile::HARD_V70,
++            )
++        })
++        .collect();
++    let entropy = AtomicU8::new(1);
++    let random_fill: Arc<RandomFill> = Arc::new(move |bytes| {
++        bytes.fill(entropy.fetch_add(1, Ordering::Relaxed));
++        Ok(())
++    });
++    let (shutdown, receiver) = watch::channel(false);
++    let clock_epoch = Instant::now();
++    let (handle, mut prepared) =
++        PreparedRosterOwner::new(runtime, controllers, clock_epoch, random_fill, receiver).unwrap();
++    let (search_shadow, shadow) = SearchShadow::new(planner.clone(), tape, clock_epoch);
++    prepared.search_shadow = Some(search_shadow);
++    let cleaned = Arc::new(AtomicUsize::new(0));
++    let cleanup_count = Arc::clone(&cleaned);
++    let task = prepared.start(move || {
++        cleanup_count.fetch_add(1, Ordering::SeqCst);
++    });
++    let binding = binding(serial);
++    let admission = timeout(
++        DEADLINE,
++        handle.admit_creator(binding, Counter::new(1).unwrap()),
++    )
++    .await
++    .unwrap()
++    .unwrap()
++    .unwrap();
++    let settings_revision = {
++        let value = admission.notices.borrow();
++        let RosterOwnerNotice::Publication(notice) = &*value else {
++            panic!("room closed before ready")
++        };
++        notice
++            .spike_v21_room()
++            .expect("gameplay21 room")
++            .settings_revision
++            .get()
++    };
++    let ready = handle.action(
++        binding,
++        admission.room_id.clone(),
++        admission.round_id,
++        RosterAction::Ready {
++            ready: true,
++            settings_revision,
++        },
++    );
++    timeout(DEADLINE, ready).await.unwrap().unwrap().unwrap();
++    Room {
++        admission,
++        binding,
++        handle,
++        shutdown,
++        task,
++        cleaned,
++        clock_epoch,
++        shadow,
++    }
++}
++
++fn phase(notices: &watch::Receiver<RosterOwnerNotice>) -> (bool, u64) {
++    let value = notices.borrow();
++    let RosterOwnerNotice::Publication(notice) = &*value else {
++        panic!("room closed before shutdown")
++    };
++    let room = notice.spike_v21_room().expect("gameplay21 room");
++    assert!(!matches!(room.phase, v21::RoomPhase::Interrupted { .. }));
++    (
++        matches!(room.phase, v21::RoomPhase::Running),
++        u64::from(room.round_id.get()),
++    )
++}
++
++async fn wait_until_running(mut notices: watch::Receiver<RosterOwnerNotice>) {
++    timeout(DEADLINE, async {
++        while !phase(&notices).0 {
++            notices.changed().await.unwrap();
++        }
++    })
++    .await
++    .expect("room did not start");
++}
++
++async fn observe(
++    mut notices: watch::Receiver<RosterOwnerNotice>,
++    epoch: Instant,
++    end: Instant,
++) -> Observations {
++    let mut data = Observations::default();
++    notices.borrow_and_update();
++    while let Ok(changed) = tokio::time::timeout_at(end, notices.changed()).await {
++        changed.expect("owner closed while measuring");
++        let value = notices.borrow_and_update();
++        let received_at = Instant::now();
++        if received_at >= end {
++            break;
++        }
++        let RosterOwnerNotice::Publication(notice) = &*value else {
++            panic!("owner closed while measuring")
++        };
++        let room = notice.spike_v21_room().expect("gameplay21 room");
++        assert!(!matches!(room.phase, v21::RoomPhase::Interrupted { .. }));
++        if let Some(frame) = notice.frame(SeatId::One) {
++            data.max_frame_bytes = data.max_frame_bytes.max(frame.len());
++        }
++        if matches!(room.phase, v21::RoomPhase::Running) {
++            let tick = room.tick.get();
++            if data
++                .running_ticks
++                .last()
++                .is_none_or(|previous| tick > *previous)
++            {
++                data.running_ticks.push(tick);
++                data.running_lag
++                    .push(received_at.saturating_duration_since(tick_deadline(epoch, tick)));
++            }
++        }
++    }
++    data
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/native_search_shadow_tests.rs
+@@ -0,0 +1,111 @@
++use super::*;
++use grenadiers_core::{
++    cpu::{
++        WorldId,
++        experimental::{Decision, Diagnostics, NoPlan},
++    },
++    game::SeatId,
++};
++use std::sync::mpsc::SyncSender;
++
++fn held_request() -> (
++    SearchShadow,
++    SyncSender<SearchShadowResult>,
++    SearchShadowResult,
++    Arc<AtomicBool>,
++) {
++    let receipt = SearchShadowReceipt {
++        world: WorldId {
++            room_instance: 17,
++            physical_round: 1,
++        },
++        seat: SeatId::One,
++        epoch: 1,
++        request_serial: 1,
++        observation_tick: Tick(19),
++        expected_execution_tick: Tick(20),
++        receipt_generation: 1,
++    };
++    let (sender, receiver) = sync_channel(1);
++    let now = Instant::now();
++    let cancelled = Arc::new(AtomicBool::new(false));
++    let shadow = SearchShadow {
++        planner: CpuPlanner::without_workers(),
++        tape: Arc::from([]),
++        clock_epoch: tokio::time::Instant::from_std(now),
++        report: Arc::new(Mutex::new(ShadowReport::default())),
++        last_publication: None,
++        pending: Some(Pending {
++            receipt,
++            owner_round: 1,
++            owner_execution: 20,
++            owner_deadline: now,
++            preparation_nanos: 0,
++            submitted: now,
++            cancelled: Arc::clone(&cancelled),
++            receiver,
++            tape_index: 0,
++            expired: false,
++        }),
++        next_tape: 0,
++        request_serial: 1,
++    };
++    let result = SearchShadowResult {
++        receipt,
++        decision: Decision {
++            proposal: Err(NoPlan::UnsupportedScene),
++            continuation: None,
++            diagnostics: Diagnostics::default(),
++        },
++        charged_work: 0,
++        dequeued_at: now,
++        completed_at: now,
++    };
++    (shadow, sender, result, cancelled)
++}
++
++#[test]
++fn result_arriving_after_the_due_service_is_discarded() {
++    let (mut owner, sender, result, cancelled) = held_request();
++    owner.before_step(20, 1, MatchPhase::Running);
++    assert!(cancelled.load(Ordering::Acquire));
++    sender.send(result).unwrap();
++    owner.before_step(21, 1, MatchPhase::Running);
++    assert!(owner.pending.is_none());
++    let report = owner.report.lock().unwrap();
++    assert_eq!(report.missed_pre_step, 1);
++    assert_eq!(report.expired_result_discarded, 1);
++    assert!(report.timely.is_empty());
++}
++
++#[test]
++fn a_ready_result_from_the_previous_round_is_discarded() {
++    let (mut owner, sender, result, cancelled) = held_request();
++    sender.send(result).unwrap();
++    owner.before_step(20, 2, MatchPhase::Running);
++    assert!(cancelled.load(Ordering::Acquire));
++    owner.before_step(21, 2, MatchPhase::Running);
++    assert!(owner.pending.is_none());
++    let report = owner.report.lock().unwrap();
++    assert_eq!(report.cancelled_before_slot, 1);
++    assert_eq!(report.expired_result_discarded, 1);
++    assert!(report.timely.is_empty());
++}
++
++#[test]
++fn actual_publication_tick_is_used_across_round_offsets() {
++    use super::super::cpu_challenger::search::snapshot_tape::selected_supported_snapshot_tape;
++
++    let tape = selected_supported_snapshot_tape().into();
++    let (mut owner, report) = SearchShadow::new(
++        CpuPlanner::without_workers(),
++        tape,
++        tokio::time::Instant::now(),
++    );
++    owner.on_publication(181, 2, MatchPhase::Running);
++    owner.on_publication(181, 2, MatchPhase::Running);
++    let report = report.lock().unwrap();
++    assert_eq!(report.scheduled, 1);
++    assert_eq!(report.submitted, 1);
++    assert_eq!(owner.pending.as_ref().unwrap().owner_execution, 182);
++}
+--- a/server/src/game/rooms/roster_owner/runner.rs
++++ b/server/src/game/rooms/roster_owner/runner.rs
+@@ -25,0 +26,4 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    {
++        driver.search_shadow = owner.search_shadow.take();
++    }
+@@ -270 +274 @@
+-fn tick_deadline(epoch: Instant, tick: u64) -> Instant {
++pub(super) fn tick_deadline(epoch: Instant, tick: u64) -> Instant {
+--- a/server/src/game/rooms/roster_owner/types.rs
++++ b/server/src/game/rooms/roster_owner/types.rs
+@@ -144,0 +145,2 @@
++    #[cfg(all(test, feature = "cpu-experiments"))]
++    pub(super) search_shadow: Option<super::native_search_shadow::SearchShadow>,

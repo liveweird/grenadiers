@@ -47,8 +47,10 @@ owner publication lag p99 of at most 50 ms retain their original scope, along wi
 size, ordinary admission and cleanup limits.
 The [native Hard70 reference](../history/cpu-native-owner-load-2026-12-13.md)
 runs one and eight real roster owners on a shared pair of planning threads.
-Use it to reproduce owner-side load when the experimental controller has a
-native worker path.
+The [Search shadow experiment](../history/cpu-native-search-shadow-2026-12-13.md)
+adds frozen Search decisions to that worker topology and measures delivery
+at the next live update. The candidate's applied workload remains the
+subject of the runtime acceptance decision.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

@@ -1,0 +1,48 @@
+--- a/core/src/cpu/experimental/alignment_delay.rs
++++ b/core/src/cpu/experimental/alignment_delay.rs
+@@ -4 +4 @@
+-use crate::game::{Direction, Position, Tick};
++use crate::game::{Direction, EntityId, Position, Tick};
+@@ -13,0 +14,2 @@
++    pub actor: EntityId,
++    pub bomb_owner: EntityId,
+@@ -25,0 +28 @@
++    actor: EntityId,
+@@ -104 +106,0 @@
+-        || continuation.owner != scene.own.id
+@@ -111,0 +114 @@
++        actor: scene.own.id,
+@@ -135 +138 @@
+-            && continuation.owner == scene.own.id
++            && adoption.actor == scene.own.id
+@@ -143,0 +147,2 @@
++                actor: adoption.actor,
++                bomb_owner: continuation.owner,
+@@ -209,0 +215,12 @@
++        let west_start = Position { x: 5_632, y: 5_440 };
++        let west_aligned = Position { x: 5_632, y: 5_632 };
++        assert!(aligning_in_origin(
++            Direction::East,
++            west_start,
++            west_aligned
++        ));
++        assert!(aligning_in_origin(
++            Direction::West,
++            west_start,
++            west_aligned
++        ));
+@@ -233,0 +251,2 @@
++            actor: EntityId(1),
++            bomb_owner: EntityId(2),
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
+@@ -392 +392 @@
+-        assert_recovery_return_reserve_preserves_map17_handoff((40_082_827, 40_082_880))
++        assert_recovery_return_reserve_preserves_map17_handoff((39_801_279, 39_801_332))
+@@ -396,3 +396,3 @@
+-    println!("GRENADIERS_CPU_ALIGNMENT_DELAY_MAP17={ticks:?}");
+-    assert_eq!(ticks.len(), 20);
+-    assert_eq!(ticks[..10], ticks[10..]);
++    println!("GRENADIERS_CPU_ALIGNMENT_RIVAL_MAP17={deferred:?}");
++    assert_eq!(ticks.len(), 30);
++    assert_eq!(ticks[..15], ticks[15..]);

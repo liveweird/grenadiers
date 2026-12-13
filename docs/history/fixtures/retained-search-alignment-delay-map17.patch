@@ -1,0 +1,305 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/alignment_delay.rs
+@@ -0,0 +1,252 @@
++use std::cell::RefCell;
++
++use crate::cpu::{MemoryKey, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectionKind};
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct AlignmentDelayEvent {
++    pub execution: Tick,
++    pub direction: Direction,
++    pub origin: Position,
++    pub current: Position,
++}
++
++#[derive(Debug, Default, PartialEq, Eq)]
++pub struct AlignmentDelaySummary {
++    pub deferred: Vec<AlignmentDelayEvent>,
++}
++
++#[derive(Clone, Copy)]
++struct Adoption {
++    key: MemoryKey,
++    origin: Position,
++    continuation: EscapeContinuation,
++    renewal: Tick,
++}
++
++#[derive(Default)]
++struct State {
++    adoption: Option<Adoption>,
++    ready: Option<AlignmentDelayEvent>,
++    summary: AlignmentDelaySummary,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_alignment_delay<T>(operation: impl FnOnce() -> T) -> (T, AlignmentDelaySummary) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|slot| *slot.borrow_mut() = None);
++        }
++    }
++
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        assert!(slot.is_none(), "alignment delay cannot nest");
++        *slot = Some(State::default());
++    });
++    let reset = Reset;
++    let result = operation();
++    let summary = STATE.with(|slot| slot.borrow_mut().take().unwrap().summary);
++    drop(reset);
++    (result, summary)
++}
++
++pub(super) fn observe_selection(
++    observation: &Observation,
++    scene: &TacticalScene,
++    result: &(
++        Result<Proposal, NoPlan>,
++        Option<EscapeContinuation>,
++        Diagnostics,
++    ),
++) {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        state.ready = None;
++        state.adoption = new_adoption(observation, scene, result);
++    });
++}
++
++fn new_adoption(
++    observation: &Observation,
++    scene: &TacticalScene,
++    result: &(
++        Result<Proposal, NoPlan>,
++        Option<EscapeContinuation>,
++        Diagnostics,
++    ),
++) -> Option<Adoption> {
++    let (Ok(proposal), Some(continuation), diagnostics) = result else {
++        return None;
++    };
++    let selection = diagnostics.selected?;
++    let renewal = Tick(
++        proposal
++            .execution_tick
++            .0
++            .checked_add(u64::from(proposal.hold_ticks))?,
++    );
++    if selection.kind != SelectionKind::ObservedRecovery
++        || proposal.intent.manual.is_some()
++        || proposal.hold_ticks == 0
++        || continuation.started_at != proposal.execution_tick
++        || continuation.placed_at >= continuation.started_at
++        || continuation.observed_bomb.is_none()
++        || continuation.owner != scene.own.id
++        || proposal.intent.movement != MovementIntent::Direction(continuation.root)
++        || continuation.movement_at(renewal) != proposal.intent.movement
++    {
++        return None;
++    }
++    Some(Adoption {
++        key: key(observation),
++        origin: scene.own.position,
++        continuation: *continuation,
++        renewal,
++    })
++}
++
++pub(super) fn prove_renewal(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    execution: Tick,
++    branches: &[BranchResult; 2],
++) {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        let Some(adoption) = state.adoption.take() else {
++            return;
++        };
++        let current = scene.own.position;
++        if adoption.key == key(observation)
++            && adoption.renewal == execution
++            && adoption.continuation == continuation
++            && continuation.owner == scene.own.id
++            && aligning_in_origin(continuation.root, adoption.origin, current)
++            && branches
++                .iter()
++                .all(|branch| branch.own_committed_endpoint != current)
++        {
++            state.ready = Some(AlignmentDelayEvent {
++                execution,
++                direction: continuation.root,
++                origin: adoption.origin,
++                current,
++            });
++        }
++    });
++}
++
++pub(super) fn defer_optional_plant(execution: Tick, work: &mut WorkBudget) -> bool {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return false;
++        };
++        let Some(event) = state
++            .ready
++            .take()
++            .filter(|event| event.execution == execution)
++        else {
++            return false;
++        };
++        if work.try_take(1).is_err() {
++            return false;
++        }
++        state.summary.deferred.push(event);
++        true
++    })
++}
++
++fn aligning_in_origin(direction: Direction, origin: Position, current: Position) -> bool {
++    let Some(cell) = origin.cell().filter(|cell| current.cell() == Some(*cell)) else {
++        return false;
++    };
++    let center = Position::center(cell);
++    let (start, end, center) = match direction {
++        Direction::North | Direction::South if origin.y == current.y => {
++            (origin.x, current.x, center.x)
++        }
++        Direction::East | Direction::West if origin.x == current.x => {
++            (origin.y, current.y, center.y)
++        }
++        _ => return false,
++    };
++    if start < center {
++        start < end && end <= center
++    } else {
++        center <= end && end < start
++    }
++}
++
++fn key(observation: &Observation) -> MemoryKey {
++    MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_transverse_motion_toward_origin_center_qualifies() {
++        let start = Position { x: 5_824, y: 5_632 };
++        let aligned = Position { x: 5_670, y: 5_632 };
++        assert!(aligning_in_origin(Direction::North, start, aligned));
++        assert!(aligning_in_origin(Direction::South, start, aligned));
++        assert!(!aligning_in_origin(Direction::North, start, start));
++        assert!(!aligning_in_origin(
++            Direction::North,
++            start,
++            Position { x: 5_600, y: 5_632 }
++        ));
++        assert!(!aligning_in_origin(
++            Direction::North,
++            start,
++            Position { x: 5_670, y: 5_630 }
++        ));
++        assert!(!aligning_in_origin(Direction::East, start, aligned));
++        assert!(!aligning_in_origin(
++            Direction::North,
++            start,
++            Position { x: 6_144, y: 5_632 }
++        ));
++    }
++
++    #[test]
++    fn acceptance_can_only_be_used_once_and_is_charged_at_consumption() {
++        let event = AlignmentDelayEvent {
++            execution: Tick(100),
++            direction: Direction::North,
++            origin: Position { x: 5_824, y: 5_632 },
++            current: Position { x: 5_670, y: 5_632 },
++        };
++        let (spent, summary) = with_alignment_delay(|| {
++            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().ready = Some(event));
++            assert!(!defer_optional_plant(Tick(101), &mut WorkBudget::new(1)));
++            assert!(!defer_optional_plant(Tick(100), &mut WorkBudget::new(1)));
++            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().ready = Some(event));
++            assert!(!defer_optional_plant(Tick(100), &mut WorkBudget::new(0)));
++            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().ready = Some(event));
++            let mut work = WorkBudget::new(2);
++            assert!(defer_optional_plant(Tick(100), &mut work));
++            assert!(!defer_optional_plant(Tick(100), &mut work));
++            work.spent()
++        });
++        assert_eq!(spent, 1);
++        assert_eq!(summary.deferred, vec![event]);
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -2,0 +3 @@
++mod alignment_delay;
+@@ -67,0 +69,2 @@
++pub use alignment_delay::{AlignmentDelayEvent, AlignmentDelaySummary, with_alignment_delay};
++#[doc(hidden)]
+--- a/core/src/cpu/experimental/retained_contact_native.rs
++++ b/core/src/cpu/experimental/retained_contact_native.rs
+@@ -115,0 +116,7 @@
++    super::alignment_delay::prove_renewal(
++        observation,
++        scene,
++        original,
++        execution,
++        &original_branches,
++    );
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -26,0 +27 @@
++    super::alignment_delay::observe_selection(observation, scene, &result);
+@@ -119,0 +121 @@
++            && !super::alignment_delay::defer_optional_plant(execution_tick, work)
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
+@@ -258,0 +259,4 @@
++    assert_recovery_return_reserve_preserves_map17_handoff((40_570_962, 40_571_015));
++}
++
++fn assert_recovery_return_reserve_preserves_map17_handoff(expected_work: (u64, u64)) {
+@@ -332,2 +336,2 @@
+-    assert_eq!(control.sides[index].controller_work, Some(40_570_962));
+-    assert_eq!(trial.sides[index].controller_work, Some(40_571_015));
++    assert_eq!(control.sides[index].controller_work, Some(expected_work.0));
++    assert_eq!(trial.sides[index].controller_work, Some(expected_work.1));
+@@ -382,0 +387,14 @@
++
++#[test]
++#[ignore = "the structural alignment delay must preserve the repaired Map 17 plant handoff"]
++fn selected_alignment_delay_preserves_map17_handoff() {
++    let ((), alignment) = grenadiers_core::cpu::experimental::with_alignment_delay(|| {
++        assert_recovery_return_reserve_preserves_map17_handoff((40_082_827, 40_082_880))
++    });
++    let deferred = alignment.deferred;
++    let ticks = deferred.iter().map(|e| e.execution.0).collect::<Vec<_>>();
++    println!("GRENADIERS_CPU_ALIGNMENT_DELAY_MAP17={ticks:?}");
++    assert_eq!(ticks.len(), 20);
++    assert_eq!(ticks[..10], ticks[10..]);
++    assert!(!ticks.contains(&2_719));
++}

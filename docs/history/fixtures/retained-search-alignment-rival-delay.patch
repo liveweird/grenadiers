@@ -1,0 +1,93 @@
+--- a/core/src/cpu/experimental/alignment_delay.rs
++++ b/core/src/cpu/experimental/alignment_delay.rs
+@@ -4 +4 @@
+-use crate::game::{Direction, Position, Tick};
++use crate::game::{Direction, EntityId, Position, Tick};
+@@ -13,0 +14,2 @@
++    pub actor: EntityId,
++    pub bomb_owner: EntityId,
+@@ -25,0 +28 @@
++    actor: EntityId,
+@@ -104 +106,0 @@
+-        || continuation.owner != scene.own.id
+@@ -111,0 +114 @@
++        actor: scene.own.id,
+@@ -135 +138 @@
+-            && continuation.owner == scene.own.id
++            && adoption.actor == scene.own.id
+@@ -143,0 +147,2 @@
++                actor: adoption.actor,
++                bomb_owner: continuation.owner,
+@@ -245,0 +251,2 @@
++            actor: EntityId(1),
++            bomb_owner: EntityId(2),
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_alignment_delay_matrix_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_alignment_delay_matrix_tests.rs
+@@ -147,0 +148,2 @@
++                "actor": event.actor.0,
++                "bombOwner": event.bomb_owner.0,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_alignment_delay_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_alignment_delay_tests.rs
+@@ -13,0 +14 @@
++    early_north_selected: Option<bool>,
+@@ -28,0 +30 @@
++        early_north_selected: None,
+@@ -39,0 +42 @@
++        early_north_selected: None,
+@@ -49,0 +53 @@
++        early_north_selected: None,
+@@ -58,0 +63 @@
++        early_north_selected: None,
+@@ -72,5 +77,5 @@
+-    assert!(witness.is_some_and(|witness| witness.selected));
+-    Replay {
+-        report: result.0,
+-        trace: result.1,
+-        guard,
++    Replay {
++        report: result.0,
++        trace: result.1,
++        guard,
++        early_north_selected: Some(witness.is_some_and(|witness| witness.selected)),
+@@ -95,0 +101,2 @@
++                "actor": event.actor.0,
++                "bombOwner": event.bomb_owner.0,
+@@ -144,0 +152 @@
++            "earlyNorthSelected": trial.early_north_selected,
+@@ -168 +175,0 @@
+-    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
+@@ -170,8 +177,7 @@
+-    assert_eq!(trial.report.running_updates, 10_800);
+-
+-    let inactive = match label {
+-        "map41-fixed-east" => Some(("6d97ea4bd4308577", 18, 2)),
+-        "map17-timed-west" => Some(("99dfb367a5118507", 99, 11)),
+-        "map17-seat-two-frontier" => Some(("649e98570df82c28", 106, 0)),
+-        "map41-frontier" => Some(("ce3eebcb170a6181", 28, 0)),
+-        "map41-plant-first" => Some(("df2c3daf4e920190", 5, 0)),
++
++    let control = match label {
++        "map41-fixed-east" => Some(("6d97ea4bd4308577", 18)),
++        "map17-timed-west" => Some(("99dfb367a5118507", 99)),
++        "map17-seat-two-frontier" => Some(("649e98570df82c28", 106)),
++        "map41-frontier" => Some(("ce3eebcb170a6181", 28)),
++        "map41-plant-first" => Some(("df2c3daf4e920190", 5)),
+@@ -180 +186 @@
+-    if let Some((fingerprint, expected_stalls, expected_deferrals)) = inactive {
++    if let Some((fingerprint, expected_stalls)) = control {
+@@ -182 +187,0 @@
+-        assert_eq!(trial.report.physical_subset_fingerprint, fingerprint);
+@@ -184,4 +188,0 @@
+-        assert_eq!(stalls(&trial, seat), expected_stalls);
+-        assert_eq!(delay.deferred.len(), expected_deferrals);
+-        assert_eq!(baseline.trace.steps, trial.trace.steps);
+-        assert_eq!(baseline.trace.inputs, trial.trace.inputs);
+@@ -209,0 +211 @@
++    assert_eq!(baseline.early_north_selected, Some(true));
+@@ -216,6 +217,0 @@
+-    assert_eq!(stalls(&trial, SeatId::One), 5);
+-    assert_eq!(trial.report.physical_subset_fingerprint, "e5bf931f51eab4c5");
+-    assert_eq!(trial.report.running_updates, 10_800);
+-    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
+-    assert_eq!(summary.deferred.len(), 1);
+-    assert_eq!(summary.deferred[0].execution.0, 3_043);

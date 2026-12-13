@@ -69,8 +69,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     the archived plant-first score of 59. The [opening qualification guard](docs/history/cpu-map29-route-guard-2026-12-13.md)
     restores the Map 29 win and preserves the Map 31 win. It scores 55 of 96
     and raises the stationary rate relative to plant-first. Keep plant-first
-    as the control. Trace the remaining route losses on Map 31 Seat Two
-    against Standard62 and Map 43 Seat Two against Hard70.
+    as the control. The [terminal fuse audit](docs/history/cpu-remaining-route-losses-2026-12-14.md)
+    traces Map 31 Seat Two to a reversal after a straight plant and Map 43
+    Seat Two to a failed North renewal after Hard70 enters the same lane.
+    Test retaining the original Map 31 escape and whether Map 43 can find
+    a safe alternative before planting.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

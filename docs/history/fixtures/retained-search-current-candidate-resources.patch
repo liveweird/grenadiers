@@ -1,0 +1,149 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -14,0 +15,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_current_candidate_resource_tests.rs"]
++mod current_candidate_resource_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_current_candidate_resource_tests.rs
+@@ -0,0 +1,140 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++        with_frontier_late_turn_filter, with_lateral_recovery_development,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, ReferenceProfile, cases::development_cases, move_progress_development_tests,
++    run,
++};
++
++const UPDATE_CAP: u64 = 3_600;
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_CANDIDATE_RESOURCE=";
++
++#[test]
++#[ignore = "fixed map-17 authentic Hard70 resource arm"]
++fn selected_current_resource_authentic_hard70() {
++    let report = run(case(Focal::Hard70), UPDATE_CAP).expect("authentic Hard70 resource case");
++    assert_report(&report, Focal::Hard70);
++    println!(
++        "{MARKER}{}",
++        serde_json::json!({"arm":"authentic-hard70","report":report,
++            "phaseScope":"two authentic driver worker phases; per-side controller time excludes queue wait",
++            "logicalWork":{"lateTurn":null,"chainRecovery":null,"lateralRecovery":null}})
++    );
++}
++
++#[test]
++#[ignore = "fixed map-17 optimized structural chain resource arm"]
++fn selected_current_resource_structural_chain() {
++    let ((((report, chain), connectivity), late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            run(case(Focal::Search), UPDATE_CAP)
++                                .expect("structural chain resource case")
++                        })
++                    })
++                })
++            })
++        });
++    assert_report(&report, Focal::Search);
++    print_search("structural-chain", report, chain, connectivity, late, None);
++}
++
++#[test]
++#[ignore = "fixed map-17 optimized structural chain plus lateral resource arm"]
++fn selected_current_resource_structural_chain_lateral() {
++    let (((((report, lateral), chain), connectivity), late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            with_lateral_recovery_development(|| {
++                                run(case(Focal::Search), UPDATE_CAP)
++                                    .expect("structural chain lateral resource case")
++                            })
++                        })
++                    })
++                })
++            })
++        });
++    assert_report(&report, Focal::Search);
++    print_search(
++        "structural-chain-lateral",
++        report,
++        chain,
++        connectivity,
++        late,
++        Some(lateral),
++    );
++}
++
++fn print_search(
++    arm: &'static str,
++    report: super::LeagueReport,
++    chain: grenadiers_core::cpu::experimental::ChainRecoveryDevelopmentSummary,
++    connectivity: grenadiers_core::cpu::experimental::FreshBombConnectivityDevelopmentSummary,
++    late: grenadiers_core::cpu::experimental::FrontierLateTurnDevelopmentSummary,
++    lateral: Option<grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary>,
++) {
++    println!(
++        "{MARKER}{}",
++        serde_json::json!({
++            "arm":arm,"report":report,
++            "phaseScope":"focal decision-local laboratory Search ingestion/planning plus authentic Standard62 worker phase; excludes queue wait",
++            "logicalWork":{
++                "lateTurn":{"selected":late.selected,"extraPlanningWork":late.extra_charged_work,
++                    "earlyRejected":late.early_rejected},
++                "chainRecovery":{"selected":chain.selected,"extraPlanningWork":chain.extra_planning_work,
++                    "attempted":chain.attempted},
++                "connectivity":{"selected":connectivity.selected,"extraPlanningWork":connectivity.extra_work},
++                "lateralRecovery":lateral.map(|value| serde_json::json!({
++                    "examined":value.examined,"eligible":value.eligible,
++                    "qualified":value.qualified,"selected":value.selected,
++                    "extraPlanningWork":value.extra_planning_work,
++                    "firstSelectedTick":value.first_selected_tick.map(|tick| tick.0),
++                })),
++            }
++        })
++    );
++}
++
++fn case(focal: Focal) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 17
++                && case.focal == focal
++                && case.focal_seat == SeatId::One
++                && case.reference == ReferenceProfile::Standard62
++                && case.simulation_seed == 101
++        })
++        .expect("fixed map-17 seat-One vs Standard62 case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_report(report: &super::LeagueReport, focal: Focal) {
++    move_progress_development_tests::assert_ordinary(report);
++    assert_eq!(report.focal, focal);
++    assert_eq!(report.running_updates, UPDATE_CAP);
++    assert!(!report.terminal && report.censored && report.round_result.is_none());
++    assert_eq!(report.reference_identity, "standard-v62-authentic-driver");
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++}

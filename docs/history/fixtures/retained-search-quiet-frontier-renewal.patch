@@ -1,0 +1,134 @@
+--- a/core/src/cpu/experimental/quiet_frontier_exit.rs
++++ b/core/src/cpu/experimental/quiet_frontier_exit.rs
+@@ -4 +4 @@
+-use crate::game::{CellId, Direction, Position, Tick};
++use crate::game::{Direction, Position, Tick};
+@@ -251 +251,2 @@
+-    let selected = select_root(&roots.roots, axis, origin, observation, ordinary);
++    let renewing = actor.exit.is_some();
++    let selected = select_root(&roots.roots, axis, renewing, origin, observation, ordinary);
+@@ -269 +270,5 @@
+-        "perpendicularExit",
++        if renewing {
++            "renewedExit"
++        } else {
++            "perpendicularExit"
++        },
+@@ -339,44 +343,0 @@
+-fn select_root(
+-    roots: &[Option<Root>; 4],
+-    axis: Direction,
+-    origin: CellId,
+-    observation: &Observation,
+-    ordinary: Completed,
+-) -> Option<(Direction, Root)> {
+-    let ordinary_score = score_diagnostic(ordinary.score);
+-    [
+-        Direction::North,
+-        Direction::East,
+-        Direction::South,
+-        Direction::West,
+-    ]
+-    .into_iter()
+-    .filter(|direction| perpendicular(*direction, axis))
+-    .filter_map(|direction| roots[direction_index(direction)].map(|root| (direction, root)))
+-    .filter(|(_, root)| {
+-        (0..4).all(|index| score_diagnostic(root.completed.score)[index] >= ordinary_score[index])
+-    })
+-    .filter(|(_, root)| useful_endpoint(root.endpoints, origin, observation))
+-    .max_by(|(left_direction, left), (right_direction, right)| {
+-        left.completed
+-            .score
+-            .cmp(&right.completed.score)
+-            .then_with(|| direction_index(*right_direction).cmp(&direction_index(*left_direction)))
+-    })
+-}
+-
+-fn useful_endpoint(endpoints: [Position; 4], origin: CellId, observation: &Observation) -> bool {
+-    let Some(target) = endpoints[0].cell() else {
+-        return false;
+-    };
+-    endpoints
+-        .iter()
+-        .all(|position| position.cell() == Some(target))
+-        && adjacent_cells(origin).contains(&target)
+-        && !blocked(observation, Some(target))
+-        && adjacent_cells(target).into_iter().any(|cell| {
+-            observation.parts().arena.blocks.contains(&cell)
+-                && !adjacent_cells(origin).contains(&cell)
+-        })
+-}
+-
+--- a/core/src/cpu/experimental/quiet_frontier_exit_support.rs
++++ b/core/src/cpu/experimental/quiet_frontier_exit_support.rs
+@@ -6,0 +7 @@
++use super::scoring::score_diagnostic;
+@@ -265,0 +267,51 @@
++
++pub(super) fn select_root(
++    roots: &[Option<Root>; 4],
++    axis: Direction,
++    renewing: bool,
++    origin: CellId,
++    observation: &Observation,
++    ordinary: Completed,
++) -> Option<(Direction, Root)> {
++    let ordinary_score = score_diagnostic(ordinary.score);
++    [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++    .into_iter()
++    .filter(|direction| {
++        if renewing {
++            *direction == axis
++        } else {
++            perpendicular(*direction, axis)
++        }
++    })
++    .filter_map(|direction| roots[direction_index(direction)].map(|root| (direction, root)))
++    .filter(|(_, root)| {
++        (0..4).all(|index| score_diagnostic(root.completed.score)[index] >= ordinary_score[index])
++    })
++    .filter(|(_, root)| useful_endpoint(root.endpoints, origin, observation))
++    .max_by(|(left_direction, left), (right_direction, right)| {
++        left.completed
++            .score
++            .cmp(&right.completed.score)
++            .then_with(|| direction_index(*right_direction).cmp(&direction_index(*left_direction)))
++    })
++}
++
++fn useful_endpoint(endpoints: [Position; 4], origin: CellId, observation: &Observation) -> bool {
++    let Some(target) = endpoints[0].cell() else {
++        return false;
++    };
++    endpoints
++        .iter()
++        .all(|position| position.cell() == Some(target))
++        && adjacent_cells(origin).contains(&target)
++        && !blocked(observation, Some(target))
++        && adjacent_cells(target).into_iter().any(|cell| {
++            observation.parts().arena.blocks.contains(&cell)
++                && !adjacent_cells(origin).contains(&cell)
++        })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_checkpoint_diagnosis.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_checkpoint_diagnosis.rs
+@@ -64 +64 @@
+-    assert_eq!(quiet.report.physical_subset_fingerprint, "750ca0e7ff350474");
++    assert_eq!(quiet.report.physical_subset_fingerprint, "90a1b183166d1285");
+@@ -66 +66 @@
+-    assert_eq!(quiet.quiet.substitutions, 1);
++    assert_eq!(quiet.quiet.substitutions, 4);
+@@ -70 +70 @@
+-    assert_eq!(quiet.quiet.rows[1].reason, "candidateMissing");
++    assert_eq!(quiet.quiet.rows[1].reason, "renewedExit");
+@@ -72 +72,4 @@
+-    assert_eq!(east_x(&quiet.checkpoints, 1_972), [8_972, 9_126, 9_280, 9_433]);
++    assert_eq!(
++        east_x(&quiet.checkpoints, 1_972),
++        [8_972, 9_126, 9_280, 9_433]
++    );

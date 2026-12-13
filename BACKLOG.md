@@ -45,7 +45,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [checkpoint diagnosis](docs/history/cpu-map37-frontier-checkpoints-2026-12-13.md)
     shows that recalculating the perpendicular filter excludes the committed
     direction even while its four modeled branches still reach the next cell.
-    Validate same-direction renewal before a broader screen.
+    The [same-direction renewal](docs/history/cpu-map37-frontier-renewal-2026-12-13.md)
+    reaches the adjacent tile but raises full-match non-exempt stationary updates
+    from 70 to 127. Keep this arm in the lab and trace the additional retained
+    waits before changing the trigger again.
   - Use the [56-point side-exit screen](docs/history/cpu-connectivity-development-2026-12-13.md)
     as the safer development control. The [optimized structural candidate](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#combined-with-guarded-chain-recovery)
     scores 59 out of 96 versus 52 for retained Search. Its map-clustered interval includes

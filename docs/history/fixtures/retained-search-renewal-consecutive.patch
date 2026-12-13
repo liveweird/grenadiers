@@ -1,0 +1,192 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
+@@ -80 +80,68 @@
+-    run_with_boundary(missed, fallback_enabled, None)
++    run_with_boundary(missed, fallback_enabled, false, None)
++}
++
++fn run_with_consecutive_misses(missed: &[Tick]) -> (Value, AdmittedActions) {
++    run_with_boundary(missed, true, true, None)
++}
++
++#[test]
++#[ignore = "fresh independently checked consecutive renewal fallbacks"]
++fn selected_paced_consecutive_renewal_fallback_preserves_escape() {
++    let (control, control_inputs) = run_with_misses(&[], false);
++    let (on_time, on_time_inputs) = run_with_consecutive_misses(&[]);
++    let (single_mode, _) = run_with_misses(&[Tick(1779), Tick(1782)], true);
++    let (recovered, recovered_inputs) = run_with_consecutive_misses(&[Tick(1779), Tick(1782)]);
++    let (third, third_inputs) = run_with_consecutive_misses(&[Tick(1779), Tick(1782), Tick(1785)]);
++    let (ineligible, _) = run_with_consecutive_misses(&[Tick(423)]);
++
++    assert_eq!(control_inputs, on_time_inputs);
++    assert_eq!(
++        control["physicalFingerprint"],
++        on_time["physicalFingerprint"]
++    );
++    assert_eq!(control["controllerWork"], on_time["controllerWork"]);
++    assert_eq!(single_mode["roundResult"], "Winner(Two)");
++    assert_eq!(single_mode["physicalFingerprint"], "584f9013346eba57");
++    assert_eq!(single_mode["admittedHumanActions"], 962);
++    assert_eq!(
++        single_mode["fallbackAdmissions"].as_array().unwrap().len(),
++        1
++    );
++    assert_eq!(control_inputs, recovered_inputs);
++    assert_eq!(
++        control["physicalFingerprint"],
++        recovered["physicalFingerprint"]
++    );
++    assert_eq!(control["controllerWork"], recovered["controllerWork"]);
++    let recovered_fallbacks = recovered["fallbackAdmissions"].as_array().unwrap();
++    assert_eq!(recovered_fallbacks.len(), 2);
++    assert_eq!(recovered_fallbacks[0]["executionTick"], 1780);
++    assert_eq!(recovered_fallbacks[1]["executionTick"], 1783);
++    assert!(
++        recovered_fallbacks
++            .iter()
++            .all(|row| row["committed"] == true)
++    );
++    assert_eq!(control_inputs, third_inputs);
++    assert_eq!(control["physicalFingerprint"], third["physicalFingerprint"]);
++    assert_eq!(control["controllerWork"], third["controllerWork"]);
++    let third_fallbacks = third["fallbackAdmissions"].as_array().unwrap();
++    assert_eq!(third_fallbacks.len(), 3);
++    assert_eq!(third_fallbacks[2]["executionTick"], 1786);
++    assert!(third_fallbacks.iter().all(|row| row["committed"] == true));
++    assert!(
++        ineligible["fallbackAdmissions"]
++            .as_array()
++            .unwrap()
++            .is_empty()
++    );
++
++    println!(
++        "GRENADIERS_CPU_PACED_CONSECUTIVE_RENEWAL={}",
++        json!({
++            "control":control,"consecutiveOnTime":on_time,
++            "singleModeDoubleMiss":single_mode,"recoveredDoubleMiss":recovered,
++            "thirdConsecutiveMiss":third,"thirdAdmissions":third_inputs.len(),
++            "ineligibleEarlyMiss":ineligible,
++        })
++    );
+@@ -87 +154 @@
+-    let (report, actions) = run_with_boundary(&[], true, Some(fence));
++    let (report, actions) = run_with_boundary(&[], true, true, Some(fence));
+@@ -105,0 +173 @@
++    consecutive: bool,
+@@ -112 +180,6 @@
+-        run.search.enable_renewal_fallback();
++        if consecutive {
++            run.search
++                .enable_consecutive_renewal_fallback(&mut run.driver);
++        } else {
++            run.search.enable_renewal_fallback();
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
+@@ -5,0 +6 @@
++use super::report::RenewalFallbackMode;
+@@ -18 +19 @@
+-        if !self.renewal_fallback_enabled {
++        if self.renewal_fallback_mode == RenewalFallbackMode::Disabled {
+@@ -41,0 +43 @@
++            let continuation = decision.continuation?;
+@@ -47 +49,19 @@
+-            (!previous_slot_used_fallback
++            let independent_consecutive = self.renewal_fallback_mode
++                == RenewalFallbackMode::ConsecutiveFresh
++                && self.accepted_fallback.is_some_and(|accepted| {
++                    accepted.source.world == receipt.world
++                        && accepted.source.seat == receipt.seat
++                        && accepted.source.epoch == receipt.epoch
++                        && accepted.source.receipt_generation == receipt.receipt_generation
++                        && accepted.source.observation_tick.0.checked_add(3)
++                            == Some(receipt.observation_tick.0)
++                        && accepted.source.expected_execution_tick.0.checked_add(3)
++                            == Some(receipt.expected_execution_tick.0)
++                        && accepted.movement.seat == receipt.seat
++                        && accepted.movement.world == receipt.world
++                        && accepted.movement.command_epoch == receipt.epoch
++                        && accepted.movement.admission_tick == accepted.source.observation_tick
++                        && accepted.movement.movement == proposal.intent.movement
++                        && accepted.continuation == continuation
++                });
++            ((!previous_slot_used_fallback || independent_consecutive)
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
+@@ -32 +32,4 @@
+-use report::{OwnerIdentity, PacedSearchSample, Pending, elapsed, nanos, owner_identity};
++use report::{
++    AcceptedFallback, OwnerIdentity, PacedSearchSample, Pending, RenewalFallbackMode, elapsed,
++    nanos, owner_identity,
++};
+@@ -42 +45 @@
+-    renewal_fallback_enabled: bool,
++    renewal_fallback_mode: RenewalFallbackMode,
+@@ -43,0 +47 @@
++    accepted_fallback: Option<AcceptedFallback>,
+@@ -56 +60 @@
+-            renewal_fallback_enabled: false,
++            renewal_fallback_mode: RenewalFallbackMode::Disabled,
+@@ -57,0 +62 @@
++            accepted_fallback: None,
+@@ -62 +67,6 @@
+-        self.renewal_fallback_enabled = true;
++        self.renewal_fallback_mode = RenewalFallbackMode::Single;
++    }
++
++    pub(in super::super) fn enable_consecutive_renewal_fallback(&mut self, driver: &mut Driver) {
++        driver.enable_wait_witnesses_for_experiment();
++        self.renewal_fallback_mode = RenewalFallbackMode::ConsecutiveFresh;
+@@ -268,0 +279 @@
++            self.accepted_fallback = None;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_ready.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_ready.rs
+@@ -5 +5,3 @@
+-use super::report::FallbackAdmission;
++use crate::game::rooms::roster_owner::driver::wait_witness::MovementReceipt;
++
++use super::report::{AcceptedFallback, FallbackAdmission};
+@@ -13,0 +16 @@
++    movement_receipt: Option<MovementReceipt>,
+@@ -26,0 +30 @@
++        let continuation = fallback.decision.continuation;
+@@ -34,0 +39,9 @@
++        if applied.committed
++            && let (Some(movement), Some(continuation)) = (applied.movement_receipt, continuation)
++        {
++            self.accepted_fallback = Some(AcceptedFallback {
++                source: pending.receipt,
++                movement,
++                continuation,
++            });
++        }
+@@ -136,0 +150 @@
++            movement_receipt: acceptance.movement_receipt,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
+@@ -7 +7,4 @@
+-    cpu::{Observation, WorldId, experimental::Decision},
++    cpu::{
++        Observation, WorldId,
++        experimental::{Decision, EscapeContinuation},
++    },
+@@ -10,0 +14,2 @@
++
++use crate::game::rooms::roster_owner::driver::wait_witness::MovementReceipt;
+@@ -41,0 +47,14 @@
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum RenewalFallbackMode {
++    Disabled,
++    Single,
++    ConsecutiveFresh,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct AcceptedFallback {
++    pub(super) source: SearchShadowReceipt,
++    pub(super) movement: MovementReceipt,
++    pub(super) continuation: EscapeContinuation,

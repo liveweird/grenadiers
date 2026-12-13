@@ -62,6 +62,8 @@ measures owner preparation and fallback admissions alongside worker
 delivery with the optional renewal enabled and disabled.
 The [workerless renewal comparison](../history/cpu-search-renewal-workerless-2026-12-13.md)
 tests a full bounded queue and a sender disconnect under controlled service.
+The [consecutive renewal comparison](../history/cpu-search-renewal-consecutive-2026-12-13.md)
+tests whether two or three fresh checks preserve the same escape under repeated misses.
 
 The acceptance decision still needs a reference host and supported load, CPU decision
 and job latency limits, missed or stale result limits, an RSS limit and required lifecycle

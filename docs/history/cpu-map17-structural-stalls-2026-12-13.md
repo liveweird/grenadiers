@@ -125,3 +125,61 @@ evidence is in `target/cpu-map17-lateral-recovery/`.
 | Source proof | `0d6720841fc4b9f460e761ef343b426f45d1d9bb3952446a20241572da1a81ff` |
 | Native traces | `bf37e77920f9767f19e640dda3599303cd07796b647cb159423be4023e1903be` |
 | Assessment | `96dca77834929d6c3de9311fba33161eaee318622a21c20d119f9d8fc57f7249` |
+
+## The sideways preference across the development league
+
+The opt-in rule considers a fresh recovery at a reached frontier with
+one visible rival timed bomb, no own live bomb and no active flame.
+It compares the already-completed straight routes only after ordinary
+plant selection. The original route's two scored endpoints must stay
+in the current cell. The alternate must match the five protected score
+fields and both scored endpoints must agree on another open tile beside
+a soft block. The check charges its scans to the existing allowance and
+returns the ordinary result on exhaustion.
+
+| Metric across 96 cases | Optimized structural control | With sideways preference |
+| --- | ---: | ---: |
+| Wins / draws / losses | 22 / 74 / 0 | 22 / 74 / 0 |
+| Score | 59 | 59 |
+| Directional stationary updates | 15,728 / 948,094 (1.66%) | 11,852 / 957,262 (1.24%) |
+| Physical bombs | 4,284 | 4,668 |
+| Pickups | 342 | 332 |
+
+The map-17 seat-One Hard70 match reproduces the exact improvement from
+725 to 54 stationary updates. The Standard62 match selects twice and
+improves from 751 to 130. Both still draw. Map-37 Standard62 gains a
+win in each seat and map-43 seat-One loses its two wins against Hard70
+and Standard62. Each of those outcomes repeats under both seed labels.
+Search survives in every score-changing match, and the full cohort
+records no new deaths.
+
+Map-37 seat Two against Standard62 is the only new material stationary
+regression against the structural control, under both labels. The
+number of material stationary regressions against retained Search falls
+from eight labels to four. The score gain over retained Search remains
+7.29 percentage points, with a map-clustered 95% interval of 1.04 to
+13.54 points. The traded wins and unresolved stalls keep this variant in
+development.
+
+The rule selects 36 times across 18 labels, changing nine distinct
+trajectories. The other 78 full reports agree with the control outside
+elapsed fields and the expected added work. The selection checks charge
+62,088 additional work units across the cohort.
+
+Apply the [development ranking delta](fixtures/retained-search-lateral-recovery-development.patch)
+after the exact sideways replay delta. It reproduces six changes or
+additions and 2,837 unchanged files. Use the same offline release build
+and the eight ignored tests ending in
+`lateral_recovery_development_tests::selected_lateral_recovery_development_map_<seed>`.
+Seeds are 11, 17, 23, 29, 31, 37, 41 and 43. All runs pass ordinary input,
+queue drainage, exact shadow and Replay43. The exact observer, exact
+replay and three focused Core tests pass. Local evidence is in
+`target/cpu-lateral-recovery-development/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Frozen comparison scope | `6d441ba80624332aa5c2401c9845833867ad88f51c2f6848254564eb0de2eeac` |
+| Server executable | `e12b77de6279351ab11ab0b5a62a04f210110de5571f70ac633748917bad9227` |
+| Source proof | `094f88e9d5d6bcd5caadd60b5d866a47d002b09242c15fd06b508f13547ff9ea` |
+| Development reports | `d9ad763348e1b4a79fa95c47a56d75cdcaaf20876f3acfaf3cfa6c076f2ce804` |
+| Assessment | `4bcfa51fba232ef04e67d6a8e64371fff106ba00a212d4772a8507bedb0fd82a` |

@@ -1,0 +1,166 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -16,0 +17,2 @@
++#[path = "cpu_challenger_league_pickup_move_outcome_audit.rs"]
++mod pickup_move_outcome_audit;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_outcome_audit.rs
+@@ -0,0 +1,158 @@
++use grenadiers_core::{
++    cpu::experimental::{with_ordinary_root_development, with_pickup_move_preference},
++    game::SeatId,
++};
++use serde_json::{Value, json};
++
++use super::super::{
++    LEAGUE_UPDATE_CAP, LeagueReport,
++    map41_survival_capture::{Map41SurvivalCapture, capture},
++    map41_survival_tests::capture_commands,
++    run_with_diagnostics,
++};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++const REACTIVE_CONTROL: &str = "cd538b88e80de304";
++const REACTIVE_TREATMENT: &str = "02bd85078c6094c0";
++const STANDARD_CONTROL: &str = "64b3ee2cd65ca867";
++const STANDARD_TREATMENT: &str = "7885329937e4a09b";
++
++struct Arm {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<Value>,
++}
++
++#[test]
++#[ignore = "bounded map-11 pickup-move outcome audit"]
++fn selected_pickup_move_map11_outcome_audit() {
++    let reactive = case(ReferenceProfile::AggressiveReactive, "map11-reactive-outcome");
++    let standard = case(ReferenceProfile::Standard62, "map11-standard-outcome");
++    let reactive_control = run_arm(reactive, false);
++    let reactive_treatment = run_arm(reactive, true);
++    let standard_control = run_arm(standard, false);
++    let standard_treatment = run_arm(standard, true);
++
++    assert_arm(&reactive_control, REACTIVE_CONTROL, "Draw(Timeout)");
++    assert_arm(&reactive_treatment, REACTIVE_TREATMENT, "Winner(Two)");
++    assert_arm(&standard_control, STANDARD_CONTROL, "Winner(Two)");
++    assert_arm(&standard_treatment, STANDARD_TREATMENT, "Draw(Timeout)");
++
++    println!(
++        "GRENADIERS_CPU_PICKUP_MOVE_OUTCOME_AUDIT={}",
++        json!({
++            "reactive": comparison(&reactive_control, &reactive_treatment),
++            "standard": comparison(&standard_control, &standard_treatment),
++            "winningTerminalCauses": {
++                "reactiveTreatment": terminal(&reactive_treatment),
++                "standardControl": terminal(&standard_control),
++            },
++        })
++    );
++}
++
++fn case(reference: ReferenceProfile, label: &'static str) -> LeagueCase {
++    LeagueCase {
++        label,
++        arena_seed: 11,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference,
++    }
++}
++
++fn run_arm(case: LeagueCase, treatment: bool) -> Arm {
++    let operation = || {
++        capture_commands(SeatId::Two, false, || {
++            capture(SeatId::Two, || {
++                with_ordinary_root_development(|| {
++                    with_strongest(|| run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 80))
++                })
++            })
++        })
++    };
++    let (result, selected) = if treatment {
++        let (value, summary) = with_pickup_move_preference(operation);
++        assert!(summary.selected > 0);
++        (value, summary.selected)
++    } else {
++        (operation(), 0)
++    };
++    let ((((report, _), _), native), command_rows) = result;
++    let report = report.unwrap();
++    super::move_progress_development_tests::assert_ordinary(&report);
++    let commands = command_rows
++        .iter()
++        .map(|row| serde_json::to_value(row).unwrap())
++        .collect();
++    let _ = selected;
++    Arm { report, native, commands }
++}
++
++fn assert_arm(arm: &Arm, fingerprint: &str, result: &str) {
++    assert_eq!(arm.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(arm.report.round_result.as_deref(), Some(result));
++}
++
++fn comparison(control: &Arm, treatment: &Arm) -> Value {
++    let first = control
++        .commands
++        .iter()
++        .zip(&treatment.commands)
++        .position(|(left, right)| left != right);
++    json!({
++        "controlReport": report(&control.report),
++        "treatmentReport": report(&treatment.report),
++        "firstChangedDecisionIndex": first,
++        "controlDecision": first.map(|index| &control.commands[index]),
++        "treatmentDecision": first.map(|index| &treatment.commands[index]),
++        "controlTrajectory": first.map(|index| trajectory(control, decision_tick(control, index))),
++        "treatmentTrajectory": first.map(|index| trajectory(treatment, decision_tick(treatment, index))),
++        "controlTerminal": terminal(control),
++        "treatmentTerminal": terminal(treatment),
++    })
++}
++
++fn report(report: &LeagueReport) -> Value {
++    json!({
++        "result": report.round_result,
++        "runningUpdates": report.running_updates,
++        "fingerprint": report.physical_subset_fingerprint,
++        "shadowExact": report.shadow_exact,
++        "replayExact": report.replay_exact,
++        "pendingQueueAfterDrain": report.pending_queue_after_drain,
++        "outstandingControllers": report.outstanding_controllers,
++    })
++}
++
++fn decision_tick(arm: &Arm, index: usize) -> u64 {
++    arm.commands[index]["observedTick"].as_u64().unwrap()
++}
++
++fn trajectory(arm: &Arm, tick: u64) -> Value {
++    let steps = arm.native.steps.iter().filter(|step| {
++        step.tick >= tick.saturating_sub(2) && step.tick <= tick + 12
++    }).collect::<Vec<_>>();
++    let inputs = arm.native.inputs.iter().filter(|input| {
++        input.drained_at_tick >= tick.saturating_sub(2) && input.drained_at_tick <= tick + 12
++    }).collect::<Vec<_>>();
++    json!({"steps": steps, "admittedInputs": inputs})
++}
++
++fn terminal(arm: &Arm) -> Value {
++    let decisive = arm.native.steps.iter().rposition(|step| {
++        step.events.iter().any(|event| matches!(event.kind, "actorEliminated" | "roundEnded"))
++    });
++    let steps = decisive.map(|index| {
++        arm.native.steps[index.saturating_sub(12)..=(index + 2).min(arm.native.steps.len() - 1)]
++            .iter().collect::<Vec<_>>()
++    }).unwrap_or_default();
++    let terminal_tick = steps.last().map(|step| step.tick);
++    let hazards = terminal_tick.map(|tick| arm.native.hazard_tail.iter().filter(|hazard| {
++        hazard.tick >= tick.saturating_sub(12) && hazard.tick <= tick
++    }).collect::<Vec<_>>()).unwrap_or_default();
++    json!({"steps": steps, "hazards": hazards})
++}

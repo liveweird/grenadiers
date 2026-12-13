@@ -40,7 +40,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     decisions, a completed same-direction move ties the plant through three-update
     progress and the scripted plant wins on its final approach score. The
     [move preference screen](docs/history/cpu-pickup-move-development-2026-12-13.md)
-    trades a Reactive win for a Standard62 win on map 11 and retains 59 points.
+    gains a Reactive win and loses a Standard62 win on map 11, retaining 59 points.
     Keep the plant-first control while investigating the change in pressure.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)

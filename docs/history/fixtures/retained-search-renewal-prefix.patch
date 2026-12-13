@@ -1,0 +1,1168 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/continuation_search.rs
+@@ -0,0 +1,124 @@
++use crate::cpu::{ManualIntent, Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::diagnostics::requested_detonation;
++use super::navigation::TerrainCache;
++use super::recovery::search_continuation;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::{
++    Diagnostics, EscapeContinuation, NoPlan, Proposal, RenewalDiagnostic, SelectedProgramDiagnostic,
++};
++
++pub(super) struct Prefix {
++    pub(super) proposal: Result<Proposal, NoPlan>,
++    pub(super) diagnostics: Diagnostics,
++}
++
++pub(super) fn prepare(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: EscapeContinuation,
++    work: &mut WorkBudget,
++) -> Prefix {
++    let before = work.spent();
++    let mut diagnostics = Diagnostics::default();
++    let proposal = search_continuation(
++        observation,
++        scene,
++        continuation,
++        execution_tick,
++        work,
++        &mut diagnostics,
++    );
++    diagnostics.renewal = match proposal {
++        Ok(_) => RenewalDiagnostic::Accepted,
++        Err(error) => RenewalDiagnostic::Refused(error),
++    };
++    diagnostics.work_spent = work.spent() - before;
++    Prefix {
++        proposal,
++        diagnostics,
++    }
++}
++
++pub(super) fn finish(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: EscapeContinuation,
++    prefix: Prefix,
++    work: &mut WorkBudget,
++) -> (
++    Result<Proposal, NoPlan>,
++    Option<EscapeContinuation>,
++    Diagnostics,
++) {
++    let before = work.spent();
++    let Prefix {
++        proposal,
++        mut diagnostics,
++    } = prefix;
++    if let Err(error) = proposal
++        && let Ok(completed) = super::chain_recovery_probe::replace_refusal(
++            observation,
++            scene,
++            execution_tick,
++            Err(error),
++            super::search::retained_stop(continuation, execution_tick),
++            work,
++            &mut diagnostics,
++        )
++    {
++        diagnostics.selected = Some(completed.selected);
++        diagnostics.work_spent += work.spent() - before;
++        return (Ok(completed.proposal), completed.continuation, diagnostics);
++    }
++    if let Ok(renewed) = proposal
++        && let (mut cache, mut terrain) = (ScenarioCache::default(), TerrainCache::default())
++        && let Some(completed) = super::frontier_plant_search::try_after_renewal(
++            observation,
++            scene,
++            execution_tick,
++            continuation,
++            renewed,
++            &mut cache,
++            &mut terrain,
++            work,
++            &mut diagnostics,
++        )
++    {
++        diagnostics.selected = Some(completed.selected);
++        diagnostics.work_spent += work.spent() - before;
++        return (Ok(completed.proposal), completed.continuation, diagnostics);
++    }
++    if proposal.is_ok()
++        && continuation.placed_at < continuation.started_at
++        && let (mut cache, mut terrain) = (ScenarioCache::default(), TerrainCache::default())
++        && let Ok(completed) = super::move_progress_experiment::without_move_progress_guard(|| {
++            super::search::search_inner(
++                observation,
++                scene,
++                execution_tick,
++                false,
++                false,
++                &mut cache,
++                &mut terrain,
++                work,
++                &mut diagnostics,
++            )
++        })
++        && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
++    {
++        diagnostics.selected = Some(completed.selected);
++        diagnostics.work_spent += work.spent() - before;
++        return (Ok(completed.proposal), completed.continuation, diagnostics);
++    }
++    diagnostics.selected = proposal.ok().map(|proposal| {
++        let requested = requested_detonation(observation, continuation);
++        SelectedProgramDiagnostic::retained(proposal, continuation, requested)
++    });
++    diagnostics.work_spent += work.spent() - before;
++    (proposal, Some(continuation), diagnostics)
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -8,0 +9 @@
++mod continuation_search;
+@@ -35,0 +37 @@
++mod prepared;
+@@ -101,0 +104,3 @@
++pub use prepared::{
++    ContinuationPreparation, PreparedContinuationDecision, prepare_continuation_decision,
++};
+@@ -171,4 +176 @@
+-    if observation.parts().tick.0.checked_add(1).map(Tick) != Some(_execution_tick)
+-        || _execution_tick.0.checked_add(210).is_none()
+-        || observation.parts().tick.0.checked_add(256).is_none()
+-    {
++    if !execution_tick_supported(observation, _execution_tick) {
+@@ -211,0 +214,6 @@
++fn execution_tick_supported(observation: &Observation, execution_tick: Tick) -> bool {
++    observation.parts().tick.0.checked_add(1).map(Tick) == Some(execution_tick)
++        && execution_tick.0.checked_add(210).is_some()
++        && observation.parts().tick.0.checked_add(256).is_some()
++}
++
+@@ -276,0 +285,2 @@
++mod prepared_tests;
++#[cfg(test)]
+--- /dev/null
++++ b/core/src/cpu/experimental/prepared.rs
+@@ -0,0 +1,169 @@
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::continuation_search::Prefix;
++use super::diagnostics::requested_detonation;
++use super::{
++    Decision, Diagnostics, EscapeContinuation, History, NoPlan, SceneError,
++    SelectedProgramDiagnostic, TacticalScene,
++};
++
++/// Result of attempting the optional continuation-only owner-side prefix.
++pub enum ContinuationPreparation {
++    /// There is no active continuation. The budget has not been touched.
++    Ineligible { work: WorkBudget },
++    /// Validation completed enough to be resumed without repeating its forecast.
++    Prepared(Box<PreparedContinuationDecision>),
++    /// Checked input or scene validation completed with a terminal refusal.
++    Complete {
++        decision: Box<Decision>,
++        work: WorkBudget,
++    },
++}
++
++/// Opaque, single-use continuation search state bound to one fair observation.
++pub struct PreparedContinuationDecision {
++    observation: Observation,
++    execution_tick: Tick,
++    scene: TacticalScene,
++    continuation: EscapeContinuation,
++    prefix: Prefix,
++    work: WorkBudget,
++    initial_spent: u32,
++}
++
++/// Runs only the existing retained-continuation validation prefix.
++#[must_use]
++pub fn prepare_continuation_decision(
++    observation: &Observation,
++    history: &History,
++    execution_tick: Tick,
++    mut work: WorkBudget,
++) -> ContinuationPreparation {
++    let Some(continuation) = history.continuation() else {
++        return ContinuationPreparation::Ineligible { work };
++    };
++    let initial_spent = work.spent();
++    if !super::execution_tick_supported(observation, execution_tick) {
++        return complete(
++            NoPlan::UnsupportedScene,
++            Diagnostics::default(),
++            work,
++            initial_spent,
++        );
++    }
++    let scene = match TacticalScene::new(observation, history, &mut work) {
++        Ok(scene) => scene,
++        Err(error) => {
++            return complete(
++                map_scene_error(error),
++                Diagnostics::default(),
++                work,
++                initial_spent,
++            );
++        }
++    };
++    let prefix = super::continuation_search::prepare(
++        observation,
++        &scene,
++        execution_tick,
++        continuation,
++        &mut work,
++    );
++    ContinuationPreparation::Prepared(Box::new(PreparedContinuationDecision {
++        observation: observation.clone(),
++        execution_tick,
++        scene,
++        continuation,
++        prefix,
++        work,
++        initial_spent,
++    }))
++}
++
++impl PreparedContinuationDecision {
++    /// Returns the work already charged to this single decision attempt.
++    #[must_use]
++    pub fn work_spent(&self) -> u32 {
++        self.work.spent() - self.initial_spent
++    }
++
++    /// Returns a currently validated movement-only receipt candidate.
++    #[must_use]
++    pub fn fallback(&self) -> Option<Decision> {
++        let proposal = self.prefix.proposal.ok()?;
++        let MovementIntent::Direction(direction) = proposal.intent.movement else {
++            return None;
++        };
++        if proposal.intent.manual.is_some()
++            || proposal.hold_ticks != 3
++            || self.scene.renewal_anchor.is_none()
++            || (1..3).any(|offset| {
++                self.continuation
++                    .movement_at(Tick(self.execution_tick.0 + offset))
++                    != MovementIntent::Direction(direction)
++            })
++        {
++            return None;
++        }
++        let mut diagnostics = self.prefix.diagnostics;
++        diagnostics.selected = Some(SelectedProgramDiagnostic::retained(
++            proposal,
++            self.continuation,
++            requested_detonation(&self.observation, self.continuation),
++        ));
++        diagnostics.work_spent = self.work_spent();
++        Some(Decision {
++            proposal: Ok(proposal),
++            continuation: Some(self.continuation),
++            diagnostics,
++        })
++    }
++
++    /// Resumes the ordinary search ordering with the prefix's remaining work.
++    #[must_use]
++    pub fn finish(mut self) -> (Decision, WorkBudget) {
++        let (proposal, continuation, mut diagnostics) = super::continuation_search::finish(
++            &self.observation,
++            &self.scene,
++            self.execution_tick,
++            self.continuation,
++            self.prefix,
++            &mut self.work,
++        );
++        diagnostics.work_spent = self.work.spent() - self.initial_spent;
++        (
++            Decision {
++                proposal,
++                continuation,
++                diagnostics,
++            },
++            self.work,
++        )
++    }
++}
++
++fn complete(
++    error: NoPlan,
++    mut diagnostics: Diagnostics,
++    work: WorkBudget,
++    initial_spent: u32,
++) -> ContinuationPreparation {
++    diagnostics.work_spent = work.spent() - initial_spent;
++    ContinuationPreparation::Complete {
++        decision: Box::new(Decision {
++            proposal: Err(error),
++            continuation: None,
++            diagnostics,
++        }),
++        work,
++    }
++}
++
++const fn map_scene_error(error: SceneError) -> NoPlan {
++    match error {
++        SceneError::Unsupported => NoPlan::UnsupportedScene,
++        SceneError::UnconfirmedStop => NoPlan::UnconfirmedStop,
++        SceneError::WorkExhausted => NoPlan::WorkExhausted,
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/prepared_tests.rs
+@@ -0,0 +1,156 @@
++use crate::cpu::{
++    BombKnowledge, Intent, ManualIntent, MemoryKey, MovementIntent, ObservedActor, ObservedBomb,
++    ObservedBombTrigger, UnknownBombFacts, WorkBudget,
++};
++use crate::game::{BlastKind, CellId, Direction, EntityId, Tick};
++
++use super::tests::{confirmed_history, observation, rebuild};
++use super::{
++    ContinuationPreparation, Decision, Diagnostics, EscapeContinuation, History, OwnAdmission,
++    Proposal, decide, prepare_continuation_decision,
++};
++
++#[test]
++fn accepted_split_is_identical_and_exposes_only_bound_stable_motion() {
++    let observed = observed_bomb(15);
++    let history = activated_history(Tick(193));
++    let (expected, expected_work) = one_shot(&observed, &history, 65_536);
++
++    let ContinuationPreparation::Prepared(prepared) =
++        prepare_continuation_decision(&observed, &history, Tick(16), WorkBudget::new(65_536))
++    else {
++        panic!("active continuation must prepare")
++    };
++    let fallback = prepared.fallback().expect("bound renewal is eligible");
++    assert_eq!(
++        fallback.proposal.unwrap().intent.movement,
++        MovementIntent::Direction(Direction::West)
++    );
++    assert_eq!(fallback.proposal.unwrap().intent.manual, None);
++    let (actual, work) = prepared.finish();
++    assert_eq!(actual, expected);
++    assert_eq!(work.spent(), expected_work);
++}
++
++#[test]
++fn refused_renewal_split_preserves_result_and_work() {
++    let observed = observed_bomb(15);
++    let history = activated_history(Tick(192));
++    let (expected, expected_work) = one_shot(&observed, &history, 65_536);
++
++    let ContinuationPreparation::Prepared(prepared) =
++        prepare_continuation_decision(&observed, &history, Tick(16), WorkBudget::new(65_536))
++    else {
++        panic!("a renewal refusal remains resumable")
++    };
++    assert_eq!(prepared.fallback(), None);
++    let (actual, work) = prepared.finish();
++    assert_eq!(actual, expected);
++    assert_eq!(work.spent(), expected_work);
++}
++
++#[test]
++fn exhausted_prefix_and_ineligible_path_preserve_budget_contracts() {
++    let observed = observed_bomb(15);
++    let history = activated_history(Tick(193));
++    let (expected, expected_work) = one_shot(&observed, &history, 10);
++    let ContinuationPreparation::Prepared(prepared) =
++        prepare_continuation_decision(&observed, &history, Tick(16), WorkBudget::new(10))
++    else {
++        panic!("scene fits before renewal exhausts")
++    };
++    assert_eq!(prepared.fallback(), None);
++    let (actual, work) = prepared.finish();
++    assert_eq!(actual, expected);
++    assert_eq!(work.spent(), expected_work);
++
++    let plain = confirmed_history(&observation(15));
++    let ContinuationPreparation::Ineligible { work } =
++        prepare_continuation_decision(&observation(15), &plain, Tick(16), WorkBudget::new(10))
++    else {
++        panic!("history without a continuation is ineligible")
++    };
++    assert_eq!(work.spent(), 0);
++}
++
++fn one_shot(observed: &crate::cpu::Observation, history: &History, limit: u32) -> (Decision, u32) {
++    let mut work = WorkBudget::new(limit);
++    let decision = decide(observed, history, Tick(16), &mut work);
++    (decision, work.spent())
++}
++
++fn activated_history(expected_detonation: Tick) -> History {
++    let basis = observation(12);
++    let key = key(&basis);
++    let mut history = confirmed_history(&basis);
++    let continuation = continuation(expected_detonation);
++    history.remember_decision(&Decision {
++        proposal: Ok(Proposal {
++            intent: Intent::moving(Direction::West).with_manual(ManualIntent::Bomb),
++            hold_ticks: 3,
++            execution_tick: Tick(13),
++        }),
++        continuation: Some(continuation),
++        diagnostics: Diagnostics::default(),
++    });
++    history
++        .admitted(OwnAdmission {
++            key,
++            execution_tick: Tick(13),
++            movement: Some(MovementIntent::Direction(Direction::West)),
++            bomb_accepted: true,
++        })
++        .unwrap();
++    history
++        .observe(&observed_bomb(15), &mut WorkBudget::new(1_000))
++        .unwrap();
++    history
++}
++
++fn continuation(expected_detonation: Tick) -> EscapeContinuation {
++    EscapeContinuation {
++        owner: EntityId(2),
++        bomb_cell: CellId::new(7, 7),
++        bomb_range: 2,
++        placed_at: Tick(13),
++        started_at: Tick(13),
++        root: Direction::West,
++        turn: Direction::South,
++        switch_at: Tick(34),
++        end_at: Tick(73),
++        retire_at: Tick(235),
++        expected_detonation: Some(expected_detonation),
++        observed_bomb: None,
++        speed: crate::game::SpeedLevel::Base,
++        initial_residual: 0,
++    }
++}
++
++fn observed_bomb(tick: u64) -> crate::cpu::Observation {
++    let mut parts = observation(tick).into_parts();
++    let ObservedActor::Visible(own) = &mut parts.actors[1] else {
++        unreachable!()
++    };
++    own.live_bomb_count = 1;
++    parts.bombs = BombKnowledge::Visible(vec![ObservedBomb {
++        id: EntityId(30),
++        placed_at: Tick(13),
++        cell: CellId::new(7, 7),
++        owner: EntityId(2),
++        range: 2,
++        trigger: ObservedBombTrigger::Timed {
++            remaining_ticks: u16::try_from(193 - tick).unwrap(),
++            paused: false,
++        },
++        blast: BlastKind::Standard,
++        unknown: UnknownBombFacts::ALL,
++    }]);
++    rebuild(parts)
++}
++
++fn key(observed: &crate::cpu::Observation) -> MemoryKey {
++    MemoryKey {
++        world: observed.parts().world,
++        cpu_seat: observed.parts().recipient,
++    }
++}
+--- a/core/src/cpu/experimental/scene.rs
++++ b/core/src/cpu/experimental/scene.rs
+@@ -2 +2,2 @@
+-    BombKnowledge, Observation, ObservedActor, ObservedBombTrigger, WorkBudget, WorkError,
++    BombKnowledge, Observation, ObservedActor, ObservedBomb, ObservedBombTrigger, WorkBudget,
++    WorkError,
+@@ -38,0 +40 @@
++    pub(crate) renewal_anchor: Option<ObservedBomb>,
+@@ -150 +152,11 @@
+-        let observed_owned_bomb = bombs.iter().any(|bomb| bomb.owner == own.id);
++        let continuation = history.continuation();
++        let mut observed_owned_bomb = false;
++        let mut renewal_anchor = None;
++        for bomb in bombs {
++            observed_owned_bomb |= bomb.owner == own.id;
++            if continuation
++                .is_some_and(|active| renewal_anchor_matches(active, own.id, bomb, parts.tick))
++            {
++                renewal_anchor = Some(*bomb);
++            }
++        }
+@@ -159 +171 @@
+-        let residual = if let Some(continuation) = history.continuation() {
++        let residual = if let Some(continuation) = continuation {
+@@ -180,0 +193 @@
++            renewal_anchor,
+@@ -183,0 +197,23 @@
++}
++
++fn renewal_anchor_matches(
++    continuation: super::EscapeContinuation,
++    owner: EntityId,
++    bomb: &ObservedBomb,
++    tick: Tick,
++) -> bool {
++    let ObservedBombTrigger::Timed {
++        remaining_ticks: remaining_ticks @ 1..,
++        paused: false,
++    } = bomb.trigger
++    else {
++        return false;
++    };
++    continuation.owner == owner
++        && continuation.observed_bomb == Some(bomb.id)
++        && bomb.owner == owner
++        && bomb.placed_at == continuation.placed_at
++        && bomb.cell == continuation.bomb_cell
++        && bomb.range == continuation.bomb_range
++        && bomb.blast == BlastKind::Standard
++        && bomb.placed_at.0.checked_add(180) == tick.0.checked_add(u64::from(remaining_ticks))
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -4 +3,0 @@
+-use super::diagnostics::requested_detonation;
+@@ -8 +6,0 @@
+-use super::recovery::search_continuation;
+@@ -11,3 +9 @@
+-use super::{
+-    Diagnostics, EscapeContinuation, NoPlan, Proposal, RenewalDiagnostic, SelectedProgramDiagnostic,
+-};
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
+@@ -45 +40,0 @@
+-    let mut diagnostics = Diagnostics::default();
+@@ -47 +42 @@
+-        let proposal = search_continuation(
++        let prefix = super::continuation_search::prepare(
+@@ -49,0 +45 @@
++            execution_tick,
+@@ -50,0 +47,5 @@
++            work,
++        );
++        return super::continuation_search::finish(
++            observation,
++            scene,
+@@ -51,0 +53,2 @@
++            continuation,
++            prefix,
+@@ -53 +55,0 @@
+-            &mut diagnostics,
+@@ -55,67 +57,2 @@
+-        diagnostics.renewal = match proposal {
+-            Ok(_) => RenewalDiagnostic::Accepted,
+-            Err(error) => RenewalDiagnostic::Refused(error),
+-        };
+-        if let Err(error) = proposal
+-            && let Ok(completed) = super::chain_recovery_probe::replace_refusal(
+-                observation,
+-                scene,
+-                execution_tick,
+-                Err(error),
+-                retained_stop(continuation, execution_tick),
+-                work,
+-                &mut diagnostics,
+-            )
+-        {
+-            diagnostics.selected = Some(completed.selected);
+-            diagnostics.work_spent = work.spent() - before;
+-            return (Ok(completed.proposal), completed.continuation, diagnostics);
+-        }
+-        if let Ok(renewed) = proposal
+-            && let (mut cache, mut terrain) = (ScenarioCache::default(), TerrainCache::default())
+-            && let Some(completed) = super::frontier_plant_search::try_after_renewal(
+-                observation,
+-                scene,
+-                execution_tick,
+-                continuation,
+-                renewed,
+-                &mut cache,
+-                &mut terrain,
+-                work,
+-                &mut diagnostics,
+-            )
+-        {
+-            diagnostics.selected = Some(completed.selected);
+-            diagnostics.work_spent = work.spent() - before;
+-            return (Ok(completed.proposal), completed.continuation, diagnostics);
+-        }
+-        if proposal.is_ok()
+-            && continuation.placed_at < continuation.started_at
+-            && let (mut cache, mut terrain) = (ScenarioCache::default(), TerrainCache::default())
+-            && let Ok(completed) =
+-                super::move_progress_experiment::without_move_progress_guard(|| {
+-                    search_inner(
+-                        observation,
+-                        scene,
+-                        execution_tick,
+-                        false,
+-                        false,
+-                        &mut cache,
+-                        &mut terrain,
+-                        work,
+-                        &mut diagnostics,
+-                    )
+-                })
+-            && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
+-        {
+-            diagnostics.selected = Some(completed.selected);
+-            diagnostics.work_spent = work.spent() - before;
+-            return (Ok(completed.proposal), completed.continuation, diagnostics);
+-        }
+-        diagnostics.selected = proposal.ok().map(|proposal| {
+-            let requested = requested_detonation(observation, continuation);
+-            SelectedProgramDiagnostic::retained(proposal, continuation, requested)
+-        });
+-        diagnostics.work_spent = work.spent() - before;
+-        return (proposal, Some(continuation), diagnostics);
+-    }
++    }
++    let mut diagnostics = Diagnostics::default();
+@@ -159 +96 @@
+-fn search_inner(
++pub(super) fn search_inner(
+--- a/server/src/game/rooms/cpu/worker_search_shadow.rs
++++ b/server/src/game/rooms/cpu/worker_search_shadow.rs
+@@ -14,5 +14,5 @@
+-            Decision, FrontierLateTurnFilterArm, History, MoveProgressExperiment,
+-            RivalStopPlantExperiment, decide, with_chain_recovery_development,
+-            with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
+-            with_lateral_recovery_development, with_move_progress_experiment,
+-            with_rival_stop_plant_experiment,
++            ContinuationPreparation, Decision, FrontierLateTurnFilterArm, History,
++            MoveProgressExperiment, RivalStopPlantExperiment, decide,
++            with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++            with_frontier_late_turn_filter, with_lateral_recovery_development,
++            with_move_progress_experiment, with_rival_stop_plant_experiment,
+@@ -72,0 +73 @@
++    preparation: ContinuationPreparation,
+@@ -103,0 +105,3 @@
++            preparation: ContinuationPreparation::Ineligible {
++                work: Self::planning_work_budget(),
++            },
+@@ -106,0 +111,12 @@
++    }
++
++    pub(in crate::game::rooms) fn with_preparation(
++        mut self,
++        preparation: ContinuationPreparation,
++    ) -> Self {
++        self.preparation = preparation;
++        self
++    }
++
++    pub(in crate::game::rooms) fn planning_work_budget() -> WorkBudget {
++        WorkBudget::new(SEARCH_WORK_ALLOWANCE)
+@@ -136,0 +153,5 @@
++    let prepared_work = match &job.preparation {
++        ContinuationPreparation::Ineligible { work } => work.spent(),
++        ContinuationPreparation::Prepared(prepared) => prepared.work_spent(),
++        ContinuationPreparation::Complete { work, .. } => work.spent(),
++    };
+@@ -138 +159 @@
+-        return cancelled(0);
++        return cancelled(prepared_work);
+@@ -144 +165 @@
+-            return cancelled(0);
++            return cancelled(prepared_work);
+@@ -148,5 +169,5 @@
+-        return cancelled(0);
+-    }
+-
+-    let mut work = WorkBudget::new(SEARCH_WORK_ALLOWANCE);
+-    let (((((decision, _lateral), _chain), _connectivity), _late), _rival) =
++        return cancelled(prepared_work);
++    }
++
++    let preparation = job.preparation;
++    let ((((((decision, work), _lateral), _chain), _connectivity), _late), _rival) =
+@@ -158,7 +179,14 @@
+-                            with_lateral_recovery_development(|| {
+-                                decide(
+-                                    &job.observation,
+-                                    &job.history,
+-                                    job.receipt.expected_execution_tick,
+-                                    &mut work,
+-                                )
++                            with_lateral_recovery_development(|| match preparation {
++                                ContinuationPreparation::Ineligible { mut work } => {
++                                    let decision = decide(
++                                        &job.observation,
++                                        &job.history,
++                                        job.receipt.expected_execution_tick,
++                                        &mut work,
++                                    );
++                                    (decision, work)
++                                }
++                                ContinuationPreparation::Prepared(prepared) => prepared.finish(),
++                                ContinuationPreparation::Complete { decision, work } => {
++                                    (*decision, work)
++                                }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
+@@ -1 +1,4 @@
+-use grenadiers_core::{game::StepEventKind, room::MatchPhase};
++use grenadiers_core::{
++    game::{SeatId, StepEventKind},
++    room::MatchPhase,
++};
+@@ -16 +19 @@
+-    let (control, control_inputs) = run_with_miss(None);
++    let (control, control_inputs) = run_with_misses(&[], false);
+@@ -18 +21 @@
+-        let (report, inputs) = run_with_miss(Some(missed));
++        let (report, inputs) = run_with_misses(&[missed], false);
+@@ -44 +47,61 @@
+-fn run_with_miss(missed: Option<Tick>) -> (Value, AdmittedActions) {
++#[test]
++#[ignore = "current-view one-slot Search renewal fallback under controlled native delivery"]
++fn selected_paced_retained_renewal_fallback_preserves_escape() {
++    let (control, control_inputs) = run_with_misses(&[], false);
++    let (on_time, on_time_inputs) = run_with_misses(&[], true);
++    let (one_miss, one_miss_inputs) = run_with_misses(&[Tick(1779)], true);
++    let (two_misses, _) = run_with_misses(&[Tick(1779), Tick(1782)], true);
++    let expected = &control["physicalFingerprint"];
++    assert_eq!(expected, "fb0934a87dc74b13");
++    assert_eq!(control_inputs, on_time_inputs);
++    assert_eq!(expected, &on_time["physicalFingerprint"]);
++    assert_eq!(control["controllerWork"], on_time["controllerWork"]);
++    assert_eq!(control_inputs, one_miss_inputs);
++    assert_eq!(expected, &one_miss["physicalFingerprint"]);
++    assert!(on_time["fallbackAdmissions"].as_array().unwrap().is_empty());
++    for arm in [&one_miss, &two_misses] {
++        let applied = arm["fallbackAdmissions"].as_array().unwrap();
++        assert_eq!(applied.len(), 1);
++        assert_eq!(applied[0]["executionTick"], 1780);
++        assert_eq!(applied[0]["committed"], true);
++        assert!(applied[0]["chargedWork"].as_u64().unwrap() > 0);
++    }
++    println!(
++        "GRENADIERS_CPU_PACED_RENEWAL_FALLBACK={}",
++        json!({
++            "control": control, "splitOnTime": on_time,
++            "fallbackAt1779": one_miss, "twoConsecutiveMisses": two_misses,
++            "sameAdmittedActionsWithSingleFallback": one_miss_inputs.len(),
++        })
++    );
++}
++
++fn run_with_misses(missed: &[Tick], fallback_enabled: bool) -> (Value, AdmittedActions) {
++    run_with_boundary(missed, fallback_enabled, None)
++}
++
++#[test]
++#[ignore = "a prepared renewal cannot cross an actual Driver input-generation fence"]
++fn selected_paced_retained_renewal_fallback_is_fenced() {
++    let fence = Tick(1779);
++    let (report, actions) = run_with_boundary(&[], true, Some(fence));
++    assert_eq!(report["generationRejected"], 1);
++    assert!(report["fallbackAdmissions"].as_array().unwrap().is_empty());
++    assert!(!actions.iter().any(|(tick, action)| {
++        *tick == fence
++            && matches!(
++                action,
++                EvaluationOperation::HumanAction {
++                    seat: SeatId::One,
++                    ..
++                }
++            )
++    }));
++    println!("GRENADIERS_CPU_PACED_RENEWAL_FENCE={report}");
++}
++
++fn run_with_boundary(
++    missed: &[Tick],
++    fallback_enabled: bool,
++    fence: Option<Tick>,
++) -> (Value, AdmittedActions) {
+@@ -47,0 +111,3 @@
++    if fallback_enabled {
++        run.search.enable_renewal_fallback();
++    }
+@@ -63 +129,3 @@
+-        if Some(tick) != missed {
++        if fence == Some(tick) {
++            run.driver.fence_seat_inputs(CASE.focal_seat);
++        } else if !missed.contains(&tick) {
+@@ -120,2 +188,5 @@
+-    assert_eq!(search_report.missed_pre_step, u64::from(missed.is_some()));
+-    assert_eq!(search_cancelled, usize::from(missed.is_some()));
++    assert_eq!(search_report.missed_pre_step, missed.len() as u64);
++    assert_eq!(
++        search_cancelled,
++        missed.len() + usize::from(fence.is_some())
++    );
+@@ -141,0 +213 @@
++        "generationRejected": search_report.generation_rejected,
+@@ -143,0 +216,4 @@
++        "controllerWork": metrics.controller_work,
++        "renewalPrefixes": search_report.renewal_prefixes,
++        "renewalPrefixWork": search_report.renewal_prefix_work,
++        "fallbackAdmissions": search_report.fallback_admissions,
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_renewal.rs
+@@ -0,0 +1,56 @@
++use grenadiers_core::cpu::{
++    MovementIntent, Observation,
++    experimental::{ContinuationPreparation, History, prepare_continuation_decision},
++};
++
++use super::{PacedSearch, SearchShadowJob, SearchShadowReceipt, report::PendingFallback};
++
++impl PacedSearch {
++    pub(super) fn prepare_renewal(
++        &mut self,
++        observation: &Observation,
++        history: &History,
++        receipt: SearchShadowReceipt,
++    ) -> (ContinuationPreparation, Option<PendingFallback>) {
++        let work = SearchShadowJob::planning_work_budget();
++        if !self.renewal_fallback_enabled {
++            return (ContinuationPreparation::Ineligible { work }, None);
++        }
++        let preparation = prepare_continuation_decision(
++            observation,
++            history,
++            receipt.expected_execution_tick,
++            work,
++        );
++        let (charged_work, fallback) = match &preparation {
++            ContinuationPreparation::Ineligible { .. } => return (preparation, None),
++            ContinuationPreparation::Prepared(prepared) => {
++                (prepared.work_spent(), prepared.fallback())
++            }
++            ContinuationPreparation::Complete { work, .. } => (work.spent(), None),
++        };
++        self.report.renewal_prefixes += 1;
++        self.report.renewal_prefix_work += u64::from(charged_work);
++        let fallback = fallback.and_then(|decision| {
++            let proposal = decision.proposal.ok()?;
++            let prior = self.side.boundary.history().admissions().back()?;
++            let previous_slot_used_fallback = self
++                .fallback_observation
++                .and_then(|observation| observation.0.checked_add(3))
++                == Some(receipt.observation_tick.0);
++            (!previous_slot_used_fallback
++                && !prior.bomb_accepted
++                && prior.execution_tick.0.checked_add(3) == Some(receipt.expected_execution_tick.0)
++                && prior.movement == Some(proposal.intent.movement)
++                && matches!(proposal.intent.movement, MovementIntent::Direction(_))
++                && proposal.intent.manual.is_none()
++                && proposal.hold_ticks == 3
++                && proposal.execution_tick == receipt.expected_execution_tick)
++                .then_some(PendingFallback {
++                    decision,
++                    charged_work,
++                })
++        });
++        (preparation, fallback)
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker.rs
+@@ -19,0 +20,4 @@
++#[path = "cpu_challenger_league_paced_worker_ready.rs"]
++mod ready;
++#[path = "cpu_challenger_league_paced_renewal.rs"]
++mod renewal;
+@@ -37,0 +42,2 @@
++    renewal_fallback_enabled: bool,
++    fallback_observation: Option<Tick>,
+@@ -50 +56,7 @@
+-        }
++            renewal_fallback_enabled: false,
++            fallback_observation: None,
++        }
++    }
++
++    pub(in super::super) fn enable_renewal_fallback(&mut self) {
++        self.renewal_fallback_enabled = true;
+@@ -72 +83,0 @@
+-        let preparation_nanos = nanos(prepare_started.elapsed().as_nanos());
+@@ -76,2 +87,5 @@
+-                self.side
+-                    .record_paced_decision(&observation, decision, preparation_nanos);
++                self.side.record_paced_decision(
++                    &observation,
++                    decision,
++                    nanos(prepare_started.elapsed().as_nanos()),
++                );
+@@ -108,0 +123,3 @@
++        let (preparation, fallback) =
++            self.prepare_renewal(&observation, &prepared.history, receipt);
++        let preparation_nanos = nanos(prepare_started.elapsed().as_nanos());
+@@ -119 +136 @@
+-            Ok(job) => job,
++            Ok(job) => job.with_preparation(preparation),
+@@ -143,0 +161 @@
++            fallback,
+@@ -218,0 +237 @@
++                self.consume_missing_renewal(driver, running_update, &mut pending)?;
+@@ -232,84 +250,0 @@
+-        Ok(())
+-    }
+-
+-    fn consume_ready(
+-        &mut self,
+-        driver: &mut Driver,
+-        running_update: u64,
+-        scheduled_deadline: tokio::time::Instant,
+-        pending: Pending,
+-        result: SearchShadowResult,
+-    ) -> Result<(), String> {
+-        if result.receipt != pending.receipt {
+-            self.side.controller.cancel_queued();
+-            return Err("paced Search returned a foreign receipt".to_owned());
+-        }
+-        let commit = pending
+-            .commit
+-            .ok_or_else(|| "paced Search completed after its authority expired".to_owned())?;
+-        let service = Instant::now();
+-        let finish_started = Instant::now();
+-        let manual = result
+-            .decision
+-            .proposal
+-            .ok()
+-            .and_then(|proposal| proposal.intent.manual);
+-        let selected = result.decision.diagnostics.selected.map(|value| value.kind);
+-        let decision = self
+-            .side
+-            .controller
+-            .finish_queued(
+-                commit,
+-                &pending.observation,
+-                result.decision,
+-                result.charged_work,
+-            )
+-            .ok_or_else(|| "paced Search result did not match preparation".to_owned())?;
+-        let owner_nanos = pending
+-            .preparation_nanos
+-            .saturating_add(nanos(finish_started.elapsed().as_nanos()));
+-        self.side
+-            .record_paced_decision(&pending.observation, decision, owner_nanos);
+-        let acceptance = self.side.apply_paced(
+-            driver,
+-            decision,
+-            running_update,
+-            pending.receipt.observation_tick,
+-        )?;
+-        let manual_accepted =
+-            manual.is_none() || (manual == Some(ManualIntent::Bomb) && acceptance.bomb_accepted);
+-        let remembered = self.side.controller.commit_queued(
+-            commit,
+-            SearchAcceptedReceipts {
+-                execution_tick: pending.receipt.expected_execution_tick,
+-                movement_accepted: acceptance.movement_accepted,
+-                manual_accepted,
+-            },
+-        );
+-        self.report.timely += 1;
+-        self.report.committed += u64::from(remembered);
+-        self.report.retained_renewals +=
+-            u64::from(remembered && selected == Some(SelectionKind::RetainedEscape));
+-        self.report.partial_plants += u64::from(
+-            manual == Some(ManualIntent::Bomb)
+-                && acceptance.movement_accepted
+-                && !acceptance.bomb_accepted,
+-        );
+-        self.report.result_charged_work = self
+-            .report
+-            .result_charged_work
+-            .saturating_add(u64::from(result.charged_work));
+-        let deadline = scheduled_deadline.into_std();
+-        self.report.samples.push(PacedSearchSample {
+-            observation_tick: pending.receipt.observation_tick.0,
+-            execution_tick: pending.receipt.expected_execution_tick.0,
+-            preparation_nanos: pending.preparation_nanos,
+-            submission_nanos: pending.submission_nanos,
+-            queue_nanos: elapsed(result.dequeued_at, pending.submit_started),
+-            worker_nanos: elapsed(result.completed_at, result.dequeued_at),
+-            result_to_service_nanos: elapsed(service, result.completed_at),
+-            submitted_to_service_nanos: elapsed(service, pending.submit_started),
+-            prestep_lateness_nanos: elapsed(service, deadline),
+-            completed_by_scheduled_deadline: result.completed_at <= deadline,
+-            charged_work: result.charged_work,
+-        });
+@@ -332,0 +268 @@
++            self.fallback_observation = None;
+@@ -336,0 +273 @@
++                pending.fallback = None;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_ready.rs
+@@ -0,0 +1,139 @@
++use std::time::Instant;
++
++use grenadiers_core::cpu::experimental::Decision;
++
++use super::report::FallbackAdmission;
++use super::{
++    Driver, ManualIntent, PacedSearch, PacedSearchSample, Pending, SearchAcceptedReceipts,
++    SearchShadowResult, SelectionKind, elapsed, nanos,
++};
++
++struct AppliedResult {
++    committed: bool,
++    partial_plant: bool,
++}
++
++impl PacedSearch {
++    pub(super) fn consume_missing_renewal(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        pending: &mut Pending,
++    ) -> Result<(), String> {
++        let Some(fallback) = pending.fallback.take() else {
++            return Ok(());
++        };
++        self.fallback_observation = Some(pending.receipt.observation_tick);
++        let applied = self.apply_planned_decision(
++            driver,
++            running_update,
++            pending,
++            fallback.decision,
++            fallback.charged_work,
++        )?;
++        pending.commit = None;
++        self.report.fallback_admissions.push(FallbackAdmission {
++            execution_tick: pending.receipt.expected_execution_tick.0,
++            committed: applied.committed,
++            charged_work: fallback.charged_work,
++        });
++        Ok(())
++    }
++
++    pub(super) fn consume_ready(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        scheduled_deadline: tokio::time::Instant,
++        pending: Pending,
++        result: SearchShadowResult,
++    ) -> Result<(), String> {
++        if result.receipt != pending.receipt {
++            self.side.controller.cancel_queued();
++            return Err("paced Search returned a foreign receipt".to_owned());
++        }
++        let service = Instant::now();
++        let selected = result.decision.diagnostics.selected.map(|value| value.kind);
++        let applied = self.apply_planned_decision(
++            driver,
++            running_update,
++            &pending,
++            result.decision,
++            result.charged_work,
++        )?;
++        self.report.timely += 1;
++        self.report.committed += u64::from(applied.committed);
++        self.report.retained_renewals +=
++            u64::from(applied.committed && selected == Some(SelectionKind::RetainedEscape));
++        self.report.partial_plants += u64::from(applied.partial_plant);
++        self.report.result_charged_work = self
++            .report
++            .result_charged_work
++            .saturating_add(u64::from(result.charged_work));
++        let deadline = scheduled_deadline.into_std();
++        self.report.samples.push(PacedSearchSample {
++            observation_tick: pending.receipt.observation_tick.0,
++            execution_tick: pending.receipt.expected_execution_tick.0,
++            preparation_nanos: pending.preparation_nanos,
++            submission_nanos: pending.submission_nanos,
++            queue_nanos: elapsed(result.dequeued_at, pending.submit_started),
++            worker_nanos: elapsed(result.completed_at, result.dequeued_at),
++            result_to_service_nanos: elapsed(service, result.completed_at),
++            submitted_to_service_nanos: elapsed(service, pending.submit_started),
++            prestep_lateness_nanos: elapsed(service, deadline),
++            completed_by_scheduled_deadline: result.completed_at <= deadline,
++            charged_work: result.charged_work,
++        });
++        Ok(())
++    }
++
++    fn apply_planned_decision(
++        &mut self,
++        driver: &mut Driver,
++        running_update: u64,
++        pending: &Pending,
++        completed: Decision,
++        charged_work: u32,
++    ) -> Result<AppliedResult, String> {
++        let commit = pending
++            .commit
++            .ok_or_else(|| "paced Search completed after its authority expired".to_owned())?;
++        let finish_started = Instant::now();
++        let manual = completed
++            .proposal
++            .ok()
++            .and_then(|proposal| proposal.intent.manual);
++        let decision = self
++            .side
++            .controller
++            .finish_queued(commit, &pending.observation, completed, charged_work)
++            .ok_or_else(|| "paced Search result did not match preparation".to_owned())?;
++        let owner_nanos = pending
++            .preparation_nanos
++            .saturating_add(nanos(finish_started.elapsed().as_nanos()));
++        self.side
++            .record_paced_decision(&pending.observation, decision, owner_nanos);
++        let acceptance = self.side.apply_paced(
++            driver,
++            decision,
++            running_update,
++            pending.receipt.observation_tick,
++        )?;
++        let manual_accepted =
++            manual.is_none() || (manual == Some(ManualIntent::Bomb) && acceptance.bomb_accepted);
++        let committed = self.side.controller.commit_queued(
++            commit,
++            SearchAcceptedReceipts {
++                execution_tick: pending.receipt.expected_execution_tick,
++                movement_accepted: acceptance.movement_accepted,
++                manual_accepted,
++            },
++        );
++        Ok(AppliedResult {
++            committed,
++            partial_plant: manual == Some(ManualIntent::Bomb)
++                && acceptance.movement_accepted
++                && !acceptance.bomb_accepted,
++        })
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_worker_report.rs
+@@ -7 +7 @@
+-    cpu::{Observation, WorldId},
++    cpu::{Observation, WorldId, experimental::Decision},
+@@ -35,0 +36,6 @@
++    pub(super) fallback: Option<PendingFallback>,
++}
++
++pub(super) struct PendingFallback {
++    pub(super) decision: Decision,
++    pub(super) charged_work: u32,
+@@ -59,0 +66,11 @@
++    pub(in super::super::super) renewal_prefixes: u64,
++    pub(in super::super::super) renewal_prefix_work: u64,
++    pub(in super::super::super) fallback_admissions: Vec<FallbackAdmission>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(in super::super::super) struct FallbackAdmission {
++    pub(super) execution_tick: u64,
++    pub(super) committed: bool,
++    pub(super) charged_work: u32,

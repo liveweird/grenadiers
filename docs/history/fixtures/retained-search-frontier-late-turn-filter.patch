@@ -1,0 +1,316 @@
+--- a/core/src/cpu/experimental/frontier_late_turn.rs
++++ b/core/src/cpu/experimental/frontier_late_turn.rs
+@@ -11 +11 @@
+-use super::scoring::{late_frontier_better, score_diagnostic};
++use super::scoring::{late_frontier_better, late_frontier_filtered_better, score_diagnostic};
+@@ -68,0 +69,2 @@
++    pub history_units: u64,
++    pub first_selected_tick: Option<Tick>,
+@@ -215,0 +218,4 @@
++    if !super::frontier_late_turn_filter::dwell_ready(execution_tick) {
++        finish(FrontierLateTurnStage::Ineligible, before, work.spent());
++        return original;
++    }
+@@ -285,2 +291,20 @@
+-    if continuation_bound && late_frontier_better(candidate.score, original.score) {
+-        count(|summary| summary.selected = summary.selected.saturating_add(1));
++    let filtered = super::frontier_late_turn_filter::active();
++    let minimum = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .unwrap()
++            .witness
++            .minimum_branch_demolition
++    });
++    let score_passed = if filtered {
++        minimum.is_some_and(|value| value >= 2)
++            && late_frontier_filtered_better(candidate.score, original.score)
++    } else {
++        late_frontier_better(candidate.score, original.score)
++    };
++    if continuation_bound && score_passed {
++        count(|summary| {
++            summary.selected = summary.selected.saturating_add(1);
++            summary.first_selected_tick.get_or_insert(execution_tick);
++        });
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_late_turn_filter.rs
+@@ -0,0 +1,148 @@
++use std::cell::RefCell;
++
++use crate::cpu::{MemoryKey, WorkBudget};
++use crate::game::{CellId, EntityId, Tick};
++
++use super::frontier_late_turn::{
++    FrontierLateTurnDevelopmentSummary, with_frontier_late_turn_development,
++};
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierLateTurnFilterArm {
++    Structural,
++    Dwell,
++}
++
++const REQUIRED_SAMPLES: u8 = 60;
++const OBSERVATION_CADENCE: u64 = 3;
++
++#[derive(Clone, Copy)]
++struct Dwell {
++    key: MemoryKey,
++    actor: EntityId,
++    cell: CellId,
++    last_tick: Tick,
++    samples: u8,
++}
++
++struct State {
++    arm: FrontierLateTurnFilterArm,
++    dwell: Option<Dwell>,
++    history_units: u64,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_frontier_late_turn_filter<T>(
++    arm: FrontierLateTurnFilterArm,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierLateTurnDevelopmentSummary) {
++    let ((result, mut summary), history_units) =
++        with_scope(arm, || with_frontier_late_turn_development(operation));
++    summary.history_units = history_units;
++    (result, summary)
++}
++
++pub(super) fn with_scope<T>(
++    arm: FrontierLateTurnFilterArm,
++    operation: impl FnOnce() -> T,
++) -> (T, u64) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "late-turn filter cannot be nested"
++        );
++        *state.borrow_mut() = Some(State {
++            arm,
++            dwell: None,
++            history_units: 0,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let units = STATE.with(|state| state.borrow().as_ref().unwrap().history_units);
++    drop(guard);
++    (result, units)
++}
++
++pub(super) fn active() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++pub(super) fn observe(
++    key: MemoryKey,
++    tick: Tick,
++    own: Option<(EntityId, Option<CellId>, bool)>,
++    work: &mut WorkBudget,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state
++            .as_mut()
++            .filter(|state| state.arm == FrontierLateTurnFilterArm::Dwell)
++        else {
++            return;
++        };
++        if work.try_take(1).is_err() {
++            state.dwell = None;
++            return;
++        }
++        state.history_units = state.history_units.saturating_add(1);
++        let Some((actor, Some(cell), true)) = own else {
++            state.dwell = None;
++            return;
++        };
++        let samples = state.dwell.map_or(1, |prior| {
++            if prior.key == key
++                && prior.actor == actor
++                && prior.cell == cell
++                && tick.0 == prior.last_tick.0.saturating_add(OBSERVATION_CADENCE)
++            {
++                prior.samples.saturating_add(1).min(REQUIRED_SAMPLES)
++            } else {
++                1
++            }
++        });
++        state.dwell = Some(Dwell {
++            key,
++            actor,
++            cell,
++            last_tick: tick,
++            samples,
++        });
++    });
++}
++
++pub(super) fn reset() {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            state.dwell = None;
++        }
++    });
++}
++
++pub(super) fn dwell_ready(execution_tick: Tick) -> bool {
++    STATE.with(|state| match state.borrow().as_ref() {
++        None
++        | Some(State {
++            arm: FrontierLateTurnFilterArm::Structural,
++            ..
++        }) => true,
++        Some(state) => state.dwell.is_some_and(|dwell| {
++            dwell.samples == REQUIRED_SAMPLES
++                && dwell.last_tick.0.saturating_add(1) == execution_tick.0
++        }),
++    })
++}
+--- a/core/src/cpu/experimental/history.rs
++++ b/core/src/cpu/experimental/history.rs
+@@ -98,0 +99 @@
++            super::frontier_late_turn_filter::reset();
+@@ -102,0 +104 @@
++            super::frontier_late_turn_filter::reset();
+@@ -117,0 +120 @@
++            super::frontier_late_turn_filter::reset();
+@@ -129,0 +133 @@
++            super::frontier_late_turn_filter::reset();
+@@ -133,0 +138 @@
++            super::frontier_late_turn_filter::reset();
+@@ -146,0 +152 @@
++            super::frontier_late_turn_filter::reset();
+@@ -151,2 +157,9 @@
+-            return Err(error);
+-        }
++            super::frontier_late_turn_filter::reset();
++            return Err(error);
++        }
++        super::frontier_late_turn_filter::observe(
++            self.key,
++            parts.tick,
++            Some((own.id, own.position.cell(), own.alive)),
++            work,
++        );
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -13,0 +14 @@
++mod frontier_late_turn_filter;
+@@ -58,0 +60,2 @@
++#[doc(hidden)]
++pub use frontier_late_turn_filter::{FrontierLateTurnFilterArm, with_frontier_late_turn_filter};
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -51,0 +52,5 @@
++}
++
++pub(super) fn late_frontier_filtered_better(candidate: Score, original: Score) -> bool {
++    late_frontier_better(candidate, original)
++        && candidate.worst_committed_progress >= original.worst_committed_progress
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -27,0 +28,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_late_turn_filter_tests.rs"]
++mod frontier_late_turn_filter_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_late_turn_filter_tests.rs
+@@ -0,0 +1,79 @@
++use grenadiers_core::cpu::experimental::{
++    FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++    with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++    with_move_progress_experiment, with_rival_stop_plant_experiment,
++};
++
++use super::{LeagueCase, move_progress_development_tests, run, seat_name};
++
++macro_rules! arm_tests {
++    ($arm:ident, $label:literal, $(($name:ident, $seed:literal)),+) => {$ (
++        #[test]
++        #[ignore = "opt-in frontier late-turn filtered partition"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, |case| {
++                run_case(case, FrontierLateTurnFilterArm::$arm, $label)
++            });
++        }
++    )+};
++}
++
++arm_tests!(
++    Structural,
++    "structural",
++    (selected_late_filter_structural_map_11, 11),
++    (selected_late_filter_structural_map_17, 17),
++    (selected_late_filter_structural_map_23, 23),
++    (selected_late_filter_structural_map_29, 29),
++    (selected_late_filter_structural_map_31, 31),
++    (selected_late_filter_structural_map_37, 37),
++    (selected_late_filter_structural_map_41, 41),
++    (selected_late_filter_structural_map_43, 43)
++);
++arm_tests!(
++    Dwell,
++    "dwell",
++    (selected_late_filter_dwell_map_11, 11),
++    (selected_late_filter_dwell_map_17, 17),
++    (selected_late_filter_dwell_map_23, 23),
++    (selected_late_filter_dwell_map_29, 29),
++    (selected_late_filter_dwell_map_31, 31),
++    (selected_late_filter_dwell_map_37, 37),
++    (selected_late_filter_dwell_map_41, 41),
++    (selected_late_filter_dwell_map_43, 43)
++);
++
++fn run_case(case: LeagueCase, arm: FrontierLateTurnFilterArm, label: &'static str) {
++    let (((report, summary), connectivity), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_frontier_late_turn_filter(arm, || {
++                        run(case, super::LEAGUE_UPDATE_CAP).expect("fixed late-turn filter case")
++                    })
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(summary.eligible <= summary.attempted);
++    assert!(summary.generated <= summary.eligible);
++    assert!(summary.completed <= summary.generated);
++    assert!(summary.selected <= summary.completed);
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_FILTER={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_FILTER_SUMMARY={}",
++        serde_json::json!({
++            "arm": label, "arenaSeed": case.arena_seed, "focalSeat": seat_name(case.focal_seat),
++            "simulationSeed": case.simulation_seed, "referenceIdentity": case.reference.identity(),
++            "attempted": summary.attempted, "eligible": summary.eligible,
++            "generated": summary.generated, "completed": summary.completed,
++            "selected": summary.selected, "extraPlanningWork": summary.extra_charged_work,
++            "historyUnits": summary.history_units, "connectivitySelected": connectivity.selected,
++            "firstSelectedTick": summary.first_selected_tick.map(|tick| tick.0),
++            "connectivityExtraWork": connectivity.extra_work,
++        })
++    );
++}

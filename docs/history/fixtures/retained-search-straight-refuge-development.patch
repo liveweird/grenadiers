@@ -1,0 +1,422 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -39,0 +40 @@
++mod straight_refuge_development;
+@@ -78,0 +80,4 @@
++#[doc(hidden)]
++pub use straight_refuge_development::{
++    StraightRefugeDevelopmentSummary, with_straight_refuge_development,
++};
+@@ -255,0 +261,2 @@
++mod straight_refuge_development_tests;
++#[cfg(test)]
+--- /dev/null
++++ b/core/src/cpu/experimental/straight_refuge_development.rs
+@@ -0,0 +1,89 @@
++use std::cell::{Cell, RefCell};
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct StraightRefugeDevelopmentSummary {
++    pub eligible_plans: u32,
++    pub evaluated_candidates: u32,
++    pub selected_proposals: u32,
++    pub fallback_rejected: u32,
++    pub fallback_work_exhausted: u32,
++    pub fallback_proposal_changed: u32,
++    pub fallback_unbound: u32,
++    pub extra_work: u32,
++}
++
++thread_local! {
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static SUMMARY: RefCell<StraightRefugeDevelopmentSummary> =
++        RefCell::new(StraightRefugeDevelopmentSummary::default());
++}
++
++struct DevelopmentGuard;
++
++impl Drop for DevelopmentGuard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| active.set(false));
++        SUMMARY.with(|summary| *summary.borrow_mut() = StraightRefugeDevelopmentSummary::default());
++    }
++}
++
++pub fn with_straight_refuge_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, StraightRefugeDevelopmentSummary) {
++    ACTIVE.with(|active| {
++        assert!(
++            !active.get(),
++            "straight refuge development cannot be nested"
++        );
++        active.set(true);
++    });
++    SUMMARY.with(|summary| *summary.borrow_mut() = StraightRefugeDevelopmentSummary::default());
++    let guard = DevelopmentGuard;
++    let result = operation();
++    let summary = SUMMARY.with(|summary| *summary.borrow());
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn enabled() -> bool {
++    ACTIVE.with(Cell::get)
++}
++
++pub(super) fn begin_candidate() {
++    update(|summary| {
++        summary.eligible_plans = summary.eligible_plans.saturating_add(1);
++        summary.evaluated_candidates = summary.evaluated_candidates.saturating_add(1);
++    });
++}
++
++pub(super) fn add_work(units: u32) {
++    update(|summary| summary.extra_work = summary.extra_work.saturating_add(units));
++}
++
++pub(super) fn rejected() {
++    update(|summary| summary.fallback_rejected = summary.fallback_rejected.saturating_add(1));
++}
++
++pub(super) fn work_exhausted() {
++    update(|summary| {
++        summary.fallback_work_exhausted = summary.fallback_work_exhausted.saturating_add(1)
++    });
++}
++
++pub(super) fn proposal_changed() {
++    update(|summary| {
++        summary.fallback_proposal_changed = summary.fallback_proposal_changed.saturating_add(1)
++    });
++}
++
++pub(super) fn unbound() {
++    update(|summary| summary.fallback_unbound = summary.fallback_unbound.saturating_add(1));
++}
++
++pub(super) fn selected() {
++    update(|summary| summary.selected_proposals = summary.selected_proposals.saturating_add(1));
++}
++
++fn update(operation: impl FnOnce(&mut StraightRefugeDevelopmentSummary)) {
++    SUMMARY.with(|summary| operation(&mut summary.borrow_mut()));
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/straight_refuge_development_tests.rs
+@@ -0,0 +1,31 @@
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use super::{StraightRefugeDevelopmentSummary, with_straight_refuge_development};
++
++#[test]
++fn unused_development_scope_is_inert() {
++    let (value, summary) = with_straight_refuge_development(|| 17);
++    assert_eq!(value, 17);
++    assert_eq!(summary, StraightRefugeDevelopmentSummary::default());
++}
++
++#[test]
++fn development_scope_resets_after_panic() {
++    let interrupted = catch_unwind(AssertUnwindSafe(|| {
++        with_straight_refuge_development(|| panic!("expected"));
++    }));
++    assert!(interrupted.is_err());
++    let (_, summary) = with_straight_refuge_development(|| ());
++    assert_eq!(summary, StraightRefugeDevelopmentSummary::default());
++}
++
++#[test]
++fn nesting_does_not_replace_outer_summary() {
++    let (_, summary) = with_straight_refuge_development(|| {
++        let nested = catch_unwind(AssertUnwindSafe(|| {
++            with_straight_refuge_development(|| ());
++        }));
++        assert!(nested.is_err());
++    });
++    assert_eq!(summary, StraightRefugeDevelopmentSummary::default());
++}
+--- a/core/src/cpu/experimental/straight_refuge_probe.rs
++++ b/core/src/cpu/experimental/straight_refuge_probe.rs
+@@ -20,0 +21,6 @@
++
++#[derive(Clone, Copy)]
++enum Mode {
++    ExactProbe,
++    Development,
++}
+@@ -113,3 +119,7 @@
+-    if !begin_execution(execution_tick, original.selected.root) {
+-        return original;
+-    }
++    let mode = if begin_execution(execution_tick, original.selected.root) {
++        Mode::ExactProbe
++    } else if super::straight_refuge_development::enabled() {
++        Mode::Development
++    } else {
++        return original;
++    };
+@@ -117,3 +127,7 @@
+-        ineligible(StraightRefugeProbeReason::ExistingContinuation);
+-        return original;
+-    }
++        probe_ineligible(mode, StraightRefugeProbeReason::ExistingContinuation);
++        return original;
++    }
++    let Some(root) = original.selected.root else {
++        probe_ineligible(mode, StraightRefugeProbeReason::LegacyNotStraightSouthPlant);
++        return original;
++    };
+@@ -121 +134,0 @@
+-        || original.selected.root != Some(Direction::South)
+@@ -123 +136 @@
+-        || original.proposal.intent.movement != MovementIntent::Direction(Direction::South)
++        || original.proposal.intent.movement != MovementIntent::Direction(root)
+@@ -124,0 +138 @@
++        || matches!(mode, Mode::ExactProbe) && root != Direction::South
+@@ -126 +140 @@
+-        ineligible(StraightRefugeProbeReason::LegacyNotStraightSouthPlant);
++        probe_ineligible(mode, StraightRefugeProbeReason::LegacyNotStraightSouthPlant);
+@@ -132,2 +146,5 @@
+-        ineligible(StraightRefugeProbeReason::ObservedHazard);
+-        return original;
++        probe_ineligible(mode, StraightRefugeProbeReason::ObservedHazard);
++        return original;
++    }
++    if matches!(mode, Mode::Development) {
++        super::straight_refuge_development::begin_candidate();
+@@ -141 +158,6 @@
+-        OwnProgram::BentPlant(FINITE_SOUTH),
++        OwnProgram::BentPlant(BendProgram {
++            root,
++            turn: root,
++            switch_offset: FINITE_SOUTH.switch_offset,
++            end_offset: FINITE_SOUTH.end_offset,
++        }),
+@@ -149 +171,5 @@
+-    update(|witness| witness.work_spent = work.spent() - before);
++    let extra_work = work.spent() - before;
++    match mode {
++        Mode::ExactProbe => update(|witness| witness.work_spent = extra_work),
++        Mode::Development => super::straight_refuge_development::add_work(extra_work),
++    }
+@@ -154 +180,6 @@
+-            update(|witness| witness.result = StraightRefugeProbeResult::Rejected);
++            match mode {
++                Mode::ExactProbe => {
++                    update(|witness| witness.result = StraightRefugeProbeResult::Rejected)
++                }
++                Mode::Development => super::straight_refuge_development::rejected(),
++            }
+@@ -158 +189,6 @@
+-            update(|witness| witness.result = StraightRefugeProbeResult::WorkExhausted);
++            match mode {
++                Mode::ExactProbe => {
++                    update(|witness| witness.result = StraightRefugeProbeResult::WorkExhausted)
++                }
++                Mode::Development => super::straight_refuge_development::work_exhausted(),
++            }
+@@ -164 +200,4 @@
+-        ineligible(StraightRefugeProbeReason::ProposalChanged);
++        match mode {
++            Mode::ExactProbe => ineligible(StraightRefugeProbeReason::ProposalChanged),
++            Mode::Development => super::straight_refuge_development::proposal_changed(),
++        }
+@@ -168,10 +207,23 @@
+-        ineligible(StraightRefugeProbeReason::ContinuationNotBound);
+-        return original;
+-    };
+-    update(|witness| {
+-        witness.bound_root = Some(bound.root);
+-        witness.start_at = Some(bound.started_at);
+-        witness.end_at = Some(bound.end_at);
+-        witness.retire_at = Some(bound.retire_at);
+-        witness.result = StraightRefugeProbeResult::Selected;
+-    });
++        match mode {
++            Mode::ExactProbe => ineligible(StraightRefugeProbeReason::ContinuationNotBound),
++            Mode::Development => super::straight_refuge_development::unbound(),
++        }
++        return original;
++    };
++    if bound.root != root || bound.turn != root {
++        match mode {
++            Mode::ExactProbe => ineligible(StraightRefugeProbeReason::ContinuationNotBound),
++            Mode::Development => super::straight_refuge_development::unbound(),
++        }
++        return original;
++    }
++    match mode {
++        Mode::ExactProbe => update(|witness| {
++            witness.bound_root = Some(bound.root);
++            witness.start_at = Some(bound.started_at);
++            witness.end_at = Some(bound.end_at);
++            witness.retire_at = Some(bound.retire_at);
++            witness.result = StraightRefugeProbeResult::Selected;
++        }),
++        Mode::Development => super::straight_refuge_development::selected(),
++    }
+@@ -179,0 +232,6 @@
++}
++
++fn probe_ineligible(mode: Mode, reason: StraightRefugeProbeReason) {
++    if matches!(mode, Mode::ExactProbe) {
++        ineligible(reason);
++    }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -107,0 +108,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_straight_refuge_development_tests.rs"]
++mod straight_refuge_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_straight_refuge_development_tests.rs
+@@ -0,0 +1,148 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierPlantDevelopmentSummary, MoveProgressExperiment, RivalStopPlantExperiment,
++        StraightRefugeDevelopmentSummary, with_frontier_plant_development,
++        with_move_progress_experiment, with_rival_stop_plant_experiment,
++        with_straight_refuge_development,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
++    move_progress_development_tests::assert_ordinary, run,
++};
++
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_STRAIGHT_REFUGE_DEVELOPMENT=";
++const SUMMARY_PREFIX: &str = "GRENADIERS_CPU_STRAIGHT_REFUGE_DEVELOPMENT_SUMMARY=";
++
++#[test]
++#[ignore = "opt-in straight-refuge ordinary eight-case pilot"]
++fn selected_straight_refuge_development_pilot() {
++    let cases = pilot_cases();
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            for case in cases {
++                run_case(case);
++            }
++        });
++    });
++}
++
++fn pilot_cases() -> Vec<LeagueCase> {
++    let cases = development_cases()
++        .into_iter()
++        .filter(|case| {
++            case.focal == Focal::Search && case.simulation_seed == 101 && selected(*case)
++        })
++        .collect::<Vec<_>>();
++    let actual = cases
++        .iter()
++        .map(|case| (case.arena_seed, case.focal_seat, case.reference))
++        .collect::<BTreeSet<_>>();
++    let expected = [
++        (17, SeatId::One, ReferenceProfile::Hard70),
++        (17, SeatId::One, ReferenceProfile::AggressiveReactive),
++        (17, SeatId::Two, ReferenceProfile::Hard70),
++        (17, SeatId::Two, ReferenceProfile::AggressiveReactive),
++        (23, SeatId::One, ReferenceProfile::Hard70),
++        (23, SeatId::One, ReferenceProfile::Standard62),
++        (29, SeatId::One, ReferenceProfile::AggressiveReactive),
++        (41, SeatId::Two, ReferenceProfile::Standard62),
++    ]
++    .into_iter()
++    .collect::<BTreeSet<_>>();
++    assert_eq!(cases.len(), 8);
++    assert_eq!(actual, expected);
++    assert!(
++        cases
++            .iter()
++            .all(|case| (case.focal_seed, case.reference_seed) == (47, 31))
++    );
++    cases
++}
++
++const fn selected(case: LeagueCase) -> bool {
++    matches!(
++        (case.arena_seed, case.focal_seat, case.reference),
++        (
++            17,
++            SeatId::One | SeatId::Two,
++            ReferenceProfile::Hard70 | ReferenceProfile::AggressiveReactive
++        ) | (
++            23,
++            SeatId::One,
++            ReferenceProfile::Hard70 | ReferenceProfile::Standard62
++        ) | (29, SeatId::One, ReferenceProfile::AggressiveReactive)
++            | (41, SeatId::Two, ReferenceProfile::Standard62)
++    )
++}
++
++fn run_case(case: LeagueCase) {
++    if frontier_enabled(case) {
++        let ((report, refuge), frontier) =
++            with_frontier_plant_development(|| with_straight_refuge_development(|| ordinary(case)));
++        emit(report, refuge, Some(frontier), true);
++    } else {
++        let (report, refuge) = with_straight_refuge_development(|| ordinary(case));
++        emit(report, refuge, None, false);
++    }
++}
++
++fn ordinary(case: LeagueCase) -> LeagueReport {
++    run(case, super::LEAGUE_UPDATE_CAP).expect("fixed straight-refuge pilot case")
++}
++
++const fn frontier_enabled(case: LeagueCase) -> bool {
++    matches!(case.arena_seed, 17 | 23)
++}
++
++fn emit(
++    report: LeagueReport,
++    refuge: StraightRefugeDevelopmentSummary,
++    frontier: Option<FrontierPlantDevelopmentSummary>,
++    frontier_enabled: bool,
++) {
++    assert_ordinary(&report);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    println!("{REPORT_PREFIX}{}", serde_json::to_string(&report).unwrap());
++    println!(
++        "{SUMMARY_PREFIX}{}",
++        serde_json::json!({
++            "arenaSeed": report.arena_seed,
++            "simulationSeed": report.simulation_seed,
++            "focalSeat": report.focal_seat,
++            "referenceIdentity": report.reference_identity,
++            "mode": {
++                "moveProgress": "retainedCandidate",
++                "rivalStopPlant": "allFreshPlants",
++                "frontierPlant": frontier_enabled,
++                "straightRefuge": true,
++            },
++            "eligiblePlans": refuge.eligible_plans,
++            "evaluatedCandidates": refuge.evaluated_candidates,
++            "selectedProposals": refuge.selected_proposals,
++            "fallbackRejected": refuge.fallback_rejected,
++            "fallbackWorkExhausted": refuge.fallback_work_exhausted,
++            "fallbackProposalChanged": refuge.fallback_proposal_changed,
++            "fallbackUnbound": refuge.fallback_unbound,
++            "extraWork": refuge.extra_work,
++            "frontier": frontier.map(frontier_json),
++        })
++    );
++}
++
++fn frontier_json(summary: FrontierPlantDevelopmentSummary) -> serde_json::Value {
++    serde_json::json!({
++        "renewalEvaluations": summary.renewal_evaluations,
++        "eligibleDecisions": summary.eligible_decisions,
++        "examinedCandidates": summary.examined_candidates,
++        "selectedPlantProposals": summary.selected_plant_proposals,
++        "workExhaustedDecisions": summary.work_exhausted_decisions,
++        "mathematicallyExhaustedDecisions": summary.mathematically_exhausted_decisions,
++        "extensionWork": summary.extension_work,
++        "guardWork": summary.guard_work,
++    })
++}

@@ -1,0 +1,517 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -1,0 +2 @@
++use super::lateral_recovery_development::begin_search as begin_recovery;
+@@ -57 +58 @@
+-    super::lateral_recovery_development::begin_search(execution_tick, scene.own.position, anchor);
++    begin_recovery(observation, execution_tick, scene.own.position, anchor);
+--- a/core/src/cpu/experimental/lateral_candidates.rs
++++ b/core/src/cpu/experimental/lateral_candidates.rs
+@@ -5 +5,2 @@
+-use crate::game::{Direction, Position, Tick};
++use crate::cpu::{BombKnowledge, Observation, ObservedBombTrigger};
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
+@@ -28,0 +30,2 @@
++    pub local_cells: Vec<LateralCell>,
++    pub hazards: Vec<LateralHazard>,
+@@ -42,0 +46,27 @@
++    pub retire_validations: Vec<LateralRetireValidation>,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralCell {
++    pub cell: [u16; 2],
++    pub terrain: &'static str,
++    pub blocked: bool,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralHazard {
++    pub kind: &'static str,
++    pub cell: [u16; 2],
++    pub remaining_ticks: u16,
++    pub paused: Option<bool>,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct LateralRetireValidation {
++    pub order: &'static str,
++    pub actual_position: [i32; 2],
++    pub actual_cell: Option<[u16; 2]>,
++    pub nominal_rival_death_tick: Option<u64>,
+@@ -60,0 +91 @@
++    ticks: Vec<u64>,
+@@ -80,0 +112,11 @@
++    capture_at(TICKS.to_vec(), operation)
++}
++
++pub fn capture_lateral_candidates_at<T>(
++    execution_tick: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, LateralCandidateCapture) {
++    capture_at(vec![execution_tick.0], operation)
++}
++
++fn capture_at<T>(ticks: Vec<u64>, operation: impl FnOnce() -> T) -> (T, LateralCandidateCapture) {
+@@ -86 +128,4 @@
+-        *capture.borrow_mut() = Some(Capture::default());
++        *capture.borrow_mut() = Some(Capture {
++            ticks,
++            ..Capture::default()
++        });
+@@ -99,5 +144,10 @@
+-pub(super) fn begin_search(execution_tick: Tick, own_position: Position, anchor: HazardAnchor) {
+-    if !TICKS.contains(&execution_tick.0) {
+-        return;
+-    }
+-    with_capture(|capture| {
++pub(super) fn begin_search(
++    observation: &Observation,
++    execution_tick: Tick,
++    own_position: Position,
++    anchor: HazardAnchor,
++) {
++    with_capture(|capture| {
++        if !capture.ticks.contains(&execution_tick.0) {
++            return;
++        }
+@@ -110,0 +161,2 @@
++            local_cells: local_cells(observation, own_position),
++            hazards: hazards(observation),
+@@ -130,0 +183 @@
++            retire_validations: Vec::with_capacity(2),
+@@ -136,0 +190,15 @@
++}
++
++pub(super) fn retire_validation(
++    order: MovementOrder,
++    actual_position: Position,
++    nominal_rival_death_tick: Option<Tick>,
++) {
++    with_root(|root| {
++        root.retire_validations.push(LateralRetireValidation {
++            order: order_name(order),
++            actual_position: position(actual_position),
++            actual_cell: cell(actual_position),
++            nominal_rival_death_tick: nominal_rival_death_tick.map(|tick| tick.0),
++        });
++    });
+@@ -180 +248 @@
+-        if capture.output.snapshots.len() == TICKS.len() {
++        if capture.output.snapshots.len() == capture.ticks.len() {
+@@ -226,0 +295,59 @@
++
++fn local_cells(observation: &Observation, position: Position) -> Vec<LateralCell> {
++    let Some(center) = position.cell() else {
++        return Vec::new();
++    };
++    let arena = &observation.parts().arena;
++    let mut cells = Vec::new();
++    for row in center.row.saturating_sub(2)..=center.row.saturating_add(2) {
++        for column in center.column.saturating_sub(2)..=center.column.saturating_add(2) {
++            let cell = CellId::new(column, row);
++            let Some(terrain) = arena.index(cell).and_then(|index| arena.terrain.get(index)) else {
++                continue;
++            };
++            cells.push(LateralCell {
++                cell: [column, row],
++                terrain: match terrain {
++                    Terrain::Floor => "floor",
++                    Terrain::Wall => "wall",
++                },
++                blocked: arena.blocks.contains(&cell),
++            });
++        }
++    }
++    cells
++}
++
++fn hazards(observation: &Observation) -> Vec<LateralHazard> {
++    let mut result = Vec::new();
++    if let BombKnowledge::Visible(bombs) = &observation.parts().bombs {
++        result.extend(bombs.iter().filter_map(|bomb| {
++            let ObservedBombTrigger::Timed {
++                remaining_ticks,
++                paused,
++            } = bomb.trigger
++            else {
++                return None;
++            };
++            Some(LateralHazard {
++                kind: "bomb",
++                cell: [bomb.cell.column, bomb.cell.row],
++                remaining_ticks,
++                paused: Some(paused),
++            })
++        }));
++    }
++    result.extend(
++        observation
++            .parts()
++            .flames
++            .iter()
++            .map(|flame| LateralHazard {
++                kind: "flame",
++                cell: [flame.cell.column, flame.cell.row],
++                remaining_ticks: flame.remaining_ticks,
++                paused: None,
++            }),
++    );
++    result
++}
+--- a/core/src/cpu/experimental/lateral_recovery_development.rs
++++ b/core/src/cpu/experimental/lateral_recovery_development.rs
+@@ -76,0 +77 @@
++    observation: &Observation,
+@@ -81 +82 @@
+-    super::lateral_candidates::begin_search(execution_tick, own_position, anchor);
++    super::lateral_candidates::begin_search(observation, execution_tick, own_position, anchor);
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -86 +86,3 @@
+-pub use lateral_candidates::{LateralCandidateCapture, capture_lateral_candidates};
++pub use lateral_candidates::{
++    LateralCandidateCapture, capture_lateral_candidates, capture_lateral_candidates_at,
++};
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -180,0 +181 @@
++    let mut nominal_rival_death_tick = None;
+@@ -206,0 +208 @@
++            nominal_rival_death_tick = Some(tick);
+@@ -208,0 +211,5 @@
++            super::lateral_candidates::retire_validation(
++                order,
++                duel.own.position,
++                nominal_rival_death_tick,
++            );
+@@ -264,0 +272 @@
++    let mut nominal_rival_death_tick = None;
+@@ -291,0 +300 @@
++            nominal_rival_death_tick = Some(tick);
+@@ -293,0 +303,5 @@
++            super::lateral_candidates::retire_validation(
++                order,
++                duel.own.position,
++                nominal_rival_death_tick,
++            );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -72,0 +73,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_lateral_ranking_audit_tests.rs"]
++mod lateral_ranking_audit_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_ranking_audit_tests.rs
+@@ -0,0 +1,308 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        capture_lateral_candidates_at, with_chain_recovery_development,
++        with_fresh_bomb_connectivity_development, with_frontier_late_turn_filter,
++        with_lateral_recovery_development, with_move_progress_experiment,
++        with_rival_stop_plant_experiment,
++    },
++    game::{SeatId, Tick},
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, cases::development_cases,
++    map41_survival_capture, map41_survival_tests::capture_commands,
++    move_progress_development_tests, run,
++};
++
++struct AuditCase {
++    label: &'static str,
++    arena: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    execution: u64,
++    baseline_fingerprint: &'static str,
++    treatment_fingerprint: &'static str,
++    baseline_result: &'static str,
++    treatment_result: &'static str,
++}
++
++#[test]
++#[ignore = "opt-in lateral recovery first-choice ranking audit"]
++fn selected_lateral_ranking_audit() {
++    for case in [
++        AuditCase {
++            label: "map43-seat1-hard70",
++            arena: 43,
++            seat: SeatId::One,
++            reference: ReferenceProfile::Hard70,
++            execution: 1_327,
++            baseline_fingerprint: "f5e4c9a96f1f41bf",
++            treatment_fingerprint: "c634e26b3dc9b636",
++            baseline_result: "Winner(One)",
++            treatment_result: "Draw(Timeout)",
++        },
++        AuditCase {
++            label: "map43-seat1-standard62",
++            arena: 43,
++            seat: SeatId::One,
++            reference: ReferenceProfile::Standard62,
++            execution: 1_327,
++            baseline_fingerprint: "b5d419dce9b53e96",
++            treatment_fingerprint: "590bfbfb804b102f",
++            baseline_result: "Winner(One)",
++            treatment_result: "Draw(Timeout)",
++        },
++        AuditCase {
++            label: "map37-seat1-standard62",
++            arena: 37,
++            seat: SeatId::One,
++            reference: ReferenceProfile::Standard62,
++            execution: 2_377,
++            baseline_fingerprint: "0a324c92038b0fb5",
++            treatment_fingerprint: "ad74973a987cf481",
++            baseline_result: "Draw(Timeout)",
++            treatment_result: "Winner(One)",
++        },
++        AuditCase {
++            label: "map37-seat2-standard62",
++            arena: 37,
++            seat: SeatId::Two,
++            reference: ReferenceProfile::Standard62,
++            execution: 3_763,
++            baseline_fingerprint: "44a437027747282c",
++            treatment_fingerprint: "1b0c2ecb331e9f4f",
++            baseline_result: "Draw(Timeout)",
++            treatment_result: "Winner(Two)",
++        },
++    ] {
++        audit(case);
++    }
++}
++
++fn audit(spec: AuditCase) {
++    let case = fixed_case(&spec);
++    let (((baseline, baseline_native), baseline_commands), candidates) =
++        capture_lateral_candidates_at(Tick(spec.execution), || {
++            optimized(|| capture(case, spec.seat))
++        });
++    let (((treated, treated_native), treated_commands), development) =
++        with_lateral_recovery_development(|| optimized(|| capture(case, spec.seat)));
++    let baseline = baseline.expect("fixed lateral ranking baseline");
++    let treated = treated.expect("fixed lateral ranking treatment");
++    assert_report(&baseline, spec.baseline_fingerprint, spec.baseline_result);
++    assert_report(&treated, spec.treatment_fingerprint, spec.treatment_result);
++    assert_prefixes(
++        spec.execution,
++        &baseline,
++        &treated,
++        &baseline_native,
++        &treated_native,
++        &baseline_commands,
++        &treated_commands,
++    );
++    assert_eq!(candidates.snapshots.len(), 1);
++    assert_eq!(candidates.snapshots[0].execution_tick, spec.execution);
++    assert!(development.selected > 0);
++    assert_eq!(development.first_selected_tick, Some(Tick(spec.execution)));
++    println!(
++        "GRENADIERS_CPU_LATERAL_RANKING_AUDIT={}",
++        serde_json::json!({
++            "label": spec.label, "executionTick": spec.execution,
++            "baseline": baseline, "treatment": treated,
++            "development": {
++                "examined": development.examined, "eligible": development.eligible,
++                "qualified": development.qualified, "selected": development.selected,
++                "extraPlanningWork": development.extra_planning_work,
++                "firstSelectedTick": development.first_selected_tick.map(|tick| tick.0),
++            },
++            "candidates": candidates,
++            "baselineWindow": window(&baseline_native, spec.execution),
++            "treatmentWindow": window(&treated_native, spec.execution),
++            "baselineLandmarks": landmarks(&baseline_native, spec.seat, spec.execution, &candidates),
++            "treatmentLandmarks": landmarks(&treated_native, spec.seat, spec.execution, &candidates),
++            "baselineCommands": commands(&baseline_commands, spec.execution),
++            "treatmentCommands": commands(&treated_commands, spec.execution),
++            "baselineFinalHazards": final_hazards(&baseline_native),
++            "treatmentFinalHazards": final_hazards(&treated_native),
++        })
++    );
++}
++
++fn optimized<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_chain_recovery_development(operation).0
++                })
++                .0
++            })
++            .0
++        })
++        .0
++    })
++}
++
++fn capture(
++    case: LeagueCase,
++    seat: SeatId,
++) -> (
++    (
++        Result<LeagueReport, String>,
++        map41_survival_capture::Map41SurvivalCapture,
++    ),
++    Vec<super::map41_survival_tests::CommandWitness>,
++) {
++    capture_commands(seat, true, || {
++        map41_survival_capture::capture(seat, || run(case, super::LEAGUE_UPDATE_CAP))
++    })
++}
++
++fn fixed_case(spec: &AuditCase) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == spec.arena
++                && case.focal == Focal::Search
++                && case.focal_seat == spec.seat
++                && case.reference == spec.reference
++                && case.simulation_seed == 101
++        })
++        .expect("frozen lateral ranking case");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str, result: &str) {
++    move_progress_development_tests::assert_ordinary(report);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(report.round_result.as_deref(), Some(result));
++}
++
++fn assert_prefixes(
++    execution: u64,
++    baseline: &LeagueReport,
++    treated: &LeagueReport,
++    baseline_native: &map41_survival_capture::Map41SurvivalCapture,
++    treated_native: &map41_survival_capture::Map41SurvivalCapture,
++    baseline_commands: &[super::map41_survival_tests::CommandWitness],
++    treated_commands: &[super::map41_survival_tests::CommandWitness],
++) {
++    assert_eq!(
++        baseline_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution)
++            .collect::<Vec<_>>(),
++        treated_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution)
++            .collect::<Vec<_>>()
++    );
++    let inputs = |capture: &map41_survival_capture::Map41SurvivalCapture| {
++        serde_json::to_value(
++            capture
++                .inputs
++                .iter()
++                .filter(|row| row.drained_at_tick + 1 < execution)
++                .collect::<Vec<_>>(),
++        )
++        .unwrap()
++    };
++    assert_eq!(inputs(baseline_native), inputs(treated_native));
++    let command_prefix = |rows: &[super::map41_survival_tests::CommandWitness]| {
++        serde_json::to_value(rows)
++            .unwrap()
++            .as_array()
++            .unwrap()
++            .iter()
++            .take_while(|row| row["observedTick"].as_u64().unwrap() + 1 < execution)
++            .map(|row| {
++                serde_json::json!({
++                    "observedTick": row["observedTick"], "position": row["position"],
++                    "movement": row["movement"], "manual": row["manual"],
++                    "movementAccepted": row["movementAccepted"],
++                    "bombAccepted": row["bombAccepted"], "refusal": row["refusal"],
++                })
++            })
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(
++        command_prefix(baseline_commands),
++        command_prefix(treated_commands)
++    );
++    assert_eq!(
++        baseline
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < execution)
++            .collect::<Vec<_>>(),
++        treated
++            .schedule
++            .iter()
++            .take_while(|row| row.earliest_mailbox_tick < execution)
++            .collect::<Vec<_>>()
++    );
++}
++
++fn window(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++    execution: u64,
++) -> Vec<&map41_survival_capture::Map41SurvivalStep> {
++    native
++        .steps
++        .iter()
++        .filter(|step| {
++            (execution.saturating_sub(3)..=execution + 24).contains(&step.tick)
++                && (step.tick % 3 == 0 || !step.events.is_empty())
++        })
++        .collect()
++}
++
++fn landmarks(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++    seat: SeatId,
++    execution: u64,
++    capture: &grenadiers_core::cpu::experimental::LateralCandidateCapture,
++) -> Vec<(u64, Option<[u16; 2]>, i32, i32)> {
++    let end = capture.snapshots[0].anchor_retire_at + 3;
++    let mut previous = None;
++    native
++        .steps
++        .iter()
++        .filter(|step| (execution..=end).contains(&step.tick))
++        .filter_map(|step| {
++            let actor = step.actors[seat.index()];
++            (actor.cell != previous).then(|| {
++                previous = actor.cell;
++                (step.tick, actor.cell, actor.x, actor.y)
++            })
++        })
++        .collect()
++}
++
++fn commands(
++    rows: &[super::map41_survival_tests::CommandWitness],
++    execution: u64,
++) -> Vec<serde_json::Value> {
++    serde_json::to_value(rows)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| (execution - 1..=execution + 14).contains(&tick))
++        })
++        .cloned()
++        .collect()
++}
++
++fn final_hazards(
++    native: &map41_survival_capture::Map41SurvivalCapture,
++) -> Vec<&map41_survival_capture::Map41HazardStep> {
++    native.hazard_tail.iter().rev().take(12).rev().collect()
++}

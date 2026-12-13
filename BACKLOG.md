@@ -67,6 +67,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     improves from 59 to 60 points, loses the map-41 seat-Two win against Reactive,
     turns its Hard70 draw into a loss, and fails paired progress limits.
     Keep the plant-first control.
+    The [directional stall audit](docs/history/cpu-frontier-lane-stalls-2026-12-13.md)
+    locates one retained escape against a soft block in each regressed matchup.
+    Revalidate alternate motion against the complete bomb escape before changing
+    a retained command.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

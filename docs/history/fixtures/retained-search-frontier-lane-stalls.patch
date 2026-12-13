@@ -1,0 +1,257 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -3 +3 @@
+-use grenadiers_core::game::{BombView, SeatId, State, StepEvent, StepEventKind};
++use grenadiers_core::game::{BombView, CellId, SeatId, State, StepEvent, StepEventKind, Terrain};
+@@ -31,0 +32,10 @@
++    #[serde(skip_serializing_if = "Option::is_none")]
++    tracked_tile: Option<TileOccupancy>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct TileOccupancy {
++    wall: bool,
++    soft_block: bool,
++    bomb: bool,
+@@ -96,0 +107 @@
++    tracked: Option<CellId>,
+@@ -100 +111 @@
+-    fn new(focal_seat: SeatId) -> Self {
++    fn new(focal_seat: SeatId, tracked: Option<CellId>) -> Self {
+@@ -106,0 +118 @@
++            tracked,
+@@ -124,0 +137,8 @@
++    operation: impl FnOnce() -> T,
++) -> (T, Map41SurvivalCapture) {
++    capture_tile(focal_seat, None, operation)
++}
++
++pub(super) fn capture_tile<T>(
++    focal_seat: SeatId,
++    tracked: Option<CellId>,
+@@ -133 +153 @@
+-        *capture = Some(Capture::new(focal_seat));
++        *capture = Some(Capture::new(focal_seat, tracked));
+@@ -195,0 +216,11 @@
++        let public = state.public_view();
++        let tracked_tile = capture.tracked.map(|cell| {
++            assert!(cell.column < public.arena.width && cell.row < public.arena.height);
++            let index =
++                usize::from(cell.row) * usize::from(public.arena.width) + usize::from(cell.column);
++            TileOccupancy {
++                wall: public.arena.terrain[index] == Terrain::Wall,
++                soft_block: public.arena.blocks.contains(&cell),
++                bomb: public.bombs.iter().any(|bomb| bomb.cell == cell),
++            }
++        });
+@@ -199,0 +231 @@
++            tracked_tile,
+@@ -201 +232,0 @@
+-        let public = state.public_view();
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -3,2 +3,2 @@
+-        PickupMoveSummary, with_frontier_lane_preference, with_ordinary_root_development,
+-        with_pickup_move_preference,
++        PickupMoveSummary, capture_stall_candidates_at, with_frontier_lane_preference,
++        with_ordinary_root_development, with_pickup_move_preference,
+@@ -6 +6 @@
+-    game::SeatId,
++    game::{CellId, SeatId},
+@@ -7,0 +8 @@
++use serde::Serialize;
+@@ -12 +13 @@
+-    map41_survival_capture::{Map41SurvivalCapture, capture},
++    map41_survival_capture::{Map41SurvivalCapture, capture_tile},
+@@ -77,0 +79,180 @@
++}
++
++#[derive(Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct DirectionalSpan {
++    start: u64,
++    end: u64,
++    position: [i32; 2],
++    movements: Vec<(u64, String)>,
++}
++
++impl DirectionalSpan {
++    fn updates(&self) -> u64 {
++        self.end - self.start + 1
++    }
++}
++
++fn directional_spans(trace: &Map41SurvivalCapture, seat: SeatId) -> Vec<DirectionalSpan> {
++    let mut movements = trace
++        .inputs
++        .iter()
++        .filter(|input| input.kind == "movement")
++        .peekable();
++    let mut active = None;
++    let mut output: Vec<DirectionalSpan> = Vec::new();
++    for pair in trace.steps.windows(2) {
++        let [before, after] = pair else {
++            unreachable!()
++        };
++        while movements
++            .peek()
++            .is_some_and(|input| input.drained_at_tick < after.tick)
++        {
++            active = movements.next();
++        }
++        let Some(input) = active else { continue };
++        let Some(direction) = input
++            .movement
++            .as_deref()
++            .filter(|direction| *direction != "Stop")
++        else {
++            continue;
++        };
++        let (start, end) = (before.actors[seat.index()], after.actors[seat.index()]);
++        if !start.alive || (start.x, start.y) != (end.x, end.y) {
++            continue;
++        }
++        if let Some(span) = output.last_mut().filter(|span| span.end + 1 == after.tick) {
++            span.end = after.tick;
++            if span
++                .movements
++                .last()
++                .is_none_or(|(tick, _)| *tick != input.drained_at_tick)
++            {
++                span.movements
++                    .push((input.drained_at_tick, direction.to_owned()));
++            }
++        } else {
++            output.push(DirectionalSpan {
++                start: after.tick,
++                end: after.tick,
++                position: [start.x, start.y],
++                movements: vec![(input.drained_at_tick, direction.to_owned())],
++            });
++        }
++    }
++    output
++}
++
++#[test]
++#[ignore = "native attribution of three Frontier lane stationary development regressions"]
++fn selected_frontier_lane_directional_stall_comparison() {
++    let cases = [
++        (
++            17,
++            SeatId::One,
++            "77976103425d73bd",
++            "feb05f019e19248b",
++            54,
++            82,
++            CellId::new(7, 1),
++            (1843, 1854),
++        ),
++        (
++            17,
++            SeatId::Two,
++            "f9598bd3a4f65f04",
++            "649e98570df82c28",
++            84,
++            106,
++            CellId::new(5, 9),
++            (4096, 4116),
++        ),
++        (
++            41,
++            SeatId::One,
++            "df2c3daf4e920190",
++            "ce3eebcb170a6181",
++            5,
++            28,
++            CellId::new(11, 3),
++            (4120, 4128),
++        ),
++    ];
++    for (
++        arena_seed,
++        focal_seat,
++        expected_control,
++        expected_active,
++        old_count,
++        new_count,
++        tile,
++        span,
++    ) in cases
++    {
++        let case = LeagueCase {
++            label: "frontier-lane-directional-stall",
++            arena_seed,
++            focal_seat,
++            reference: ReferenceProfile::Hard70,
++            ..CASE
++        };
++        let (control, control_trace) = evaluate(case);
++        let executions = (span.0..=span.1).step_by(3).collect::<Vec<_>>();
++        let (((active, active_trace), preference), ranked) =
++            capture_stall_candidates_at(&executions, || {
++                with_frontier_lane_preference(|| evaluate_tile(case, Some(tile)))
++            });
++        let old = directional_spans(&control_trace, focal_seat);
++        let new = directional_spans(&active_trace, focal_seat);
++        for (report, spans, fingerprint, stationary) in [
++            (&control, &old, expected_control, old_count),
++            (&active, &new, expected_active, new_count),
++        ] {
++            let side = &report.sides[focal_seat.index()];
++            let metrics = side.finite_wait_metrics.as_ref().unwrap();
++            assert_eq!(report.physical_subset_fingerprint, fingerprint);
++            assert_eq!(report.running_updates, 10_800);
++            assert_eq!(metrics.frozen_at_start_updates, 0);
++            assert_eq!(metrics.dead_at_start_updates, 0);
++            assert_eq!(metrics.non_exempt_stationary_updates, stationary);
++            assert_eq!(
++                spans.iter().map(DirectionalSpan::updates).sum::<u64>(),
++                stationary
++            );
++        }
++        let longest_new = new
++            .iter()
++            .filter(|span| !old.contains(span))
++            .max_by_key(|span| (span.updates(), std::cmp::Reverse(span.start)))
++            .unwrap();
++        assert_eq!((longest_new.start, longest_new.end), span);
++        assert!(!ranked.overflowed);
++        assert_eq!(
++            ranked
++                .decisions
++                .iter()
++                .map(|decision| decision.execution_tick.0)
++                .collect::<Vec<_>>(),
++            executions
++        );
++        let native_window = active_trace
++            .steps
++            .iter()
++            .filter(|step| {
++                (longest_new.start.saturating_sub(6)..=longest_new.end + 6).contains(&step.tick)
++            })
++            .collect::<Vec<_>>();
++        println!(
++            "GRENADIERS_CPU_FRONTIER_LANE_DIRECTIONAL_STALL={}",
++            json!({
++                "map": arena_seed, "seat": super::super::seat_name(focal_seat),
++                "firstSelection": preference.first_tick, "control": control, "active": active,
++                "controlSpans": old, "activeSpans": new,
++                "earliestLongestActiveOnly": longest_new, "nativeWindow": native_window,
++                "trackedTile": [tile.column, tile.row],
++                "rankings": super::map37_frontier_ranking::candidate_evidence(ranked),
++            })
++        );
++    }
+@@ -129 +310,8 @@
+-    let (((result, _), _), native) = capture(case.focal_seat, || {
++    evaluate_tile(case, None)
++}
++
++fn evaluate_tile(
++    case: LeagueCase,
++    tracked: Option<CellId>,
++) -> (LeagueReport, Map41SurvivalCapture) {
++    let (((result, _), _), native) = capture_tile(case.focal_seat, tracked, || {

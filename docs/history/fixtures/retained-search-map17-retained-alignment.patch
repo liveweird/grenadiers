@@ -1,0 +1,558 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -38,0 +39 @@
++mod retained_alignment;
+@@ -101,0 +103,2 @@
++#[doc(hidden)]
++pub use retained_alignment::{RetainedAlignmentWitness, with_retained_alignment_witness};
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -165 +165 @@
+-fn rollout_continuation(
++pub(super) fn rollout_continuation(
+--- /dev/null
++++ b/core/src/cpu/experimental/retained_alignment.rs
+@@ -0,0 +1,266 @@
++use std::cell::RefCell;
++
++use serde::Serialize;
++
++use crate::cpu::{BombKnowledge, Intent, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{CellId, Direction, EffectiveSpeed, Position, Terrain, Tick};
++
++use super::diagnostics::SelectedProgramDiagnostic;
++use super::pair::MovementOrder;
++use super::program::RivalProgram;
++use super::recovery::{rollout_continuation, stationary_commitment_progresses};
++use super::renewal_scenario::{continuation_scenario, validate_expected_chain};
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, Proposal};
++
++const EXECUTION: Tick = Tick(9_208);
++const TARGET: Position = Position { x: 9_728, y: 1_536 };
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RetainedAlignmentWitness {
++    pub reached: bool,
++    pub supported: bool,
++    pub certified: bool,
++    pub selected: bool,
++    pub reason: String,
++    pub end_tick: Option<u64>,
++    pub endpoint: Option<[i32; 2]>,
++    pub target_open: bool,
++    pub south_junction_open: bool,
++    pub south_onward_open: Vec<[u16; 2]>,
++    pub has_visible_pickup: bool,
++    pub adjacent_soft_blocks: Vec<[u16; 2]>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<RetainedAlignmentWitness>> = const { RefCell::new(None) };
++}
++
++pub fn with_retained_alignment_witness<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RetainedAlignmentWitness) {
++    CAPTURE.with(|slot| *slot.borrow_mut() = Some(RetainedAlignmentWitness::default()));
++    let result = operation();
++    let witness = CAPTURE.with(|slot| slot.borrow_mut().take().unwrap_or_default());
++    (result, witness)
++}
++
++pub(super) fn replace(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    original: EscapeContinuation,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<(Proposal, EscapeContinuation, SelectedProgramDiagnostic)> {
++    if execution_tick != EXECUTION || !active() {
++        return None;
++    }
++    update(|w| {
++        w.reached = true;
++        w.work_before = work.spent();
++    });
++    let result = attempt(observation, scene, original, work, diagnostics);
++    update(|w| {
++        w.selected = result.is_some();
++        w.work_after = work.spent();
++        if result.is_none() && w.reason.is_empty() {
++            w.reason = "candidate certification failed".to_owned();
++        }
++    });
++    result
++}
++
++fn attempt(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: EscapeContinuation,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<(Proposal, EscapeContinuation, SelectedProgramDiagnostic)> {
++    if observation.parts().tick != Tick(9_207)
++        || scene.own.position != (Position { x: 7_680, y: 1_344 })
++        || scene.own.heading != Direction::North
++        || scene.origin_grace.is_some()
++        || original.placed_at != Tick(9_163)
++        || original.end_at != Tick(9_223)
++        || original.retire_at != Tick(9_385)
++        || observation.parts().flames.len() != 11
++    {
++        reject(&format!(
++            "exact root mismatch: tick={:?} pose={:?} heading={:?} grace={:?} placed={:?} end={:?} retire={:?} detonation={:?} flames={}",
++            observation.parts().tick,
++            scene.own.position,
++            scene.own.heading,
++            scene.origin_grace,
++            original.placed_at,
++            original.end_at,
++            original.retire_at,
++            original.expected_detonation,
++            observation.parts().flames.len(),
++        ));
++        return None;
++    }
++    let bomb = match &observation.parts().bombs {
++        BombKnowledge::Visible(bombs) => bombs.iter().find(|bomb| {
++            bomb.owner == original.owner
++                && bomb.cell == CellId::new(7, 4)
++                && bomb.range == 2
++                && bomb.placed_at == Tick(9_163)
++                && matches!(
++                    bomb.trigger,
++                    ObservedBombTrigger::Timed {
++                        remaining_ticks: 136,
++                        paused: false
++                    }
++                )
++        }),
++        BombKnowledge::Unavailable => None,
++    }?;
++    let _ = bomb;
++    let parts = observation.parts();
++    let target_cell = CellId::new(9, 1);
++    let south = CellId::new(9, 2);
++    let open = |cell| {
++        parts
++            .arena
++            .index(cell)
++            .is_some_and(|index| parts.arena.terrain[index] == Terrain::Floor)
++            && !parts.arena.blocks.contains(&cell)
++    };
++    let adjacent = [CellId::new(8, 1), CellId::new(10, 1), CellId::new(9, 2)]
++        .into_iter()
++        .filter(|cell| parts.arena.blocks.contains(cell))
++        .collect::<Vec<_>>();
++    let pickup = parts.pickups.iter().any(|item| item.cell == target_cell);
++    let target_open = open(target_cell);
++    let south_open = open(south);
++    let south_onward = [CellId::new(8, 2), CellId::new(10, 2), CellId::new(9, 3)]
++        .into_iter()
++        .filter(|cell| open(*cell))
++        .collect::<Vec<_>>();
++    update(|w| {
++        w.target_open = target_open;
++        w.south_junction_open = south_open;
++        w.south_onward_open = south_onward
++            .iter()
++            .map(|cell| [cell.column, cell.row])
++            .collect();
++        w.has_visible_pickup = pickup;
++        w.adjacent_soft_blocks = adjacent
++            .iter()
++            .map(|cell| [cell.column, cell.row])
++            .collect();
++    });
++    if !target_open
++        || (!pickup && adjacent.is_empty() && (!south_open || south_onward.is_empty()))
++    {
++        reject("destination has no visible objective or onward south connection");
++        return None;
++    }
++    update(|w| w.supported = true);
++    let end_at = earliest_aligned_end(scene)?;
++    let candidate = EscapeContinuation {
++        started_at: EXECUTION,
++        root: Direction::South,
++        turn: Direction::East,
++        switch_at: Tick(9_211),
++        end_at,
++        expected_detonation: Some(Tick(9_343)),
++        observed_bomb: Some(bomb.id),
++        initial_residual: scene.residual,
++        ..original
++    };
++    let scenario = continuation_scenario(observation, scene, work).ok()?;
++    validate_expected_chain(observation, &scenario, candidate, work).ok()?;
++    if !stationary_commitment_progresses(
++        observation,
++        scene,
++        &scenario,
++        candidate,
++        EXECUTION,
++        work,
++        diagnostics,
++    )
++    .ok()?
++    {
++        reject("south alignment does not make immediate progress");
++        return None;
++    }
++    let mut endpoint = None;
++    for order in [MovementOrder::OwnFirst, MovementOrder::RivalFirst] {
++        let branch = rollout_continuation(
++            observation,
++            scene,
++            &scenario,
++            candidate,
++            EXECUTION,
++            RivalProgram::Continue,
++            order,
++            work,
++            diagnostics,
++        )
++        .ok()??;
++        if distance(branch.own_endpoint, TARGET) > 128 {
++            reject("certified branch misses destination tolerance");
++            return None;
++        }
++        endpoint = Some(branch.own_endpoint);
++    }
++    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++    let proposal = Proposal {
++        intent: Intent::moving(Direction::South),
++        hold_ticks: 3,
++        execution_tick: EXECUTION,
++    };
++    update(|w| {
++        w.certified = true;
++        w.reason = "certified open-junction alignment".to_owned();
++        w.end_tick = Some(end_at.0);
++        w.endpoint = endpoint.map(|p| [p.x, p.y]);
++    });
++    let selected =
++        SelectedProgramDiagnostic::observed(proposal, candidate, candidate.observed_bomb);
++    Some((proposal, candidate, selected))
++}
++
++fn earliest_aligned_end(scene: &TacticalScene) -> Option<Tick> {
++    let speed = EffectiveSpeed::from_slow_foot_stacks(scene.own.speed, 0);
++    let mut residual = scene.residual;
++    let mut total = 0_i32;
++    for updates in 1_u64..=177 {
++        let (distance, next) = speed.advance(residual);
++        residual = next;
++        total = total.checked_add(distance)?;
++        if updates >= 3 && updates % 3 == 0 {
++            let east = total.checked_sub(192)?;
++            if (east - (TARGET.x - scene.own.position.x)).abs() <= 128 {
++                return EXECUTION.0.checked_add(updates).map(Tick);
++            }
++        }
++    }
++    None
++}
++
++fn distance(left: Position, right: Position) -> i32 {
++    (left.x - right.x).abs().max((left.y - right.y).abs())
++}
++
++fn active() -> bool {
++    CAPTURE.with(|slot| slot.borrow().is_some())
++}
++
++fn reject(reason: &str) {
++    update(|w| w.reason = reason.to_owned());
++}
++
++fn update(operation: impl FnOnce(&mut RetainedAlignmentWitness)) {
++    CAPTURE.with(|slot| {
++        if let Some(witness) = slot.borrow_mut().as_mut() {
++            operation(witness);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -46,0 +47,13 @@
++        if let Some((proposal, rebound, selected)) = super::retained_alignment::replace(
++            observation,
++            scene,
++            execution_tick,
++            continuation,
++            work,
++            &mut diagnostics,
++        ) {
++            diagnostics.renewal = RenewalDiagnostic::Accepted;
++            diagnostics.selected = Some(selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(proposal), Some(rebound), diagnostics);
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -81,0 +82 @@
++#[cfg(test)] #[path = "cpu_challenger_league_map17_retained_alignment_tests.rs"] mod map17_retained_alignment_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map17_retained_alignment_tests.rs
+@@ -0,0 +1,254 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++        with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++        with_frontier_late_turn_filter, with_lateral_recovery_development,
++        with_move_progress_experiment, with_retained_alignment_witness,
++        with_rival_stop_plant_experiment,
++    },
++    game::SeatId,
++};
++
++use super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map23_stall_tests::{WaitWitnessRow, capture_waits},
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    map41_survival_tests::{CommandWitness, capture_commands},
++    run_with_diagnostics,
++};
++
++const DECISION_LIMIT: usize = 80;
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    commands: Vec<CommandWitness>,
++    waits: Vec<WaitWitnessRow>,
++}
++
++#[test]
++#[ignore = "opt-in exact map-17 retained-alignment witness"]
++fn map_17_reactive_seat_two_retained_alignment_witness() {
++    let control = strongest(|| capture(fixed_case()));
++    assert_exact(&control, Some("760af652710904bf"));
++    let (treatment, witness) =
++        strongest(|| with_retained_alignment_witness(|| capture(fixed_case())));
++    assert_exact(&treatment, None);
++    if !witness.supported {
++        assert!(witness.reached && !witness.certified && !witness.selected);
++        assert_eq!(
++            witness.reason,
++            "destination has no visible objective or onward south connection"
++        );
++        assert_eq!(
++            treatment.report.physical_subset_fingerprint,
++            control.report.physical_subset_fingerprint
++        );
++        assert_predecision_exact(&control, &treatment);
++        println!(
++            "GRENADIERS_CPU_MAP17_RETAINED_ALIGNMENT={}",
++            serde_json::json!({
++                "case":{"arenaSeed":17,"focalSeat":"two","simulationSeed":101,
++                    "focalSeed":47,"referenceSeed":31,"referenceIdentity":"aggressive-reactive-v2"},
++                "control":{"fingerprint":control.report.physical_subset_fingerprint,
++                    "result":control.report.round_result},
++                "treatment":{"fingerprint":treatment.report.physical_subset_fingerprint,
++                    "result":treatment.report.round_result},
++                "witness":witness,"conclusion":"unsupported-no-actionable-destination",
++            })
++        );
++        return;
++    }
++    assert!(
++        witness.reached && witness.supported && witness.certified && witness.selected,
++        "{witness:?}"
++    );
++    assert_eq!(witness.end_tick, Some(9_241));
++    assert!(witness.endpoint.is_some_and(|endpoint| {
++        (endpoint[0] - 9_728).abs().max((endpoint[1] - 1_536).abs()) <= 128
++    }));
++    assert_predecision_exact(&control, &treatment);
++    let command_rows = serde_json::to_value(&treatment.commands).unwrap();
++    let commands = command_rows.as_array().unwrap();
++    assert_command(commands, 9_207, "Direction(South)");
++    assert_command(commands, 9_210, "Direction(East)");
++    let waits = serde_json::to_value(&treatment.waits).unwrap();
++    let wait = waits
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["executionTick"] == 9_208)
++        .unwrap();
++    assert_eq!(wait["category"], "knownDirectional");
++    assert_eq!(wait["stationary"], false);
++    let control_waits = serde_json::to_value(&control.waits).unwrap();
++    let control_wait = control_waits
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["executionTick"] == 9_208)
++        .unwrap();
++    assert_eq!(control_wait["category"], wait["category"]);
++    let target_tick = treatment
++        .native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= 9_208)
++        .find_map(|step| {
++            let actor = step.actors[SeatId::Two.index()];
++            (actor.cell == Some([9, 1])).then_some(step.tick)
++        })
++        .expect("focal reaches actionable destination");
++    assert!(target_tick < 9_343);
++    let survived = treatment
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick >= 9_385)
++        .unwrap();
++    assert!(survived.actors[SeatId::Two.index()].alive);
++    let landmarks = treatment
++        .native
++        .steps
++        .iter()
++        .filter(|step| {
++            (9_205..=9_390).contains(&step.tick)
++                && (!step.events.is_empty()
++                    || matches!(step.tick, 9_207 | 9_210 | 9_250 | 9_343 | 9_385))
++        })
++        .take(24)
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP17_RETAINED_ALIGNMENT={}",
++        serde_json::json!({
++            "case":{"arenaSeed":17,"focalSeat":"two","simulationSeed":101,
++                "focalSeed":47,"referenceSeed":31,"referenceIdentity":"aggressive-reactive-v2"},
++            "control":{"fingerprint":control.report.physical_subset_fingerprint,
++                "result":control.report.round_result},
++            "treatment":{"fingerprint":treatment.report.physical_subset_fingerprint,
++                "result":treatment.report.round_result},
++            "witness":witness,"targetReachedAt":target_tick,"landmarks":landmarks,
++            "commands":commands.iter().filter(|row| row["observedTick"].as_u64().is_some_and(|tick| (9_207..=9_252).contains(&tick))).collect::<Vec<_>>(),
++        })
++    );
++}
++
++fn strongest<T>(operation: impl FnOnce() -> T) -> T {
++    with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++        with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++            with_frontier_late_turn_filter(FrontierLateTurnFilterArm::StructuralCost, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_chain_recovery_development(|| {
++                        with_lateral_recovery_development(operation).0
++                    })
++                    .0
++                })
++                .0
++            })
++            .0
++        })
++        .0
++    })
++}
++
++fn capture(case: LeagueCase) -> Captured {
++    let (((report, native), commands), waits) = capture_waits(SeatId::Two, || {
++        capture_commands(SeatId::Two, true, || {
++            map41_survival_capture::capture(SeatId::Two, || {
++                run_with_diagnostics(case, super::LEAGUE_UPDATE_CAP, DECISION_LIMIT)
++            })
++        })
++    });
++    Captured {
++        report: report.unwrap(),
++        native,
++        commands,
++        waits,
++    }
++}
++
++fn fixed_case() -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Search
++                && case.arena_seed == 17
++                && case.focal_seat == SeatId::Two
++                && case.simulation_seed == 101
++                && case.reference == ReferenceProfile::AggressiveReactive
++        })
++        .unwrap();
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn assert_exact(captured: &Captured, fingerprint: Option<&str>) {
++    let report = &captured.report;
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.running_updates, 10_800);
++    if let Some(expected) = fingerprint {
++        assert_eq!(report.physical_subset_fingerprint, expected);
++    } else {
++        assert!(
++            report
++                .round_result
++                .as_deref()
++                .is_some_and(|result| { result == "Draw(Timeout)" || result == "Winner(Two)" })
++        );
++    }
++    assert_eq!(captured.native.steps.len(), 10_800);
++    assert_eq!(captured.waits.len(), 10_800);
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(CommandWitness::admission_recorded)
++    );
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++}
++
++fn assert_predecision_exact(control: &Captured, treatment: &Captured) {
++    assert_eq!(
++        control
++            .native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 9_208)
++            .collect::<Vec<_>>(),
++        treatment
++            .native
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 9_208)
++            .collect::<Vec<_>>(),
++    );
++    let prefix = |rows: &[CommandWitness]| {
++        serde_json::to_value(rows)
++            .unwrap()
++            .as_array()
++            .unwrap()
++            .iter()
++            .filter(|row| {
++                row["observedTick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick < 9_207)
++            })
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(prefix(&control.commands), prefix(&treatment.commands));
++}
++
++fn assert_command(commands: &[serde_json::Value], observed_tick: u64, movement: &str) {
++    let row = commands
++        .iter()
++        .find(|row| row["observedTick"] == observed_tick)
++        .unwrap();
++    assert_eq!(row["movement"], movement);
++    assert_eq!(row["manual"], serde_json::Value::Null);
++    assert_eq!(row["movementAccepted"], true);
++    assert_eq!(row["bombAccepted"], false);
++}

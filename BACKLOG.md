@@ -52,8 +52,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [map-37 corridor](docs/history/cpu-map37-retained-2026-12-12.md). The
     [map-17 Reactive traces](docs/history/cpu-map17-structural-stalls-2026-12-13.md#directional-contact-against-reactive)
     attribute the material increase to directional contact during accepted recovery.
-    Require a witnessed safe alternate before changing movement. Review strategic
-    refusals with Search-specific diagnostics and preserve proven escapes.
+    The [exact alignment witness](docs/history/cpu-map17-structural-stalls-2026-12-13.md#the-aligned-exit-from-an-owned-bomb-refuge)
+    finds a safe, productive exit in one seat-Two case. Preserve the ordinary renewal
+    fallback and all proven escapes when testing reusable rules for this stall.
   - Complete [resource acceptance](docs/game/cpu-resource-assessment.md) for the frozen
     candidate before held-out selection. Existing [matched Hard70](docs/history/cpu-matched-resource-2026-12-13.md#full-map-17-match-with-the-side-exit-control),
     [active chain recovery](docs/history/cpu-matched-resource-2026-12-13.md#map-41-with-active-chain-recovery)

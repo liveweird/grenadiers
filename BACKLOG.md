@@ -62,9 +62,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     candidate before held-out selection. Existing [matched Hard70](docs/history/cpu-matched-resource-2026-12-13.md#full-map-17-match-with-the-side-exit-control),
     [active chain recovery](docs/history/cpu-matched-resource-2026-12-13.md#map-41-with-active-chain-recovery)
     and [optimized map-37](docs/history/cpu-frontier-late-turn-cost-2026-12-13.md#elapsed-time-in-the-map-37-hard70-match)
-    samples cover limited workloads. Define the required subject, measurements and numerical
-    limits. Production worker load, broader mechanics and human playtesting remain
-    promotion checks.
+    samples cover fixed workloads. The [native Search shadow](docs/history/cpu-native-search-shadow-2026-12-13.md)
+    records exact-slot delivery on the shared workers. Define the required subject,
+    measurements and numerical limits. Applied admission under worker load, broader mechanics
+    and human playtesting remain promotion checks.
   - The [bounded training pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)
     ended without a checkpoint. Preserve the objective, reward, action/history interface,
     cohort boundaries and work accounting for a separately reviewed design. Keep the raw PPO

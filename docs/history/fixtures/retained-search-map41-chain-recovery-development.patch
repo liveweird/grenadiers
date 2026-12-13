@@ -1,0 +1,503 @@
+--- a/core/src/cpu/experimental/chain_recovery_probe.rs
++++ b/core/src/cpu/experimental/chain_recovery_probe.rs
+@@ -3 +3 @@
+-use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
+@@ -5,0 +6,2 @@
++pub use super::chain_recovery_scope::ChainRecoveryDevelopmentSummary;
++use super::chain_recovery_scope::{Mode, empty_witness};
+@@ -17,0 +20 @@
++    ThreatAbsent,
+@@ -18,0 +22 @@
++    WorkExhausted,
+@@ -39,0 +44,3 @@
++    last_tick: Option<Tick>,
++    mode: Mode,
++    summary: ChainRecoveryDevelopmentSummary,
+@@ -65,12 +72 @@
+-            witness: ChainRecoveryWitness {
+-                execution_tick,
+-                stage: ChainRecoveryStage::NotReached,
+-                original_error: None,
+-                failure: None,
+-                visible_bombs: 0,
+-                scenario_built: false,
+-                movement: None,
+-                retire_at: None,
+-                model_updates: 0,
+-                work_spent: 0,
+-            },
++            witness: empty_witness(execution_tick),
+@@ -77,0 +74,3 @@
++            last_tick: None,
++            mode: Mode::Exact,
++            summary: ChainRecoveryDevelopmentSummary::default(),
+@@ -84,0 +84,24 @@
++}
++
++#[doc(hidden)]
++pub fn with_chain_recovery_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, ChainRecoveryDevelopmentSummary) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "chain recovery scope cannot be nested"
++        );
++        *state.borrow_mut() = Some(State {
++            witness: empty_witness(Tick(0)),
++            attempted: false,
++            last_tick: None,
++            mode: Mode::Development,
++            summary: ChainRecoveryDevelopmentSummary::default(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().as_ref().unwrap().summary);
++    drop(guard);
++    (result, summary)
+@@ -92,0 +116 @@
++    retained_stop: bool,
+@@ -96 +120 @@
+-    if !begin(execution_tick) {
++    let Err(original_error) = original else {
+@@ -98 +122,4 @@
+-    }
++    };
++    let Some(mode) = begin(execution_tick, retained_stop, original_error) else {
++        return original;
++    };
+@@ -101 +128,10 @@
+-    let Err(original_error) = original else {
++    update(|witness| witness.original_error = Some(original_error));
++    let (visible_bombs, bomb_eligible) =
++        super::chain_recovery_scope::bomb_eligible(observation, scene);
++    update(|witness| witness.visible_bombs = visible_bombs);
++    if !matches!(
++        original_error,
++        NoPlan::UnsupportedScene | NoPlan::NoCompletedCandidate
++    ) || !bomb_eligible
++    {
++        count(|summary| summary.ineligible = summary.ineligible.saturating_add(1));
+@@ -110,16 +145,0 @@
+-        return original;
+-    };
+-    update(|witness| witness.original_error = Some(original_error));
+-    if !matches!(
+-        original_error,
+-        NoPlan::UnsupportedScene | NoPlan::NoCompletedCandidate
+-    ) || !eligible(observation, scene)
+-    {
+-        finish(
+-            ChainRecoveryStage::Ineligible,
+-            None,
+-            before,
+-            work,
+-            updates,
+-            diagnostics,
+-        );
+@@ -126,0 +147,33 @@
++    }
++    count(|summary| summary.eligible = summary.eligible.saturating_add(1));
++    let mut scenario = None;
++    if mode == Mode::Development {
++        let built = match super::renewal_scenario::continuation_scenario(observation, scene, work) {
++            Ok(scenario) => scenario,
++            Err(error) => {
++                return reject_scenario(original_error, error, before, work, updates, diagnostics);
++            }
++        };
++        update(|witness| witness.scenario_built = true);
++        count(|summary| summary.scenario_built = summary.scenario_built.saturating_add(1));
++        match super::chain_recovery_scope::threatening(&built, scene, work) {
++            Ok(true) => {
++                count(|summary| summary.threat_matched = summary.threat_matched.saturating_add(1))
++            }
++            Ok(false) => {
++                count(|summary| summary.threat_absent = summary.threat_absent.saturating_add(1));
++                finish(
++                    ChainRecoveryStage::ThreatAbsent,
++                    None,
++                    before,
++                    work,
++                    updates,
++                    diagnostics,
++                );
++                return Err(original_error);
++            }
++            Err(error) => {
++                return reject_work(original_error, error, before, work, updates, diagnostics);
++            }
++        }
++        scenario = Some(built);
+@@ -130,0 +184 @@
++            count_rejection(error);
+@@ -132 +186 @@
+-                ChainRecoveryStage::SearchRejected,
++                stage_for(error),
+@@ -142,15 +196,12 @@
+-    let scenario = match super::renewal_scenario::continuation_scenario(observation, scene, work) {
+-        Ok(scenario) => scenario,
+-        Err(error) => {
+-            finish(
+-                ChainRecoveryStage::ScenarioRejected,
+-                Some(error),
+-                before,
+-                work,
+-                updates,
+-                diagnostics,
+-            );
+-            return Err(original_error);
+-        }
+-    };
+-    update(|witness| witness.scenario_built = true);
++    let scenario = match scenario {
++        Some(scenario) => scenario,
++        None => match super::renewal_scenario::continuation_scenario(observation, scene, work) {
++            Ok(scenario) => scenario,
++            Err(error) => {
++                return reject_scenario(original_error, error, before, work, updates, diagnostics);
++            }
++        },
++    };
++    if mode == Mode::Exact {
++        update(|witness| witness.scenario_built = true);
++    }
+@@ -167,0 +219 @@
++            count_rejection(error);
+@@ -169 +221 @@
+-                ChainRecoveryStage::SearchRejected,
++                stage_for(error),
+@@ -178,0 +231 @@
++    count(|summary| summary.completed = summary.completed.saturating_add(1));
+@@ -179,0 +233 @@
++        count_rejection(NoPlan::NoCompletedCandidate);
+@@ -190,0 +245 @@
++        count_rejection(NoPlan::NoCompletedCandidate);
+@@ -206,0 +262 @@
++    count(|summary| summary.selected = summary.selected.saturating_add(1));
+@@ -218 +274 @@
+-fn begin(execution_tick: Tick) -> bool {
++fn begin(execution_tick: Tick, retained_stop: bool, error: NoPlan) -> Option<Mode> {
+@@ -222 +278 @@
+-            return false;
++            return None;
+@@ -223,0 +280,12 @@
++        if state.mode == Mode::Development {
++            if !retained_stop
++                || error != NoPlan::NoCompletedCandidate
++                || state.last_tick == Some(execution_tick)
++            {
++                return None;
++            }
++            state.last_tick = Some(execution_tick);
++            state.witness = empty_witness(execution_tick);
++            state.summary.attempted = state.summary.attempted.saturating_add(1);
++            return Some(Mode::Development);
++        }
+@@ -225 +293 @@
+-            return false;
++            return None;
+@@ -228 +296 @@
+-        true
++        Some(Mode::Exact)
+@@ -232,6 +300,59 @@
+-fn eligible(observation: &Observation, scene: &TacticalScene) -> bool {
+-    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
+-        return false;
+-    };
+-    update(|witness| witness.visible_bombs = bombs.len());
+-    (3..=4).contains(&bombs.len()) && scene.observed_owned_bomb
++fn reject_scenario(
++    original: NoPlan,
++    error: NoPlan,
++    before: u32,
++    work: &WorkBudget,
++    updates: u32,
++    diagnostics: &Diagnostics,
++) -> Result<Completed, NoPlan> {
++    if error == NoPlan::WorkExhausted {
++        return reject_work(original, error, before, work, updates, diagnostics);
++    }
++    count(|summary| summary.scenario_rejected = summary.scenario_rejected.saturating_add(1));
++    finish(
++        ChainRecoveryStage::ScenarioRejected,
++        Some(error),
++        before,
++        work,
++        updates,
++        diagnostics,
++    );
++    Err(original)
++}
++
++fn reject_work(
++    original: NoPlan,
++    error: NoPlan,
++    before: u32,
++    work: &WorkBudget,
++    updates: u32,
++    diagnostics: &Diagnostics,
++) -> Result<Completed, NoPlan> {
++    count(|summary| summary.work_exhausted = summary.work_exhausted.saturating_add(1));
++    finish(
++        ChainRecoveryStage::WorkExhausted,
++        Some(error),
++        before,
++        work,
++        updates,
++        diagnostics,
++    );
++    Err(original)
++}
++
++fn stage_for(error: NoPlan) -> ChainRecoveryStage {
++    if error == NoPlan::WorkExhausted {
++        ChainRecoveryStage::WorkExhausted
++    } else {
++        ChainRecoveryStage::SearchRejected
++    }
++}
++
++fn count_rejection(error: NoPlan) {
++    count(|summary| {
++        if error == NoPlan::WorkExhausted {
++            summary.work_exhausted = summary.work_exhausted.saturating_add(1);
++        } else {
++            summary.search_rejected = summary.search_rejected.saturating_add(1);
++        }
++    });
+@@ -253,0 +375,5 @@
++    count(|summary| {
++        summary.extra_planning_work = summary
++            .extra_planning_work
++            .saturating_add(u64::from(work.spent().saturating_sub(before)));
++    });
+@@ -258,0 +385,10 @@
++
++fn count(operation: impl FnOnce(&mut ChainRecoveryDevelopmentSummary)) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        if state.mode == Mode::Development {
++            operation(&mut state.summary);
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/chain_recovery_scope.rs
+@@ -0,0 +1,69 @@
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{BombKnowledge, Observation, WorkBudget, WorkError};
++use crate::game::geometry::position_overlaps_cell;
++
++use super::NoPlan;
++use super::chain_recovery_probe::{ChainRecoveryStage, ChainRecoveryWitness};
++use super::scene::TacticalScene;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct ChainRecoveryDevelopmentSummary {
++    pub attempted: u64,
++    pub eligible: u64,
++    pub scenario_built: u64,
++    pub threat_matched: u64,
++    pub completed: u64,
++    pub selected: u64,
++    pub ineligible: u64,
++    pub scenario_rejected: u64,
++    pub threat_absent: u64,
++    pub search_rejected: u64,
++    pub work_exhausted: u64,
++    pub extra_planning_work: u64,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) enum Mode {
++    Exact,
++    Development,
++}
++
++pub(super) const fn empty_witness(execution_tick: crate::game::Tick) -> ChainRecoveryWitness {
++    ChainRecoveryWitness {
++        execution_tick,
++        stage: ChainRecoveryStage::NotReached,
++        original_error: None,
++        failure: None,
++        visible_bombs: 0,
++        scenario_built: false,
++        movement: None,
++        retire_at: None,
++        model_updates: 0,
++        work_spent: 0,
++    }
++}
++
++pub(super) fn bomb_eligible(observation: &Observation, scene: &TacticalScene) -> (usize, bool) {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return (0, false);
++    };
++    (
++        bombs.len(),
++        (3..=4).contains(&bombs.len()) && scene.observed_owned_bomb,
++    )
++}
++
++pub(super) fn threatening(
++    scenario: &ScenarioForecast,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let flames = scenario.flames();
++    work.try_take(u32::try_from(flames.len()).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|WorkError::Exhausted| NoPlan::WorkExhausted)?;
++    Ok(flames.iter().any(|flame| {
++        flame.expiry.is_none_or(|expiry| expiry > scene.tick)
++            && position_overlaps_cell(scene.own.position, flame.cell)
++    }))
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/chain_recovery_scope_tests.rs
+@@ -0,0 +1,25 @@
++use crate::game::{CellId, Direction, EntityId, SpeedLevel, Tick};
++
++use super::continuation::EscapeContinuation;
++
++#[test]
++fn development_scope_excludes_a_refused_retained_direction() {
++    let continuation = EscapeContinuation {
++        owner: EntityId(2),
++        bomb_cell: CellId::new(7, 7),
++        bomb_range: 2,
++        placed_at: Tick(13),
++        started_at: Tick(13),
++        root: Direction::West,
++        turn: Direction::West,
++        switch_at: Tick(18),
++        end_at: Tick(18),
++        retire_at: Tick(48),
++        expected_detonation: Some(Tick(30)),
++        observed_bomb: None,
++        speed: SpeedLevel::Base,
++        initial_residual: 0,
++    };
++    assert!(!super::search::retained_stop(continuation, Tick(17)));
++    assert!(super::search::retained_stop(continuation, Tick(18)));
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -4,0 +5 @@
++mod chain_recovery_scope;
+@@ -48 +49,2 @@
+-    ChainRecoveryStage, ChainRecoveryWitness, with_chain_recovery_probe,
++    ChainRecoveryDevelopmentSummary, ChainRecoveryStage, ChainRecoveryWitness,
++    with_chain_recovery_development, with_chain_recovery_probe,
+@@ -210,0 +213,2 @@
++mod chain_recovery_scope_tests;
++#[cfg(test)]
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -1 +1 @@
+-use crate::cpu::{BombKnowledge, ManualIntent, Observation, WorkBudget};
++use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
+@@ -64,0 +65 @@
++                retained_stop(continuation, execution_tick),
+@@ -138,0 +140 @@
++        false,
+@@ -149,0 +152,4 @@
++}
++
++pub(super) fn retained_stop(continuation: EscapeContinuation, tick: Tick) -> bool {
++    continuation.movement_at(tick) == MovementIntent::Stop
+--- a/core/src/cpu/forecast/scenario.rs
++++ b/core/src/cpu/forecast/scenario.rs
+@@ -78 +77,0 @@
+-    #[cfg(test)]
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -11,0 +12,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_chain_recovery_development_tests.rs"]
++mod chain_recovery_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_chain_recovery_development_tests.rs
+@@ -0,0 +1,78 @@
++use grenadiers_core::cpu::experimental::{
++    FrontierLateTurnFilterArm, MoveProgressExperiment, RivalStopPlantExperiment,
++    with_chain_recovery_development, with_fresh_bomb_connectivity_development,
++    with_frontier_late_turn_filter, with_move_progress_experiment,
++    with_rival_stop_plant_experiment,
++};
++
++use super::{LeagueCase, move_progress_development_tests, run, seat_name};
++
++macro_rules! map_test {
++    ($name:ident, $seed:literal) => {
++        #[test]
++        #[ignore = "opt-in chain recovery development partition"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, run_case);
++        }
++    };
++}
++
++map_test!(selected_chain_recovery_development_map_11, 11);
++map_test!(selected_chain_recovery_development_map_17, 17);
++map_test!(selected_chain_recovery_development_map_23, 23);
++map_test!(selected_chain_recovery_development_map_29, 29);
++map_test!(selected_chain_recovery_development_map_31, 31);
++map_test!(selected_chain_recovery_development_map_37, 37);
++map_test!(selected_chain_recovery_development_map_41, 41);
++map_test!(selected_chain_recovery_development_map_43, 43);
++
++fn run_case(case: LeagueCase) {
++    let ((((report, summary), connectivity), _late), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_frontier_late_turn_filter(FrontierLateTurnFilterArm::Structural, || {
++                    with_fresh_bomb_connectivity_development(|| {
++                        with_chain_recovery_development(|| {
++                            run(case, super::LEAGUE_UPDATE_CAP)
++                                .expect("fixed chain recovery development case")
++                        })
++                    })
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(summary.eligible <= summary.attempted);
++    assert!(summary.scenario_built <= summary.eligible);
++    assert!(summary.threat_matched <= summary.scenario_built);
++    assert!(summary.completed <= summary.threat_matched);
++    assert!(summary.selected <= summary.completed);
++    assert_eq!(
++        summary.attempted,
++        summary.ineligible
++            + summary.scenario_rejected
++            + summary.threat_absent
++            + summary.search_rejected
++            + summary.work_exhausted
++            + summary.selected
++    );
++    println!(
++        "GRENADIERS_CPU_CHAIN_RECOVERY_DEVELOPMENT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_CHAIN_RECOVERY_DEVELOPMENT_SUMMARY={}",
++        serde_json::json!({
++            "arenaSeed": case.arena_seed, "focalSeat": seat_name(case.focal_seat),
++            "simulationSeed": case.simulation_seed, "referenceIdentity": case.reference.identity(),
++            "attempted": summary.attempted, "eligible": summary.eligible,
++            "scenarioBuilt": summary.scenario_built, "threatMatched": summary.threat_matched,
++            "completed": summary.completed, "selected": summary.selected,
++            "ineligible": summary.ineligible, "scenarioRejected": summary.scenario_rejected,
++            "threatAbsent": summary.threat_absent, "searchRejected": summary.search_rejected,
++            "workExhausted": summary.work_exhausted,
++            "extraPlanningWork": summary.extra_planning_work,
++            "connectivitySelected": connectivity.selected,
++            "connectivityExtraWork": connectivity.extra_work,
++        })
++    );
++}

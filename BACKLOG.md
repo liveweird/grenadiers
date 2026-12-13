@@ -85,8 +85,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     verifies ordinary input and replay with native worker results. The [paced room-load comparison](docs/history/cpu-paced-search-room-load-2026-12-13.md)
     applies Search and Hard70 in one and eight supported matches on the same pair of
     native workers. The [isolated miss replay](docs/history/cpu-paced-miss-diagnosis-2026-12-13.md)
-    reproduces an own-bomb chain death after one lease expiry. Validate a bounded way to
-    preserve a certified escape through a missed result. Define the acceptance subject,
+    reproduces an own-bomb chain death after one lease expiry. The [fresh renewal proof](docs/history/cpu-search-renewal-prefix-2026-12-13.md)
+    preserves the exact escape on one miss. Compare owner preparation and worker delivery
+    under load, then exercise repeat misses and queue-denial behavior. Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.
   - The [bounded training pilot](docs/history/cpu-program12-runner-2026-12-12.md#corrected-one-seed-trial)

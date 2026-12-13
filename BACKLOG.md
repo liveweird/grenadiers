@@ -51,8 +51,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [map-23 retained escape cycle](docs/history/cpu-map23-stalls-2026-12-13.md) and
     [map-37 corridor](docs/history/cpu-map37-retained-2026-12-12.md). The
     [map-23 ordinary-root witness](docs/history/cpu-map23-frontier-plant-2026-12-13.md#the-same-route-through-ordinary-ranking)
-    reproduces useful demolition within the existing work limit. A reusable root
-    change must preserve the map-17 regressions as negative controls. The
+    reproduces useful demolition within the existing work limit. The [reusable fallback screen](docs/history/cpu-map23-frontier-plant-2026-12-13.md#the-reusable-fallback-fails-the-stall-gate)
+    finds a material stall regression on map 23. Include charged geometry checks before
+    candidate evaluation when comparing a future rule. The
     [map-17 Reactive traces](docs/history/cpu-map17-structural-stalls-2026-12-13.md#directional-contact-against-reactive)
     attribute the material increase to directional contact during accepted recovery.
     The [exact alignment witness](docs/history/cpu-map17-structural-stalls-2026-12-13.md#the-aligned-exit-from-an-owned-bomb-refuge)

@@ -111,3 +111,60 @@ four elapsed fields. Local evidence is in `target/cpu-map23-normal-root/`.
 | Native release log | `dce9cba10d91531ef9e6f1cfbfd2a04e33d51c000ac0d60264f375253be8fbdc` |
 | Sideways control regression | `76447721a7241026018f8d0cce11e77d14ed3a22e31d2a62d34b1d3f6e2432fe` |
 | Native assessment | `14ccbd758c6956c1700e19f68ea79f347f1e30c2ade29200db4ad93e8962af87` |
+
+## The reusable fallback fails the stall gate
+
+The next variant tries at most one generated later turn in the ordinary
+plant search after an accepted older rival-bomb renewal. It requires a
+reached frontier, one visible supported rival bomb, two adjacent soft
+blocks, a wall and one corridor to a later junction. Straight and
+immediate-bend plants keep priority. The alternative needs six complete
+branches with useful demolition and a bound continuation. Ordinary
+ranking selects among completed roots within the same allowance.
+
+The seven-case screen passes. Map 23 seat One clears the cycle against
+both authentic opponents. Stationary updates fall from 912 to 159
+against Standard62 and from 859 to 146 against Hard70. Both still draw.
+The four map-17 Hard70/Reactive comparisons preserve their fingerprints,
+and the map-17 seat-Two Standard62 win stays at `16872d1df559b8bd`.
+
+Across all 96 development cases the rule selects eight times. The summary
+records 24 eligible attempts and 16 work-exhaustion events that prevented
+later roots from being explored.
+Six case reports change physical fingerprint. Map 23 seat Two against Standard62
+remains a timeout draw, but stationary updates increase from 110 to 178
+(61.8%) under both seed labels. This exceeds the frozen 20% material
+regression limit. Keep this variant in the history of rejected experiments.
+
+With the variant disabled, all 12 map-23 control reports match the saved
+partition outside four elapsed-time fields. In the regressing match the
+candidate counters report zero eligible roots and zero attempts. The geometry scan can still
+consume the shared allowance before those counters increment. Total focal
+logical work changes from 48,847,602 to 61,173,417 across the full match.
+The first recorded downstream reference-route change is at physical tick 4554,
+from a plant-scene invalidation to a wait. The episode totals include work
+after the trajectories diverge.
+
+### Reproduction
+
+Apply the [reusable fallback delta](fixtures/retained-search-ordinary-root-development.patch)
+after the ordinary-root checkpoint fixture. It changes or adds eight
+files and leaves 2,839 intact. Build the release server library tests with
+Rust 1.99.1 and `cpu-experiments`. Resolve full names with `--list` and run
+the following ignored tests with `--exact --ignored --nocapture`.
+
+- `ordinary_root_development_tests::selected_ordinary_root_development_seven_cases`
+- `lateral_recovery_development_tests::selected_ordinary_root_assessment_map_<map>`
+
+The full screen covers maps 11, 17, 23, 29, 31, 37, 41 and 43. Use the existing
+`selected_lateral_recovery_development_map_23` test for the inactive control.
+Exact shadow, Replay43, ordinary input and queue drainage pass. Release and
+debug seven-case markers agree. Local evidence is in `target/cpu-ordinary-root-development/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `276f97cbacff60f9588581d4daeb02b0c30e44b8ece849e6d6f6480faa0a6587` |
+| Source proof | `89f9c198b6611e01c2c6e57e94f17c5eacc7402ca67cad96513a41f38adf6e3e` |
+| Release seven-case log | `6a190f6e4d88cdc186a8da5119af5ee0eb49a6c4fc21d6b5db99b248fb7a6597` |
+| Development assessment | `b5e38c731c67ff24aa1dc30719c7bcf85037c562f9bc62da66686d11fe460fe5` |
+| Map-23 divergence audit | `2211d1f7633846eb2e60822e5af4ddf11819f2b128d4476be3af6702642db97a` |

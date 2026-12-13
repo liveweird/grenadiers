@@ -1,0 +1,178 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver.rs
+@@ -39,0 +40,2 @@
++#[path = "cpu_challenger_league_paced_miss_diagnosis.rs"]
++mod miss_diagnosis;
+@@ -147,0 +150,8 @@
++        Self::new_with_planners(planner, planner, registry_serial)
++    }
++
++    fn new_with_planners(
++        native_planner: &CpuPlanner,
++        search_planner: &CpuPlanner,
++        registry_serial: u64,
++    ) -> Result<Self, String> {
+@@ -164 +174 @@
+-            planner.clone(),
++            native_planner.clone(),
+@@ -195 +205 @@
+-            search: PacedSearch::new(CASE.focal_seat, planner.clone()),
++            search: PacedSearch::new(CASE.focal_seat, search_planner.clone()),
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_miss_diagnosis.rs
+@@ -0,0 +1,155 @@
++use grenadiers_core::{game::StepEventKind, room::MatchPhase};
++use serde_json::{Value, json};
++
++use super::{
++    CASE, CpuPlanner, EvaluationOperation, EvaluationRecording, Instant, Run, Tick, fixture, trace,
++};
++
++const RUNNING_UPDATES: u64 = 1_800;
++const PAIRED_REGISTRY_SERIAL: u64 = 93_010;
++
++type AdmittedActions = Vec<(Tick, EvaluationOperation)>;
++
++#[test]
++#[ignore = "controlled one-slot Search omissions at the three observed room-load slots"]
++fn selected_paced_missed_slot_consequences() {
++    let (control, control_inputs) = run_with_miss(None);
++    let cases = [Tick(423), Tick(1290), Tick(1779)].map(|missed| {
++        let (report, inputs) = run_with_miss(Some(missed));
++        let first = control_inputs
++            .iter()
++            .zip(&inputs)
++            .position(|(before, after)| before != after)
++            .or_else(|| {
++                (control_inputs.len() != inputs.len())
++                    .then_some(control_inputs.len().min(inputs.len()))
++            });
++        json!({
++            "forcedObservationTick": missed.0,
++            "forcedExecutionTick": missed.0 + 1,
++            "firstDifferentAdmission": first.map(|index| json!({
++                "index": index,
++                "control": control_inputs.get(index).map(|row| format!("{row:?}")),
++                "treatment": inputs.get(index).map(|row| format!("{row:?}")),
++            })),
++            "report": report,
++        })
++    });
++    println!(
++        "GRENADIERS_CPU_PACED_MISS_DIAGNOSIS={}",
++        json!({"control": control, "cases": cases})
++    );
++}
++
++fn run_with_miss(missed: Option<Tick>) -> (Value, AdmittedActions) {
++    let hard = CpuPlanner::without_workers();
++    let search = CpuPlanner::without_workers();
++    let mut run = Run::new_with_planners(&hard, &search, PAIRED_REGISTRY_SERIAL).unwrap();
++    run.driver.publish(run.driver.last.clone());
++    let epoch = Instant::now();
++    let mut actions = Vec::new();
++    let mut eliminations = Vec::new();
++    let mut bomb_events = Vec::new();
++    let mut search_cancelled = 0;
++    for update in 0..RUNNING_UPDATES {
++        if run.driver.runtime.lifecycle().phase() != MatchPhase::Running {
++            break;
++        }
++        let tick = run.driver.runtime.lifecycle().tick();
++        if update % 3 == 0 {
++            run.publish(epoch, tick, update).unwrap();
++        }
++        hard.pump_for_test(usize::MAX);
++        if Some(tick) != missed {
++            search_cancelled += search.pump_for_test(usize::MAX).search_cancelled;
++        }
++        let previous_flames = run
++            .driver
++            .runtime
++            .state_for_test()
++            .unwrap()
++            .public_view()
++            .flames;
++        run.search
++            .service_before_step(&mut run.driver, update, tick, Instant::now())
++            .unwrap();
++        run.driver.tick(Instant::now()).unwrap();
++        let operations = run
++            .driver
++            .runtime
++            .drain_evaluation_trace_for_test()
++            .unwrap();
++        actions.extend(operations.iter().filter_map(|operation| {
++            matches!(operation, EvaluationOperation::HumanAction { .. })
++                .then_some((tick, *operation))
++        }));
++        run.operations.extend(operations);
++        trace::observe_step(&run.driver, None, &mut run.sides, &mut run.previous).unwrap();
++        fixture::hash_physical_state(
++            &mut run.trajectory,
++            run.driver.runtime.state_for_test().unwrap(),
++        );
++        let (_, step) = run.driver.runtime.last_step_trace_for_test().unwrap();
++        for event in &step.events {
++            match event.kind {
++                StepEventKind::BombPlaced(bomb) | StepEventKind::BombDetonated(bomb) => {
++                    bomb_events.push(json!({
++                        "kind": if matches!(event.kind, StepEventKind::BombPlaced(_)) { "placed" } else { "detonated" },
++                        "tick": event.tick.0,
++                        "id": bomb.id.0,
++                        "owner": bomb.owner.0,
++                        "cell": [bomb.cell.column, bomb.cell.row],
++                        "range": bomb.range,
++                    }));
++                }
++                StepEventKind::ActorEliminated { seat, id } => {
++                    let state = run.driver.runtime.state_for_test().unwrap();
++                    let position = state.actor(seat).unwrap().position();
++                    eliminations.push(json!({
++                        "tick": event.tick.0, "seat": format!("{seat:?}"), "id": id.0,
++                        "position": [position.x, position.y],
++                        "previousFlames": previous_flames.iter().map(|flame| [flame.cell.column, flame.cell.row]).collect::<Vec<_>>(),
++                        "resultingFlames": state.public_view().flames.iter().map(|flame| [flame.cell.column, flame.cell.row]).collect::<Vec<_>>(),
++                    }));
++                }
++                _ => {}
++            }
++        }
++    }
++    let (search_report, metrics) = run.search.finish();
++    assert_eq!(search_report.missed_pre_step, u64::from(missed.is_some()));
++    assert_eq!(search_cancelled, usize::from(missed.is_some()));
++    assert!(!search_report.mailbox_open_at_finish);
++    let mut counts = trace::ActionCounts::default();
++    trace::record_operations(
++        &mut run.shadow,
++        CASE,
++        &mut run.sides,
++        &mut counts,
++        run.operations,
++    )
++    .unwrap();
++    let actual = run.driver.runtime.replay_inspection();
++    assert_eq!(run.shadow.runtime().replay_inspection(), actual);
++    run.shadow.verify(&actual).unwrap();
++    assert_eq!(counts.human as usize, actions.len());
++    let state = &actual.simulation.as_ref().unwrap().state;
++    let report = json!({
++        "runningUpdates": state.running_updates(),
++        "roundResult": state.result().map(|result| format!("{result:?}")),
++        "physicalFingerprint": format!("{:016x}", run.trajectory),
++        "searchMisses": search_report.missed_pre_step,
++        "searchLeaseStops": metrics.lease_stops,
++        "searchRetainedRenewals": search_report.retained_renewals,
++        "placedBombs": run.sides.each_ref().map(|side| side.bombs_placed),
++        "bombEvents": bomb_events,
++        "eliminations": eliminations,
++        "lateWindowAdmissions": actions.iter()
++            .filter(|(tick, _)| (1770..=1800).contains(&tick.0))
++            .map(|row| format!("{row:?}"))
++            .collect::<Vec<_>>(),
++        "admittedHumanActions": actions.len(),
++        "replayExact": true,
++    });
++    (report, actions)
++}

@@ -46,6 +46,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [terminal audit](docs/history/cpu-pickup-move-outcomes-2026-12-13.md) attributes
     the gained win to Search's chain and the lost win to Standard62's own bomb.
     Keep the plant-first control.
+    The [frontier bridge probe](docs/history/cpu-search-frontier-bridge-2026-12-13.md)
+    finds no single soft block that joins the two players' reachable floor regions
+    in the observed frontier decisions on maps 11 and 31.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

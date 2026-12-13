@@ -1,0 +1,551 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_bridge_diagnosis.rs
+@@ -0,0 +1,259 @@
++use std::{
++    cell::{Cell, RefCell},
++    collections::BTreeSet,
++};
++
++use crate::{
++    cpu::{Observation, WorkBudget},
++    game::{CellId, Position},
++};
++
++use super::{
++    Objective,
++    navigation::{StrategicGoal, TerrainField, adjacent, directions, is_open},
++    scene::TacticalScene,
++};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierBridgeWitness {
++    pub control_target: Option<CellId>,
++    pub bridge_block: CellId,
++    pub approach: CellId,
++    pub rival_side: CellId,
++    pub distance: u32,
++    pub terrain_cost_sum: u32,
++    pub target_differs: bool,
++    pub control_work_spent: u32,
++    pub diagnostic_work_spent: u32,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct FrontierBridgeSummary {
++    pub inspected_decisions: u64,
++    pub eligible_decisions: u64,
++    pub opportunities: u64,
++    pub target_differences: u64,
++    pub budget_skips: u64,
++    pub diagnostic_work: u64,
++    pub first: Option<FrontierBridgeWitness>,
++}
++
++#[derive(Default)]
++struct State {
++    own: Option<TerrainField>,
++    summary: FrontierBridgeSummary,
++}
++
++thread_local! {
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| active.set(false));
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_frontier_bridge_diagnosis<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierBridgeSummary) {
++    ACTIVE.with(|active| {
++        assert!(
++            !active.replace(true),
++            "frontier bridge diagnosis cannot be nested"
++        );
++    });
++    STATE.with(|state| *state.borrow_mut() = State::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn retain_own(field: &TerrainField) {
++    if ACTIVE.with(Cell::get) {
++        STATE.with(|state| state.borrow_mut().own = Some(field.clone()));
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn observe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    goal: StrategicGoal,
++    occupied: bool,
++    fresh_ordinary: bool,
++    completed: bool,
++    exhausted: bool,
++    control_work: WorkBudget,
++) {
++    if !ACTIVE.with(Cell::get) {
++        return;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        state.summary.inspected_decisions += 1;
++        let own = state.own.take();
++        if goal.objective != Objective::Frontier
++            || occupied
++            || !fresh_ordinary
++            || !completed
++            || exhausted
++            || control_work.exhausted()
++        {
++            return;
++        }
++        let Some(own) = own else {
++            return;
++        };
++        state.summary.eligible_decisions += 1;
++        let required = match diagnostic_units(observation) {
++            Some(required) if required <= control_work.remaining() => required,
++            _ => {
++                state.summary.budget_skips += 1;
++                return;
++            }
++        };
++        let mut diagnostic = WorkBudget::new(control_work.remaining());
++        let rival = match TerrainField::new(observation, scene.rival.position, &mut diagnostic) {
++            Ok(field) => field,
++            Err(_) => {
++                state.summary.budget_skips += 1;
++                return;
++            }
++        };
++        if diagnostic.try_take(scan_units(observation)).is_err() {
++            state.summary.budget_skips += 1;
++            return;
++        }
++        debug_assert_eq!(diagnostic.spent(), required);
++        state.summary.diagnostic_work += u64::from(diagnostic.spent());
++        let Some(candidate) = find_bridge(observation, &own, &rival) else {
++            return;
++        };
++        let control_target = goal.target.and_then(Position::cell);
++        let witness = FrontierBridgeWitness {
++            control_target,
++            bridge_block: candidate.block,
++            approach: candidate.approach,
++            rival_side: candidate.rival_side,
++            distance: candidate.own_cost,
++            terrain_cost_sum: candidate.total,
++            target_differs: control_target != Some(candidate.approach),
++            control_work_spent: control_work.spent(),
++            diagnostic_work_spent: diagnostic.spent(),
++        };
++        state.summary.opportunities += 1;
++        state.summary.target_differences += u64::from(witness.target_differs);
++        state.summary.first.get_or_insert(witness);
++    });
++}
++
++fn diagnostic_units(observation: &Observation) -> Option<u32> {
++    let parts = observation.parts();
++    let field = parts
++        .arena
++        .terrain
++        .len()
++        .checked_mul(5)?
++        .checked_add(parts.arena.blocks.len())?;
++    u32::try_from(field)
++        .ok()?
++        .checked_add(scan_units(observation))
++}
++
++fn scan_units(observation: &Observation) -> u32 {
++    u32::try_from(observation.parts().arena.blocks.len().saturating_mul(4)).unwrap_or(u32::MAX)
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct Candidate {
++    block: CellId,
++    approach: CellId,
++    rival_side: CellId,
++    own_cost: u32,
++    total: u32,
++}
++
++fn find_bridge(
++    observation: &Observation,
++    own: &TerrainField,
++    rival: &TerrainField,
++) -> Option<Candidate> {
++    let parts = observation.parts();
++    let blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    parts
++        .arena
++        .blocks
++        .iter()
++        .filter_map(|block| {
++            let neighbors = directions()
++                .into_iter()
++                .filter_map(|direction| adjacent(*block, direction))
++                .filter(|cell| is_open(&parts.arena, &blocked, *cell))
++                .collect::<Vec<_>>();
++            let approach = neighbors
++                .iter()
++                .filter_map(|cell| {
++                    finite(own.cost(Position::center(*cell))).map(|cost| (cost, *cell))
++                })
++                .min_by_key(|(cost, cell)| (*cost, cell.row, cell.column));
++            let rival_side = neighbors
++                .iter()
++                .filter_map(|cell| {
++                    finite(rival.cost(Position::center(*cell))).map(|cost| (cost, *cell))
++                })
++                .min_by_key(|(cost, cell)| (*cost, cell.row, cell.column));
++            let ((own_cost, approach), (rival_cost, rival_side)) = (approach?, rival_side?);
++            (approach != rival_side).then_some(Candidate {
++                block: *block,
++                approach,
++                rival_side,
++                own_cost,
++                total: own_cost.saturating_add(rival_cost),
++            })
++        })
++        .min_by_key(|candidate| {
++            (
++                candidate.total,
++                candidate.block.row,
++                candidate.block.column,
++                candidate.approach.row,
++                candidate.approach.column,
++                candidate.rival_side.row,
++                candidate.rival_side.column,
++            )
++        })
++}
++
++fn finite(cost: u32) -> Option<u32> {
++    (cost != u32::MAX).then_some(cost)
++}
++
++#[cfg(test)]
++pub(super) fn diagnose_for_test(
++    observation: &Observation,
++    own_position: Position,
++    rival_position: Position,
++    remaining: u32,
++) -> (Option<(CellId, CellId, CellId)>, bool) {
++    let required = diagnostic_units(observation).unwrap();
++    if required > remaining {
++        return (None, true);
++    }
++    let mut own_work = WorkBudget::new(u32::MAX);
++    let own = TerrainField::new(observation, own_position, &mut own_work).unwrap();
++    let mut diagnostic = WorkBudget::new(remaining);
++    let rival = TerrainField::new(observation, rival_position, &mut diagnostic).unwrap();
++    diagnostic.try_take(scan_units(observation)).unwrap();
++    (
++        find_bridge(observation, &own, &rival)
++            .map(|candidate| (candidate.block, candidate.approach, candidate.rival_side)),
++        false,
++    )
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_bridge_diagnosis_tests.rs
+@@ -0,0 +1,111 @@
++use crate::{
++    cpu::ObservedActor,
++    game::{CellId, Position, Terrain},
++};
++
++use super::{frontier_bridge_diagnosis::diagnose_for_test, tests};
++
++#[test]
++fn direct_bridge_beats_a_nearer_dead_end_block() {
++    let own = CellId::new(7, 7);
++    let rival = CellId::new(3, 7);
++    let observed = topology(
++        own,
++        rival,
++        &[
++            own,
++            CellId::new(6, 7),
++            CellId::new(5, 7),
++            CellId::new(4, 7),
++            rival,
++            CellId::new(7, 6),
++            CellId::new(7, 5),
++        ],
++        &[CellId::new(7, 6), CellId::new(5, 7)],
++    );
++    let (candidate, skipped) = diagnose_for_test(
++        &observed,
++        Position::center(own),
++        Position::center(rival),
++        2_000,
++    );
++    assert!(!skipped);
++    assert_eq!(
++        candidate,
++        Some((CellId::new(5, 7), CellId::new(6, 7), CellId::new(4, 7)))
++    );
++}
++
++#[test]
++fn two_soft_blocks_in_series_are_not_a_single_bridge() {
++    let own = CellId::new(7, 7);
++    let rival = CellId::new(3, 7);
++    let observed = topology(
++        own,
++        rival,
++        &[
++            own,
++            CellId::new(6, 7),
++            CellId::new(5, 7),
++            CellId::new(4, 7),
++            rival,
++        ],
++        &[CellId::new(6, 7), CellId::new(4, 7)],
++    );
++    let (candidate, skipped) = diagnose_for_test(
++        &observed,
++        Position::center(own),
++        Position::center(rival),
++        2_000,
++    );
++    assert!(!skipped);
++    assert_eq!(candidate, None);
++}
++
++#[test]
++fn insufficient_residual_budget_skips_before_building_the_rival_field() {
++    let own = CellId::new(7, 7);
++    let rival = CellId::new(3, 7);
++    let observed = topology(
++        own,
++        rival,
++        &[
++            own,
++            CellId::new(6, 7),
++            CellId::new(5, 7),
++            CellId::new(4, 7),
++            rival,
++        ],
++        &[CellId::new(5, 7)],
++    );
++    assert_eq!(
++        diagnose_for_test(&observed, Position::center(own), Position::center(rival), 1,),
++        (None, true)
++    );
++}
++
++fn topology(
++    own: CellId,
++    rival: CellId,
++    floors: &[CellId],
++    blocks: &[CellId],
++) -> crate::cpu::Observation {
++    let mut parts = tests::observation(12).into_parts();
++    parts.arena.terrain.fill(Terrain::Wall);
++    for cell in floors {
++        let index = parts.arena.index(*cell).unwrap();
++        parts.arena.terrain[index] = Terrain::Floor;
++    }
++    parts.arena.blocks = blocks.to_vec();
++    for actor in &mut parts.actors {
++        let ObservedActor::Visible(actor) = actor else {
++            unreachable!()
++        };
++        actor.position = Position::center(if actor.seat == parts.recipient {
++            own
++        } else {
++            rival
++        });
++    }
++    tests::rebuild(parts)
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++mod frontier_bridge_diagnosis;
+@@ -68,0 +70,4 @@
++};
++#[doc(hidden)]
++pub use frontier_bridge_diagnosis::{
++    FrontierBridgeSummary, FrontierBridgeWitness, with_frontier_bridge_diagnosis,
+@@ -254,0 +260,2 @@
++mod frontier_bridge_diagnosis_tests;
++#[cfg(test)]
+--- a/core/src/cpu/experimental/navigation.rs
++++ b/core/src/cpu/experimental/navigation.rs
+@@ -22,0 +23 @@
++        super::frontier_bridge_diagnosis::retain_own(&reachability);
+@@ -78,0 +80 @@
++#[derive(Clone)]
+@@ -192 +194,5 @@
+-fn is_open(arena: &crate::cpu::ObservedArena, blocked: &BTreeSet<CellId>, cell: CellId) -> bool {
++pub(super) fn is_open(
++    arena: &crate::cpu::ObservedArena,
++    blocked: &BTreeSet<CellId>,
++    cell: CellId,
++) -> bool {
+@@ -197 +203 @@
+-const fn directions() -> [Direction; 4] {
++pub(super) const fn directions() -> [Direction; 4] {
+@@ -206 +212 @@
+-fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++pub(super) fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -307 +307 @@
+-    match best {
++    let result = match best {
+@@ -364 +364,12 @@
+-    }
++    };
++    super::frontier_bridge_diagnosis::observe(
++        observation,
++        scene,
++        goal,
++        occupied,
++        allow_recovery && allow_approach_turn,
++        result.is_ok(),
++        exhausted,
++        *work,
++    );
++    result
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_bridge_diagnosis.rs
+@@ -0,0 +1,117 @@
++use grenadiers_core::{
++    cpu::experimental::{FrontierBridgeSummary, with_frontier_bridge_diagnosis},
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{LEAGUE_UPDATE_CAP, LeagueReport, run_with_diagnostics};
++use super::{Focal, LeagueCase, ReferenceProfile, with_strongest};
++
++const BASE: LeagueCase = LeagueCase {
++    label: "frontier-bridge-diagnosis",
++    arena_seed: 11,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::Two,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[test]
++#[ignore = "observation-only rival-frontier bridge diagnosis on maps 11 and 31"]
++fn selected_frontier_bridge_diagnosis_maps_11_31() {
++    for (case, expected) in [
++        (
++            LeagueCase {
++                label: "map11-reactive-frontier-bridge",
++                ..BASE
++            },
++            "cd538b88e80de304",
++        ),
++        (
++            LeagueCase {
++                label: "map31-reactive-frontier-bridge",
++                arena_seed: 31,
++                focal_seat: SeatId::One,
++                ..BASE
++            },
++            "4d24da5592552420",
++        ),
++    ] {
++        let control = capture(case);
++        let (diagnosed, summary) = with_frontier_bridge_diagnosis(|| capture(case));
++        assert_report(&control, expected);
++        assert_report(&diagnosed, expected);
++        assert_control_unchanged(&control, &diagnosed);
++        println!(
++            "GRENADIERS_CPU_FRONTIER_BRIDGE_DIAGNOSIS={}",
++            json!({
++                "arena": case.arena_seed,
++                "report": {
++                    "fingerprint": diagnosed.physical_subset_fingerprint,
++                    "shadowExact": diagnosed.shadow_exact,
++                    "replayExact": diagnosed.replay_exact,
++                    "roundResult": diagnosed.round_result,
++                    "runningUpdates": diagnosed.running_updates,
++                },
++                "summary": summary_json(summary),
++            })
++        );
++    }
++}
++
++fn capture(case: LeagueCase) -> LeagueReport {
++    with_strongest(|| run_with_diagnostics(case, LEAGUE_UPDATE_CAP, 80))
++        .0
++        .unwrap()
++}
++
++fn assert_report(report: &LeagueReport, fingerprint: &str) {
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    super::move_progress_development_tests::assert_ordinary(report);
++}
++
++fn assert_control_unchanged(control: &LeagueReport, diagnosed: &LeagueReport) {
++    assert_eq!(
++        control.physical_subset_fingerprint,
++        diagnosed.physical_subset_fingerprint
++    );
++    assert_eq!(control.round_result, diagnosed.round_result);
++    assert_eq!(control.running_updates, diagnosed.running_updates);
++    assert_eq!(control.human_actions, diagnosed.human_actions);
++    assert_eq!(control.queue, diagnosed.queue);
++    for (left, right) in control.sides.iter().zip(&diagnosed.sides) {
++        assert_eq!(left.controller_work, right.controller_work);
++        assert_eq!(left.decisions, right.decisions);
++        assert_eq!(left.movement_admitted, right.movement_admitted);
++        assert_eq!(left.bombs_admitted, right.bombs_admitted);
++    }
++}
++
++fn summary_json(summary: FrontierBridgeSummary) -> serde_json::Value {
++    json!({
++        "inspectedDecisions": summary.inspected_decisions,
++        "eligibleDecisions": summary.eligible_decisions,
++        "opportunities": summary.opportunities,
++        "targetDifferences": summary.target_differences,
++        "budgetSkips": summary.budget_skips,
++        "diagnosticWork": summary.diagnostic_work,
++        "first": summary.first.map(|witness| json!({
++            "controlTarget": witness.control_target.map(cell),
++            "bridgeBlock": cell(witness.bridge_block),
++            "approach": cell(witness.approach),
++            "rivalSide": cell(witness.rival_side),
++            "distance": witness.distance,
++            "terrainCostSum": witness.terrain_cost_sum,
++            "targetDiffers": witness.target_differs,
++            "controlWorkSpent": witness.control_work_spent,
++            "diagnosticWorkSpent": witness.diagnostic_work_spent,
++        })),
++    })
++}
++
++fn cell(cell: grenadiers_core::game::CellId) -> [u16; 2] {
++    [cell.column, cell.row]
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -10,0 +11,2 @@
++#[path = "cpu_challenger_league_frontier_bridge_diagnosis.rs"]
++mod frontier_bridge_diagnosis;

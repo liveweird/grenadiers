@@ -1,0 +1,314 @@
+--- a/core/src/cpu/experimental/diagnostics.rs
++++ b/core/src/cpu/experimental/diagnostics.rs
+@@ -99 +99 @@
+-            OwnProgram::Move(direction) => (
++            OwnProgram::Move(direction) | OwnProgram::MoveWithPlantSchedule(direction) => (
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -280 +280,4 @@
+-        OwnProgram::Move(_) | OwnProgram::BentMove(_) | OwnProgram::Plant(_) => None,
++        OwnProgram::Move(_)
++        | OwnProgram::MoveWithPlantSchedule(_)
++        | OwnProgram::BentMove(_)
++        | OwnProgram::Plant(_) => None,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -38,0 +39 @@
++mod pickup_move_audit;
+@@ -111,0 +113,2 @@
++#[doc(hidden)]
++pub use pickup_move_audit::{PickupApproachWitness, with_pickup_approach_audit};
+--- a/core/src/cpu/experimental/pickup_move.rs
++++ b/core/src/cpu/experimental/pickup_move.rs
+@@ -53 +53,7 @@
+-        && SUMMARY.with(|state| state.borrow().is_some())
++        && (SUMMARY.with(|state| state.borrow().is_some())
++            || observation
++                .parts()
++                .tick
++                .0
++                .checked_add(1)
++                .is_some_and(|tick| super::pickup_move_audit::active_at(crate::game::Tick(tick))))
+@@ -55,0 +62 @@
++#[derive(Clone, Copy)]
+@@ -58 +65,10 @@
+-    movement: Completed,
++    pub(super) movement: Completed,
++}
++
++impl Alternative {
++    pub(super) fn matches(&self, completed: Completed) -> bool {
++        completed.proposal == self.original.proposal
++            && completed.score == self.original.score
++            && completed.continuation == self.original.continuation
++            && completed.selected == self.original.selected
++    }
+@@ -92 +108 @@
+-    let Some(Alternative { original, movement }) = alternative else {
++    let Some(alternative) = alternative.filter(|candidate| candidate.matches(completed)) else {
+@@ -95,6 +111 @@
+-    if exhausted
+-        || completed.proposal != original.proposal
+-        || completed.score != original.score
+-        || completed.continuation != original.continuation
+-        || completed.selected != original.selected
+-    {
++    if exhausted {
+@@ -103 +114,2 @@
+-    SUMMARY.with(|state| {
++    let movement = alternative.movement;
++    let selected = SUMMARY.with(|state| {
+@@ -105 +117 @@
+-        let summary = state.as_mut().expect("Pickup move preference active");
++        let summary = state.as_mut()?;
+@@ -113,0 +126 @@
++        Some(movement)
+@@ -115 +128 @@
+-    movement
++    selected.unwrap_or(completed)
+--- /dev/null
++++ b/core/src/cpu/experimental/pickup_move_audit.rs
+@@ -0,0 +1,130 @@
++use std::cell::RefCell;
++
++use crate::cpu::{Observation, WorkBudget, forecast::scenario::ScenarioForecast};
++use crate::game::{Direction, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::pickup_move::{self, Alternative};
++use super::program::OwnProgram;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan};
++
++#[derive(Clone, Debug)]
++pub struct PickupApproachWitness {
++    pub execution_tick: Tick,
++    pub plant_score: [i64; 6],
++    pub ordinary_move_score: [i64; 6],
++    pub longer_move: Result<Option<[i64; 6]>, NoPlan>,
++    pub original_work: u32,
++    pub audit_work: u32,
++}
++
++struct Capture {
++    ticks: Vec<u64>,
++    witnesses: Vec<PickupApproachWitness>,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_pickup_approach_audit<T>(
++    ticks: &[u64],
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<PickupApproachWitness>) {
++    assert!(!ticks.is_empty() && ticks.len() <= 4);
++    assert!(ticks.windows(2).all(|pair| pair[0] < pair[1]));
++    CAPTURE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "Pickup approach audit cannot nest"
++        );
++        *state.borrow_mut() = Some(Capture {
++            ticks: ticks.to_vec(),
++            witnesses: Vec::with_capacity(ticks.len()),
++        });
++    });
++    let guard = Guard;
++    let value = operation();
++    let capture = CAPTURE.with(|state| state.borrow_mut().take().unwrap());
++    drop(guard);
++    (value, capture.witnesses)
++}
++
++pub(super) fn active_at(tick: Tick) -> bool {
++    CAPTURE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|capture| capture.ticks.contains(&tick.0))
++    })
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn finish(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: WorkBudget,
++    completed: Completed,
++    alternative: Option<Alternative>,
++    exhausted: bool,
++) -> Completed {
++    if !active_at(execution_tick) {
++        return pickup_move::select(completed, alternative, exhausted || work.exhausted());
++    }
++    let Some(alternative) = alternative.filter(|candidate| candidate.matches(completed)) else {
++        return completed;
++    };
++    if exhausted || work.exhausted() {
++        return completed;
++    }
++    let Some(direction) = completed.selected.root else {
++        return completed;
++    };
++    let mut budget = work;
++    let result = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        OwnProgram::MoveWithPlantSchedule(direction),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        &mut budget,
++        &mut Diagnostics::default(),
++    );
++    CAPTURE.with(|state| {
++        let mut state = state.borrow_mut();
++        let capture = state.as_mut().expect("Pickup approach audit active");
++        assert!(capture.witnesses.len() < capture.ticks.len());
++        capture.witnesses.push(PickupApproachWitness {
++            execution_tick,
++            plant_score: score_diagnostic(completed.score),
++            ordinary_move_score: score_diagnostic(alternative.movement.score),
++            longer_move: result
++                .map(|candidate| candidate.map(|move_| score_diagnostic(move_.score))),
++            original_work: work.spent(),
++            audit_work: budget.spent() - work.spent(),
++        });
++    });
++    pickup_move::select(completed, Some(alternative), false)
++}
+--- a/core/src/cpu/experimental/program.rs
++++ b/core/src/cpu/experimental/program.rs
+@@ -12,0 +13 @@
++    MoveWithPlantSchedule(Direction),
+@@ -56 +57,5 @@
+-        OwnProgram::Plant(direction) if offset < 60 => Some(direction),
++        OwnProgram::Plant(direction) | OwnProgram::MoveWithPlantSchedule(direction)
++            if offset < 60 =>
++        {
++            Some(direction)
++        }
+@@ -67,0 +73 @@
++        | OwnProgram::MoveWithPlantSchedule(_)
+@@ -78 +84,3 @@
+-        OwnProgram::Move(direction) | OwnProgram::Plant(direction) => direction,
++        OwnProgram::Move(direction)
++        | OwnProgram::MoveWithPlantSchedule(direction)
++        | OwnProgram::Plant(direction) => direction,
+--- a/core/src/cpu/experimental/rival_stop_plant_experiment.rs
++++ b/core/src/cpu/experimental/rival_stop_plant_experiment.rs
+@@ -128 +128,3 @@
+-        OwnProgram::Move(_) | OwnProgram::BentMove(_) => None,
++        OwnProgram::Move(_) | OwnProgram::MoveWithPlantSchedule(_) | OwnProgram::BentMove(_) => {
++            None
++        }
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -352,0 +353 @@
++        (OwnProgram::MoveWithPlantSchedule(_), RivalProgram::Counter) => 61,
+@@ -353,0 +355 @@
++        | (OwnProgram::MoveWithPlantSchedule(_), RivalProgram::Continue)
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -348 +348,10 @@
+-                    super::pickup_move::select(
++                    super::pickup_move_audit::finish(
++                        observation,
++                        scene,
++                        &empty,
++                        execution_tick,
++                        retreat,
++                        goal,
++                        cache,
++                        terrain,
++                        *work,
+@@ -351 +360 @@
+-                        exhausted || work.exhausted(),
++                        exhausted,
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -336,0 +337,3 @@
++            OwnProgram::MoveWithPlantSchedule(root) => {
++                Self::straight("moveWithPlantSchedule", root)
++            }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -3 +3,2 @@
+-        PickupMoveSummary, with_ordinary_root_development, with_pickup_move_preference,
++        PickupMoveSummary, with_ordinary_root_development, with_pickup_approach_audit,
++        with_pickup_move_preference,
+@@ -72,0 +74,52 @@
++#[test]
++#[ignore = "matched movement schedule audit for selected Pickup plants on map 11"]
++fn selected_pickup_approach_map11() {
++    audit_approach(CASE, [2617, 10924], "cd538b88e80de304");
++}
++
++#[test]
++#[ignore = "matched movement schedule audit for selected Pickup plants on map 31"]
++fn selected_pickup_approach_map31() {
++    audit_approach(
++        LeagueCase {
++            label: "map31-pickup-approach-audit",
++            arena_seed: 31,
++            focal_seat: SeatId::One,
++            ..CASE
++        },
++        [2650, 10840],
++        "4d24da5592552420",
++    );
++}
++
++fn audit_approach(case: LeagueCase, ticks: [u64; 2], fingerprint: &str) {
++    let ((report, _), witnesses) = with_pickup_approach_audit(&ticks, || evaluate(case));
++    assert_eq!(report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(
++        witnesses
++            .iter()
++            .map(|witness| witness.execution_tick.0)
++            .collect::<Vec<_>>(),
++        ticks
++    );
++    assert!(witnesses.iter().all(|witness| {
++        witness.audit_work > 0 && witness.original_work + witness.audit_work <= 65_536
++    }));
++    println!(
++        "GRENADIERS_CPU_PICKUP_APPROACH_AUDIT={}",
++        json!({
++            "map": case.arena_seed,
++            "report": report,
++            "witnesses": witnesses.iter().map(|witness| json!({
++                "executionTick": witness.execution_tick.0,
++                "plant": witness.plant_score,
++                "ordinaryMove": witness.ordinary_move_score,
++                "longerMove": witness.longer_move.as_ref().ok().copied().flatten(),
++                "longerMoveError": witness.longer_move.as_ref().err().map(|err| format!("{err:?}")),
++                "originalWork": witness.original_work,
++                "auditWork": witness.audit_work,
++            })).collect::<Vec<_>>(),
++        })
++    );
++}
++

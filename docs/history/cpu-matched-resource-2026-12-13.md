@@ -114,3 +114,61 @@ script, raw child and launcher logs, and measurements are in
 | Source proof | `029b696bb3b931c341b0695e07cb3a313614f01b814e3d0d75bb53eb02bf1259` |
 | Capture script | `9ad25eba37edc268b31259972f4e53a481f55435a386d3c5b88281eeebe19883` |
 | Measurement and raw sample index | `cf8d4c2203108aedc4832dbefebba34bd05f83afa496b8740b9b9061b371703a` |
+
+## Full map-17 match with the side-exit control
+
+Four focal policies play the same map, seat, opponent and seeds as the
+3,600-update sample. All naturally draw at 10,800 updates. The raw
+`retained-search` label identifies the [side-exit development control](cpu-connectivity-development-2026-12-13.md)
+with the displacement and rival-stop guards. The original v1.3.55
+executable has no timing row in this comparison. Each arm ran eight times in
+fresh processes, with four cyclic orders and their reverses. Exact shadow,
+Replay43, ordinary input admission and final queue drainage passed. Within
+each arm the report is stable apart from four elapsed-time fields.
+
+| Focal policy | Median wall time (range) | Median peak RSS (bytes) | Median focal phase | Focal logical work |
+| --- | ---: | ---: | ---: | ---: |
+| Authentic Hard70 | 655.55 ms (648.47–685.60) | 42,582,016 | 124.31 ms | 4,925,321 |
+| Side-exit control | 940.28 ms (924.57–960.52) | 32,055,296 | 402.75 ms | 145,793,120 |
+| Structural and chain | 991.74 ms (986.51–1,006.99) | 32,350,208 | 354.45 ms | 127,122,738 |
+| With sideways recovery | 706.99 ms (696.52–721.78) | 33,964,032 | 152.33 ms | 59,111,187 |
+
+The structural arm selects one late-turn plant and charges 65,528 optional
+work units across the match. The sideways arm selects one late-turn plant
+with 12,464 optional units and two sideways moves with 287 units, the first
+at update 1273. No chain recovery was attempted. The four physical
+fingerprints are `1dbc0ff079ce2658`, `b5160eada243d190`,
+`4dd5aaa2628b4d78` and `35ad3ff50499eff8` in table order.
+
+The native focal timer covers worker execution. The Search timer covers
+synchronous lab intake and planning. Opponent phase medians vary from
+129.43 to 264.43 ms as each policy changes the opponent's workload. Whole-child
+wall and peak RSS include setup and drain. The controller timers exclude
+them, and the harness has no separate setup or drain timer for this run.
+Report these values as fixed-workload observations. Shared worker load and
+the [acceptance decision](../game/cpu-resource-assessment.md) remain open.
+
+### Reproduction
+
+Materialize the archive through the [3,600-update sample](#map-17-through-the-first-sideways-recovery)
+and apply the [full-match resource delta](fixtures/retained-search-candidate-full-resources.patch).
+Two files change or are added and 2,843 remain intact. Build the release
+server library tests with Rust 1.99.1 and `cpu-experiments`. Use
+`game::rooms::roster_owner::cpu_challenger::league::candidate_full_resource_tests::`
+with `--exact --ignored --nocapture --test-threads=1` and the suffixes below.
+
+- `selected_candidate_full_authentic_hard70`
+- `selected_candidate_full_retained_search`
+- `selected_candidate_full_structural_chain`
+- `selected_candidate_full_structural_chain_lateral`
+
+Run the four cyclic rotations of this list and then their reversals with the
+[fresh-process launcher](../../scripts/cpu_memory_isolation.py). The clean
+post-freeze capture, raw logs, and script are in `target/cpu-candidate-full-resources/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `892940eff9db9d25e9c785768ab0a1a885e2aab9d071c338645594c853918dd1` |
+| Source proof | `50a4408b8ac23e1b30b9d2adb436e4e976d42c42c3a25df1b0551bf21fa5f98f` |
+| Capture script | `9a92cb4b47ee1bc508eb1fc5d01068db5de6a8aa1e31c5043d3dc252b7375e10` |
+| Measurement and raw sample index | `5f3ea6ed7604ed3ae53ef2ee9d365e8d4029f8eb02352c4bd967456090fb55fb` |

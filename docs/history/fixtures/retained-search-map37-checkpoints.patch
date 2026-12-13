@@ -1,0 +1,647 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/checkpoint_capture.rs
+@@ -0,0 +1,147 @@
++use std::cell::RefCell;
++
++use crate::game::{Position, Tick};
++
++use super::duel::DuelMotion;
++use super::pair::MovementOrder;
++use super::program::{OwnProgram, RivalProgram};
++
++const MAX_TICKS: usize = 8;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct CheckpointCapture {
++    pub rows: Vec<CheckpointBranch>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct CheckpointBranch {
++    pub execution_tick: u64,
++    pub program: String,
++    pub rival: &'static str,
++    pub order: &'static str,
++    pub checkpoints: Vec<Checkpoint>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct Checkpoint {
++    pub offset: u8,
++    pub own_position: [i32; 2],
++    pub rival_position: [i32; 2],
++    pub own_alive: bool,
++    pub rival_alive: bool,
++}
++
++struct Capture {
++    ticks: Vec<u64>,
++    output: CheckpointCapture,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub fn capture_checkpoints_at<T>(
++    ticks: &[u64],
++    operation: impl FnOnce() -> T,
++) -> (T, CheckpointCapture) {
++    assert!(!ticks.is_empty() && ticks.len() <= MAX_TICKS);
++    assert!(ticks.windows(2).all(|pair| pair[0] < pair[1]));
++    CAPTURE.with(|capture| {
++        assert!(capture.borrow().is_none(), "checkpoint capture cannot nest");
++        *capture.borrow_mut() = Some(Capture {
++            ticks: ticks.to_vec(),
++            output: CheckpointCapture::default(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let output = CAPTURE.with(|capture| capture.borrow_mut().take().unwrap().output);
++    drop(guard);
++    (result, output)
++}
++
++pub(super) fn observe(
++    execution_tick: Tick,
++    program: OwnProgram,
++    rival: RivalProgram,
++    order: MovementOrder,
++    offset: u64,
++    duel: &DuelMotion,
++) {
++    if !matches!(offset, 2 | 5 | 8 | 11) {
++        return;
++    }
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        if capture.ticks.binary_search(&execution_tick.0).is_err() {
++            return;
++        }
++        let program = program_name(program);
++        let rival = rival_name(rival);
++        let order = order_name(order);
++        let index = capture
++            .output
++            .rows
++            .iter()
++            .position(|row| {
++                row.execution_tick == execution_tick.0
++                    && row.program == program
++                    && row.rival == rival
++                    && row.order == order
++            })
++            .unwrap_or_else(|| {
++                capture.output.rows.push(CheckpointBranch {
++                    execution_tick: execution_tick.0,
++                    program: program.clone(),
++                    rival,
++                    order,
++                    checkpoints: Vec::with_capacity(4),
++                });
++                capture.output.rows.len() - 1
++            });
++        capture.output.rows[index].checkpoints.push(Checkpoint {
++            offset: u8::try_from(offset).unwrap(),
++            own_position: position(duel.own.position),
++            rival_position: position(duel.rival.position),
++            own_alive: duel.own_alive,
++            rival_alive: duel.rival_alive,
++        });
++    });
++}
++
++fn position(value: Position) -> [i32; 2] {
++    [value.x, value.y]
++}
++
++fn program_name(program: OwnProgram) -> String {
++    format!("{program:?}")
++}
++
++const fn rival_name(rival: RivalProgram) -> &'static str {
++    match rival {
++        RivalProgram::Continue => "continue",
++        RivalProgram::Counter => "counter",
++        RivalProgram::Stationary => "stationary",
++    }
++}
++
++const fn order_name(order: MovementOrder) -> &'static str {
++    match order {
++        MovementOrder::OwnFirst => "ownFirst",
++        MovementOrder::RivalFirst => "rivalFirst",
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_exit_witness.rs
+@@ -0,0 +1,284 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, ManualIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
++
++use super::SelectionKind;
++use super::evaluation::Completed;
++use super::program::OwnProgram;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++
++const START: u64 = 10_744;
++const MAX_END: u64 = START + 9;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct FrontierExitWitnessSummary {
++    pub limit: u8,
++    pub substitutions: u8,
++    pub released_tick: Option<u64>,
++    pub rows: Vec<FrontierExitWitnessRow>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct FrontierExitWitnessRow {
++    pub execution_tick: u64,
++    pub position: [i32; 2],
++    pub cell: Option<[u16; 2]>,
++    pub completed_move_roots: Vec<&'static str>,
++    pub ordinary_root: Option<&'static str>,
++    pub ordinary_score: Option<[i64; 6]>,
++    pub east_score: Option<[i64; 6]>,
++    pub work_spent: u32,
++    pub exhausted: bool,
++    pub work_exhausted: bool,
++    pub substituted: bool,
++    pub reason: &'static str,
++}
++
++#[derive(Default)]
++struct State {
++    active: bool,
++    closed: bool,
++    limit: u8,
++    origin: Option<CellId>,
++    summary: FrontierExitWitnessSummary,
++    draft: Option<Draft>,
++}
++
++struct Draft {
++    execution_tick: Tick,
++    position: Position,
++    supported: bool,
++    completed_move_roots: [bool; 4],
++    east: Option<Completed>,
++}
++
++thread_local! {
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_frontier_exit_witness<T>(
++    limit: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierExitWitnessSummary) {
++    assert!((1..=4).contains(&limit));
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(!state.active, "frontier-exit witness cannot nest");
++        state.active = true;
++        state.limit = limit;
++        state.summary.limit = limit;
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary.clone());
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn begin(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    fresh_scope: bool,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if !state.active
++            || state.closed
++            || execution_tick.0 < START
++            || execution_tick.0 > MAX_END + 3
++        {
++            return;
++        }
++        let cell = scene.own.position.cell();
++        if state.origin.is_none() && execution_tick.0 == START {
++            state.origin = cell;
++        }
++        let supported = fresh_scope && supported_view(observation, scene, state.origin);
++        state.draft = Some(Draft {
++            execution_tick,
++            position: scene.own.position,
++            supported,
++            completed_move_roots: [false; 4],
++            east: None,
++        });
++    });
++}
++
++pub(super) fn completed(program: OwnProgram, completed: Completed) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(draft) = &mut state.draft else {
++            return;
++        };
++        if let OwnProgram::Move(direction) = program {
++            draft.completed_move_roots[direction_index(direction)] = true;
++        }
++        if program == OwnProgram::Move(Direction::East) {
++            draft.east = Some(completed);
++        }
++    });
++}
++
++pub(super) fn finish(
++    original: Option<Completed>,
++    exhausted: bool,
++    work: WorkBudget,
++) -> Option<Completed> {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(draft) = state.draft.take() else {
++            return original;
++        };
++        let ordinary_root = original
++            .and_then(|value| value.selected.root)
++            .map(direction_name);
++        let ordinary_score = original.map(|value| score_diagnostic(value.score));
++        let east_score = draft.east.map(|value| score_diagnostic(value.score));
++        let entered = state
++            .origin
++            .is_some_and(|origin| draft.position.cell() != Some(origin));
++        let (replacement, reason) = if entered {
++            state
++                .summary
++                .released_tick
++                .get_or_insert(draft.execution_tick.0);
++            (None, "originExited")
++        } else if draft.execution_tick.0 > MAX_END {
++            (None, "segmentEnded")
++        } else if state.summary.substitutions >= state.limit {
++            (None, "pulseLimit")
++        } else if !draft.supported {
++            (None, "unsupportedView")
++        } else if exhausted || work.exhausted() {
++            (None, "workExhausted")
++        } else if original.is_none() {
++            (None, "ordinaryMissing")
++        } else if !ordinary_move(original) {
++            (None, "ordinaryNotMove")
++        } else if draft.east.is_none() {
++            (None, "eastMissing")
++        } else if !tactical_preserved(east_score, ordinary_score) {
++            (None, "eastTacticallyWorse")
++        } else {
++            (draft.east, "eastSubstituted")
++        };
++        if replacement.is_some() {
++            state.summary.substitutions = state.summary.substitutions.saturating_add(1);
++        } else {
++            state.closed = true;
++            state
++                .summary
++                .released_tick
++                .get_or_insert(draft.execution_tick.0);
++        }
++        state.summary.rows.push(FrontierExitWitnessRow {
++            execution_tick: draft.execution_tick.0,
++            position: [draft.position.x, draft.position.y],
++            cell: draft.position.cell().map(|cell| [cell.column, cell.row]),
++            completed_move_roots: [
++                Direction::North,
++                Direction::East,
++                Direction::South,
++                Direction::West,
++            ]
++            .into_iter()
++            .filter(|direction| draft.completed_move_roots[direction_index(*direction)])
++            .map(direction_name)
++            .collect(),
++            ordinary_root,
++            ordinary_score,
++            east_score,
++            work_spent: work.spent(),
++            exhausted,
++            work_exhausted: work.exhausted(),
++            substituted: replacement.is_some(),
++            reason,
++        });
++        replacement.or(original)
++    })
++}
++
++fn supported_view(
++    observation: &Observation,
++    scene: &TacticalScene,
++    origin: Option<CellId>,
++) -> bool {
++    if scene.own.live_bomb_count != 0
++        || scene.observed_owned_bomb
++        || !observation.parts().flames.is_empty()
++        || !observation
++            .parts()
++            .actors
++            .iter()
++            .all(|actor| matches!(actor, ObservedActor::Visible(_)))
++        || !matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++    {
++        return false;
++    }
++    let Some(origin) = origin.filter(|origin| scene.own.position.cell() == Some(*origin)) else {
++        return false;
++    };
++    let east = CellId::new(origin.column.saturating_add(1), origin.row);
++    let Some(north_row) = east.row.checked_sub(1) else {
++        return false;
++    };
++    terrain(observation, east) == Some(Terrain::Floor)
++        && !observation.parts().arena.blocks.contains(&east)
++        && observation
++            .parts()
++            .arena
++            .blocks
++            .contains(&CellId::new(east.column, north_row))
++}
++
++fn terrain(observation: &Observation, cell: CellId) -> Option<Terrain> {
++    observation
++        .parts()
++        .arena
++        .index(cell)
++        .and_then(|index| observation.parts().arena.terrain.get(index).copied())
++}
++
++fn ordinary_move(original: Option<Completed>) -> bool {
++    original.is_some_and(|value| {
++        value.selected.kind == SelectionKind::ProjectedMove
++            && value.selected.manual.is_none()
++            && value.proposal.intent.manual != Some(ManualIntent::Bomb)
++    })
++}
++
++fn tactical_preserved(east: Option<[i64; 6]>, original: Option<[i64; 6]>) -> bool {
++    east.zip(original)
++        .is_some_and(|(east, original)| (0..4).all(|index| east[index] >= original[index]))
++}
++
++const fn direction_name(direction: Direction) -> &'static str {
++    match direction {
++        Direction::North => "north",
++        Direction::East => "east",
++        Direction::South => "south",
++        Direction::West => "west",
++    }
++}
++
++const fn direction_index(direction: Direction) -> usize {
++    match direction {
++        Direction::North => 0,
++        Direction::East => 1,
++        Direction::South => 2,
++        Direction::West => 3,
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -5,0 +6 @@
++mod checkpoint_capture;
+@@ -14,0 +16 @@
++mod frontier_exit_witness;
+@@ -61,0 +64,2 @@
++#[doc(hidden)]
++pub use checkpoint_capture::{CheckpointCapture, capture_checkpoints_at};
+@@ -71,0 +76,2 @@
++#[doc(hidden)]
++pub use frontier_exit_witness::{FrontierExitWitnessSummary, with_frontier_exit_witness};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -52,0 +53 @@
++                super::frontier_exit_witness::completed(program, completed);
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -265,0 +266,8 @@
++        super::checkpoint_capture::observe(
++            execution_tick,
++            own_program,
++            rival_program,
++            order,
++            offset,
++            &duel,
++        );
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -244,0 +245,6 @@
++    super::frontier_exit_witness::begin(
++        observation,
++        scene,
++        execution_tick,
++        allow_recovery && allow_approach_turn,
++    );
+@@ -258,0 +265 @@
++    let best = super::frontier_exit_witness::finish(best, exhausted, *work);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -10,0 +11,2 @@
++#[path = "cpu_challenger_league_map37_checkpoint_diagnosis.rs"]
++mod map37_checkpoint_diagnosis;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_checkpoint_diagnosis.rs
+@@ -0,0 +1,159 @@
++use grenadiers_core::cpu::experimental::{
++    CheckpointCapture, FrontierExitWitnessSummary, QuietFrontierExitSummary, StallCandidateCapture,
++    capture_checkpoints_at, capture_stall_candidates_at, with_frontier_exit_witness,
++    with_ordinary_root_development, with_quiet_frontier_exit,
++};
++use grenadiers_core::game::SeatId;
++use serde_json::json;
++
++use super::super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, move_progress_development_tests,
++    run_with_diagnostics,
++};
++use super::{map37_frontier_ranking, with_strongest};
++
++const EXECUTIONS: [u64; 6] = [1_969, 1_972, 10_744, 10_747, 10_750, 10_753];
++const CASE: LeagueCase = LeagueCase {
++    label: "map37-reactive-offense-audit",
++    arena_seed: 37,
++    simulation_seed: 101,
++    focal_seed: 47,
++    reference_seed: 31,
++    focal: Focal::Search,
++    focal_seat: SeatId::Two,
++    reference: ReferenceProfile::AggressiveReactive,
++};
++
++#[derive(Clone, Copy)]
++enum Arm {
++    Control,
++    Quiet,
++    Fixed,
++}
++
++struct Captured {
++    report: LeagueReport,
++    candidates: StallCandidateCapture,
++    checkpoints: CheckpointCapture,
++    quiet: QuietFrontierExitSummary,
++    fixed: FrontierExitWitnessSummary,
++}
++
++#[test]
++#[ignore = "bounded map37 early/late branch-checkpoint diagnosis"]
++fn selected_map37_checkpoint_diagnosis() {
++    let control = capture(Arm::Control);
++    let quiet = capture(Arm::Quiet);
++    let fixed = capture(Arm::Fixed);
++    for arm in [&control, &quiet, &fixed] {
++        move_progress_development_tests::assert_ordinary(&arm.report);
++        assert!(!arm.candidates.overflowed);
++        assert_eq!(
++            arm.candidates
++                .decisions
++                .iter()
++                .map(|row| row.execution_tick.0)
++                .collect::<Vec<_>>(),
++            EXECUTIONS
++        );
++    }
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "339a128376c058e0"
++    );
++    assert_eq!(quiet.report.physical_subset_fingerprint, "750ca0e7ff350474");
++    assert_eq!(fixed.report.physical_subset_fingerprint, "30aab40601067d45");
++    assert_eq!(quiet.quiet.substitutions, 1);
++    assert_eq!(fixed.fixed.substitutions, 4);
++    assert_complete_east(&control.checkpoints, 1_969);
++    assert_complete_east(&quiet.checkpoints, 1_972);
++    assert_eq!(quiet.quiet.rows[1].reason, "candidateMissing");
++    assert_eq!(quiet.quiet.rows[1].execution_tick, 1_972);
++    assert_eq!(east_x(&quiet.checkpoints, 1_972), [8_972, 9_126, 9_280, 9_433]);
++    assert_complete_east(&fixed.checkpoints, 10_744);
++    println!(
++        "GRENADIERS_CPU_MAP37_CHECKPOINT_DIAGNOSIS={}",
++        json!({
++            "label":"map37-early-late-checkpoint-diagnosis",
++            "control":evidence(control),"quiet":evidence(quiet),"fixed":evidence(fixed),
++        })
++    );
++}
++
++fn east_x(capture: &CheckpointCapture, tick: u64) -> [i32; 4] {
++    let row = capture
++        .rows
++        .iter()
++        .find(|row| row.execution_tick == tick && row.program == "Move(East)")
++        .expect("east checkpoint row");
++    std::array::from_fn(|index| row.checkpoints[index].own_position[0])
++}
++
++fn capture(arm: Arm) -> Captured {
++    let run = || {
++        with_ordinary_root_development(|| {
++            capture_checkpoints_at(&EXECUTIONS, || {
++                capture_stall_candidates_at(&EXECUTIONS, || {
++                    with_strongest(|| {
++                        run_with_diagnostics(CASE, super::super::LEAGUE_UPDATE_CAP, 80)
++                    })
++                })
++            })
++        })
++    };
++    let (bundle, quiet, fixed) = match arm {
++        Arm::Control => (
++            run(),
++            QuietFrontierExitSummary::default(),
++            FrontierExitWitnessSummary::default(),
++        ),
++        Arm::Quiet => {
++            let (bundle, summary) = with_quiet_frontier_exit(run);
++            (bundle, summary, FrontierExitWitnessSummary::default())
++        }
++        Arm::Fixed => {
++            let (bundle, summary) = with_frontier_exit_witness(4, run);
++            (bundle, QuietFrontierExitSummary::default(), summary)
++        }
++    };
++    let ((((result, _lateral), candidates), checkpoints), _ordinary) = bundle;
++    Captured {
++        report: result.expect("frozen map37 checkpoint replay"),
++        candidates,
++        checkpoints,
++        quiet,
++        fixed,
++    }
++}
++
++fn assert_complete_east(capture: &CheckpointCapture, tick: u64) {
++    let rows = capture
++        .rows
++        .iter()
++        .filter(|row| row.execution_tick == tick && row.program == "Move(East)")
++        .collect::<Vec<_>>();
++    assert_eq!(rows.len(), 4);
++    assert!(rows.iter().all(|row| {
++        row.checkpoints
++            .iter()
++            .map(|checkpoint| checkpoint.offset)
++            .collect::<Vec<_>>()
++            == [2, 5, 8, 11]
++    }));
++}
++
++fn evidence(captured: Captured) -> serde_json::Value {
++    json!({
++        "report":{
++            "fingerprint":captured.report.physical_subset_fingerprint,
++            "result":captured.report.round_result,"runningUpdates":captured.report.running_updates,
++            "stationary":captured.report.sides[1].finite_wait_metrics,
++            "shadowExact":captured.report.shadow_exact,"replayExact":captured.report.replay_exact,
++            "pendingQueue":captured.report.pending_queue_after_drain,
++            "outstandingControllers":captured.report.outstanding_controllers,
++        },
++        "quietFrontier":captured.quiet,"fixedWitness":captured.fixed,
++        "checkpoints":captured.checkpoints,
++        "decisions":map37_frontier_ranking::candidate_evidence(captured.candidates),
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_ranking.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_ranking.rs
+@@ -235 +235 @@
+-fn candidate_evidence(capture: StallCandidateCapture) -> Value {
++pub(super) fn candidate_evidence(capture: StallCandidateCapture) -> Value {

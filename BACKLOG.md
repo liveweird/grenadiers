@@ -73,10 +73,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
 
 - [blocked] **DEPENDENCIES — API-lint tool advisory.** Await a compatible upstream fix for the
   three moderate findings in the Spectral/CommonJS/glob chain. The
-  [2026-12-06 assessment](docs/history/api-lint-advisory-2026-12-06.md) confirms latest bundler
-  1.8.0 retains it; npm proposes an unsuitable downgrade. Recheck 2026-12-13 or on an upstream
-  dependency fix. HIGH/CRITICAL gates remain clear; retain the current API rules and avoid a
-  forced downgrade or unverified major override.
+  [2026-12-13 recheck](docs/history/api-lint-advisory-2026-12-06.md#december-13-follow-up)
+  confirms latest bundler 1.8.0 retains it and npm proposes an unsuitable downgrade.
+  Recheck when a relevant upstream dependency change is published. HIGH/CRITICAL gates remain
+  clear. Retain the current API rules and avoid forced downgrades or unverified major overrides.
 - [blocked] **DEPENDENCIES — TypeScript 7 compiler migration.** Dependabot #8 proposes
   TypeScript 7.0.2, which does not provide the compiler API used by validator generation,
   scenario checks and typed linting. Revisit when the tooling supports the new compiler API

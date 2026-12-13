@@ -183,3 +183,42 @@ replay and three focused Core tests pass. Local evidence is in
 | Source proof | `094f88e9d5d6bcd5caadd60b5d866a47d002b09242c15fd06b508f13547ff9ea` |
 | Development reports | `d9ad763348e1b4a79fa95c47a56d75cdcaaf20876f3acfaf3cfa6c076f2ce804` |
 | Assessment | `4bcfa51fba232ef04e67d6a8e64371fff106ba00a212d4772a8507bedb0fd82a` |
+
+## Directional contact against Reactive
+
+Both seat rotations time out in the side-exit control and the combined
+development arm. The latter selects zero sideways replacements in these
+matches. Seat One increases from 20 to 101 non-exempt stationary updates
+and Seat Two from 66 to 115. The excess shifts from scattered single
+updates to longer contacts during already accepted retained commands.
+
+| Seat and updates | Direction and blocker | Programmed movement end |
+| --- | --- | ---: |
+| One, 931–939 | North into the boundary wall | 940 |
+| One, 252–255 | South into a soft block | 256 |
+| Two, 918–942 | North into a soft block | 943 |
+| Two, 9206–9222 | North into the boundary wall | 9223 |
+
+Each sampled contact ends at the planned end of the directional leg,
+before the relevant bomb's fuse and flame retirement. The two Seat One
+windows total 13 of the 81 additional updates, while Seat Two's two
+windows total 42 against an increase of 49. The actor is already
+stationary, with accepted movement authority still active. An earlier
+Stop would require its own safety proof and would preserve that physical
+posture. Useful movement through an alternative safe exit would require
+a different witnessed route.
+
+Materialize the archive through the sideways development screen and
+apply the [Reactive stall observer delta](fixtures/retained-search-map17-reactive-stalls.patch).
+It changes or adds two files and leaves 2,842 intact. Use the same
+offline release build and the ignored test ending in
+`map17_reactive_stall_tests::selected_map_17_reactive_directional_stalls`.
+All four replays reproduce their saved outcomes, fingerprints and wait
+counts and pass ordinary admission, exact shadow and Replay43. Local
+evidence is in `target/cpu-map17-reactive-stalls/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `488d3270cc80ae63e7094f7efe9e919ab7831011d80d56b3ec93819779ee1315` |
+| Source proof | `3714709cba95819a89d961f8b2c16cbd9c68d5a819ce3f6a9f8cdeb787234f86` |
+| Native traces | `54f4f2241452cec8601a6e985ef7930e6d46fd83144ab0c32e197d41bba74f41` |

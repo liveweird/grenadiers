@@ -1,0 +1,288 @@
+--- a/core/src/cpu/experimental/corridor_plant_review.rs
++++ b/core/src/cpu/experimental/corridor_plant_review.rs
+@@ -3,2 +3,5 @@
+-use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
+-use crate::game::{Direction, EntityId, Position, SeatId, Tick};
++use crate::cpu::{
++    BombKnowledge, Intent, ManualIntent, MovementIntent, Observation, ObservedBombTrigger,
++    WorkBudget,
++};
++use crate::game::{BlastKind, CellId, Direction, EntityId, Position, SeatId, Tick};
+@@ -6 +8,0 @@
+-use super::SelectedProgramDiagnostic;
+@@ -9,0 +12 @@
++use super::{Proposal, SelectedProgramDiagnostic};
+@@ -11,2 +14,46 @@
+-const EXECUTION: Tick = Tick(7_600);
+-const START: Position = Position { x: 7_680, y: 7_237 };
++#[derive(Clone, Copy)]
++enum Review {
++    Map31,
++    Map43 { admit_non_plant: bool },
++}
++
++impl Review {
++    const fn execution(self) -> Tick {
++        match self {
++            Self::Map31 => Tick(7_600),
++            Self::Map43 { .. } => Tick(4_060),
++        }
++    }
++
++    fn matches(self, observation: &Observation, scene: &TacticalScene, execution: Tick) -> bool {
++        let parts = observation.parts();
++        if execution != self.execution()
++            || parts.tick != Tick(execution.0 - 1)
++            || !parts.flames.is_empty()
++        {
++            return false;
++        }
++        let BombKnowledge::Visible(bombs) = &parts.bombs else {
++            return false;
++        };
++        match self {
++            Self::Map31 => {
++                parts.recipient == SeatId::One
++                    && scene.own.id == EntityId(1)
++                    && scene.own.position == (Position { x: 7_680, y: 7_237 })
++                    && bombs.is_empty()
++            }
++            Self::Map43 { .. } => {
++                parts.recipient == SeatId::Two
++                    && scene.own.id == EntityId(2)
++                    && scene.own.position == (Position { x: 9_728, y: 8_051 })
++                    && scene.own.heading == Direction::South
++                    && matches!(bombs.as_slice(), [bomb] if bomb.id == EntityId(20)
++                        && bomb.owner == EntityId(1) && bomb.cell == CellId::new(11, 1)
++                        && bomb.placed_at == Tick(4_039) && bomb.range == 4
++                        && bomb.blast == BlastKind::Standard
++                        && bomb.trigger == (ObservedBombTrigger::Timed { remaining_ticks: 160, paused: false }))
++            }
++        }
++    }
++}
+@@ -24 +70,0 @@
+-#[derive(Default)]
+@@ -25,0 +72 @@
++    review: Review,
+@@ -33,0 +81,14 @@
++    operation: impl FnOnce() -> T,
++) -> (T, Option<CorridorPlantWitness>) {
++    with_review(Review::Map31, operation)
++}
++
++pub fn with_map43_corridor_plant_review<T>(
++    admit_non_plant: bool,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<CorridorPlantWitness>) {
++    with_review(Review::Map43 { admit_non_plant }, operation)
++}
++
++fn with_review<T>(
++    review: Review,
+@@ -46 +107,4 @@
+-        *slot = Some(State::default());
++        *slot = Some(State {
++            review,
++            witness: None,
++        });
+@@ -56,7 +120,12 @@
+-    execution == EXECUTION
+-        && observation.parts().tick == Tick(EXECUTION.0 - 1)
+-        && observation.parts().recipient == SeatId::One
+-        && scene.own.id == EntityId(1)
+-        && scene.own.position == START
+-        && observation.parts().flames.is_empty()
+-        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++    STATE.with(|slot| {
++        slot.borrow().as_ref().is_some_and(|state| {
++            state.witness.is_none() && state.review.matches(observation, scene, execution)
++        })
++    })
++}
++
++pub(super) fn accepts_after_renewal(candidate: Completed, renewed: Option<Proposal>) -> bool {
++    if candidate.proposal.intent.manual == Some(ManualIntent::Bomb) {
++        return true;
++    }
++    renewed.is_some_and(|proposal| proposal.intent == Intent::moving(Direction::South))
+@@ -64,3 +133,13 @@
+-            slot.borrow()
+-                .as_ref()
+-                .is_some_and(|state| state.witness.is_none())
++            slot.borrow().as_ref().is_some_and(|state| {
++                matches!(
++                    state.review,
++                    Review::Map43 {
++                        admit_non_plant: true
++                    }
++                ) && state.witness.is_some_and(|witness| {
++                    witness.replacement_applied
++                        && witness.alternative == Some(candidate.selected)
++                        && candidate.proposal.intent.movement
++                            == MovementIntent::Direction(Direction::North)
++                })
++            })
+@@ -82 +161 @@
+-            execution: EXECUTION,
++            execution: candidate.proposal.execution_tick,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -80 +80,3 @@
+-pub use corridor_plant_review::{CorridorPlantWitness, with_map31_corridor_plant_review};
++pub use corridor_plant_review::{
++    CorridorPlantWitness, with_map31_corridor_plant_review, with_map43_corridor_plant_review,
++};
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -114 +114 @@
+-            && completed.proposal.intent.manual == Some(ManualIntent::Bomb)
++            && super::corridor_plant_review::accepts_after_renewal(completed, proposal.ok())
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -17,0 +18,2 @@
++#[path = "cpu_challenger_league_map43_plant_hold_tests.rs"]
++mod map43_plant_hold;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_plant_hold_tests.rs
+@@ -0,0 +1,140 @@
++use grenadiers_core::{cpu::experimental::with_map43_corridor_plant_review, game::SeatId};
++use serde_json::{Value, json};
++
++use super::{
++    Arm, Captured, Focal, LeagueCase, ReferenceProfile, assert_ordinary, capture_league_case,
++    projection,
++};
++
++const PLANT: u64 = 4_060;
++const DETONATION: u64 = 4_240;
++
++#[test]
++#[ignore = "opt-in Map43 held renewal at the fatal plant"]
++fn selected_map43_plant_hold_native() {
++    let first = compare(101);
++    assert_eq!(first, compare(211));
++}
++
++fn compare(seed: u8) -> [(String, String, u64); 2] {
++    let case = LeagueCase {
++        label: "map43-seat-two-hard70-plant-hold",
++        arena_seed: 43,
++        simulation_seed: seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++    };
++    let control = capture_league_case(case, Arm::Guarded);
++    assert_ordinary(&control);
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "f6772ec8301fe6a1"
++    );
++    [false, true].map(|admit_non_plant| compare_trial(seed, case, &control, admit_non_plant))
++}
++
++fn compare_trial(
++    seed: u8,
++    case: LeagueCase,
++    control: &Captured,
++    admit_non_plant: bool,
++) -> (String, String, u64) {
++    let (trial, witness) = with_map43_corridor_plant_review(admit_non_plant, || {
++        capture_league_case(case, Arm::Guarded)
++    });
++    let control_terminal = projection::terminal(control);
++    let trial_terminal = projection::terminal(&trial);
++    let control_inputs = admitted_at(control, PLANT - 1);
++    let trial_inputs = admitted_at(&trial, PLANT - 1);
++    let divergence = projection::divergence(control, &trial);
++    let endpoint = trial
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == DETONATION);
++    let trial_side = &trial.report.sides[1];
++    let arm = if admit_non_plant { "NORTH" } else { "HOLD" };
++    println!(
++        "GRENADIERS_CPU_MAP43_SEED{seed}_PLANT_{arm}={}",
++        json!({
++            "witness": format!("{witness:?}"),
++            "controlInputs": control_inputs,
++            "trialInputs": trial_inputs,
++            "divergence": divergence,
++            "controlTerminal": control_terminal,
++            "trialTerminal": trial_terminal,
++            "atOriginalDetonation": endpoint,
++            "result": trial.report.round_result,
++            "runningUpdates": trial.report.running_updates,
++            "fingerprint": trial.report.physical_subset_fingerprint,
++            "controllerWork": trial_side.controller_work,
++            "stalls": trial_side.finite_wait_metrics,
++        })
++    );
++    assert_ordinary(&trial);
++    assert_eq!(control_terminal["deathTick"], DETONATION);
++    let witness = witness.expect("matched the terminal plant and completed non-plant candidate");
++    assert!(witness.replacement_applied);
++    assert_eq!(witness.execution.0, PLANT);
++    assert!(witness.alternative.is_some());
++    assert_eq!(divergence["firstAdmittedInput"], PLANT - 1);
++    assert_eq!(divergence["firstPhysicalStep"], PLANT);
++    assert!(
++        control_inputs
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|row| row["kind"] == "bomb")
++    );
++    assert!(
++        !trial_inputs
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|row| row["kind"] == "bomb")
++    );
++    let direction = if admit_non_plant { "North" } else { "South" };
++    assert_eq!(
++        trial_inputs,
++        json!([
++            {"drainedAtTick": PLANT - 1, "kind": "movement", "movement": direction}
++        ])
++    );
++    let (placed, row, fingerprint) = if admit_non_plant {
++        (4_069, 7, "69dca15282e02e95")
++    } else {
++        (4_066, 8, "33d99335bd73802e")
++    };
++    assert_eq!(trial.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.report.running_updates, placed);
++    assert_eq!(trial_terminal["deathTick"], placed + 180);
++    assert!(endpoint.is_some_and(|step| step.actors[1].alive));
++    let events = trial_terminal["final"]["events"].as_array().unwrap();
++    let detonation = events
++        .iter()
++        .find(|event| event["kind"] == "bombDetonated")
++        .unwrap();
++    assert_eq!(detonation["bomb"]["owner"], 2);
++    assert_eq!(detonation["bomb"]["cell"], json!([9, row]));
++    assert_eq!(detonation["bomb"]["placedAt"], placed);
++    (
++        trial.report.physical_subset_fingerprint.clone(),
++        trial.report.round_result.expect("terminal result"),
++        trial.report.running_updates,
++    )
++}
++
++fn admitted_at(captured: &Captured, drained_tick: u64) -> Value {
++    json!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|input| input.drained_at_tick == drained_tick)
++            .collect::<Vec<_>>()
++    )
++}

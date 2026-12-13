@@ -1,0 +1,372 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -95,31 +94,0 @@
+-        }
+-    }
+-    if let Some(bend) = super::ordinary_root_development::candidate(
+-        observation,
+-        scene,
+-        execution_tick,
+-        root,
+-        goal,
+-        work,
+-    )? {
+-        let result = evaluate(
+-            observation,
+-            scene,
+-            empty,
+-            execution_tick,
+-            OwnProgram::BentPlant(bend),
+-            retreat,
+-            goal,
+-            cache,
+-            terrain,
+-            work,
+-            diagnostics,
+-        );
+-        super::ordinary_root_development::finish(&result, *work);
+-        match result {
+-            Ok(Some(completed)) if completed.continuation.is_some() => {
+-                return Ok(Some(completed));
+-            }
+-            Ok(Some(_)) => {}
+-            Err(NoPlan::WorkExhausted) => return Err(NoPlan::WorkExhausted),
+-            Ok(None) | Err(_) => {}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -35,0 +36 @@
++mod ordinary_root_plant_first;
+--- /dev/null
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -0,0 +1,179 @@
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{Direction, Tick};
++
++use super::evaluation::{Completed, evaluate, evaluate_root};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::OwnProgram;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan};
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn evaluate_programs(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    programs: [OwnProgram; 8],
++    occupied: bool,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> (Option<Completed>, bool) {
++    let mut best = None;
++    let mut exhausted = false;
++    for (index, program) in programs.into_iter().enumerate() {
++        match evaluate_root(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            program,
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        ) {
++            Ok(Some(completed)) => {
++                diagnostics.completed_candidates =
++                    diagnostics.completed_candidates.saturating_add(1);
++                if best.is_none_or(|current: Completed| completed.score > current.score) {
++                    best = Some(completed);
++                }
++            }
++            Ok(None) => {}
++            Err(NoPlan::WorkExhausted) => {
++                exhausted = true;
++                break;
++            }
++            Err(_) => {
++                diagnostics.unsupported_branches =
++                    diagnostics.unsupported_branches.saturating_add(1)
++            }
++        }
++        if occupied
++            && index == 3
++            && best.is_none()
++            && !exhausted
++            && apply_after_plant_roots(
++                observation,
++                scene,
++                empty,
++                execution_tick,
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++                &mut best,
++                &mut exhausted,
++            )
++        {
++            break;
++        }
++    }
++    (best, exhausted)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn apply_after_plant_roots(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++    best: &mut Option<Completed>,
++    exhausted: &mut bool,
++) -> bool {
++    match evaluate_after_plant_roots(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    ) {
++        Ok(Some(completed)) => {
++            diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++            *best = Some(completed);
++            false
++        }
++        Ok(None) => false,
++        Err(NoPlan::WorkExhausted) => {
++            *exhausted = true;
++            true
++        }
++        Err(_) => {
++            diagnostics.unsupported_branches = diagnostics.unsupported_branches.saturating_add(1);
++            false
++        }
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++fn evaluate_after_plant_roots(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<Option<Completed>, NoPlan> {
++    for root in [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ] {
++        let Some(bend) = super::ordinary_root_development::candidate(
++            observation,
++            scene,
++            execution_tick,
++            root,
++            goal,
++            work,
++        )?
++        else {
++            continue;
++        };
++        let result = evaluate(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            OwnProgram::BentPlant(bend),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        super::ordinary_root_development::finish(&result, *work);
++        return match result {
++            Ok(Some(completed)) if completed.continuation.is_some() => Ok(Some(completed)),
++            Err(NoPlan::WorkExhausted) => Err(NoPlan::WorkExhausted),
++            Ok(Some(_)) | Ok(None) | Err(_) => Ok(None),
++        };
++    }
++    Ok(None)
++}
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -5 +5 @@
+-use super::evaluation::{Completed, evaluate_root};
++use super::evaluation::Completed;
+@@ -245,34 +245,14 @@
+-    let mut best = None;
+-    let mut exhausted = false;
+-    for program in programs {
+-        match evaluate_root(
+-            observation,
+-            scene,
+-            &empty,
+-            execution_tick,
+-            program,
+-            retreat,
+-            goal,
+-            cache,
+-            terrain,
+-            work,
+-            diagnostics,
+-        ) {
+-            Ok(Some(completed)) => {
+-                diagnostics.completed_candidates =
+-                    diagnostics.completed_candidates.saturating_add(1);
+-                if best.is_none_or(|current: Completed| completed.score > current.score) {
+-                    best = Some(completed);
+-                }
+-            }
+-            Ok(None) => {}
+-            Err(NoPlan::WorkExhausted) => {
+-                exhausted = true;
+-                break;
+-            }
+-            Err(_) => {
+-                diagnostics.unsupported_branches =
+-                    diagnostics.unsupported_branches.saturating_add(1)
+-            }
+-        }
+-    }
++    let (best, exhausted) = super::ordinary_root_plant_first::evaluate_programs(
++        observation,
++        scene,
++        &empty,
++        execution_tick,
++        retreat,
++        goal,
++        programs,
++        occupied,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_cost_audit_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_ordinary_root_cost_audit_tests.rs
+@@ -11,0 +12 @@
++const MAX_ACTIONS: usize = 20_000;
+@@ -20,0 +22,9 @@
++    static ACTIONS: RefCell<Option<Vec<AllSeatAction>>> = const { RefCell::new(None) };
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++struct AllSeatAction {
++    tick: u64,
++    seat: &'static str,
++    action: String,
+@@ -27,0 +38,8 @@
++    }
++}
++
++struct ActionGuard;
++
++impl Drop for ActionGuard {
++    fn drop(&mut self) {
++        ACTIONS.with(|actions| *actions.borrow_mut() = None);
+@@ -47,0 +66,15 @@
++pub(crate) fn observe_all_input(tick: u64, seat: SeatId, action: &impl std::fmt::Debug) {
++    ACTIONS.with(|actions| {
++        let mut actions = actions.borrow_mut();
++        let Some(actions) = actions.as_mut() else {
++            return;
++        };
++        assert!(actions.len() < MAX_ACTIONS, "all-seat input audit overflow");
++        actions.push(AllSeatAction {
++            tick,
++            seat: if seat == SeatId::One { "one" } else { "two" },
++            action: format!("{action:?}"),
++        });
++    });
++}
++
+@@ -61,0 +95,13 @@
++}
++
++fn capture_actions<T>(operation: impl FnOnce() -> T) -> (T, Vec<AllSeatAction>) {
++    ACTIONS.with(|actions| {
++        let mut actions = actions.borrow_mut();
++        assert!(actions.is_none(), "all-seat input audit cannot be nested");
++        *actions = Some(Vec::new());
++    });
++    let guard = ActionGuard;
++    let result = operation();
++    let actions = ACTIONS.with(|actions| actions.borrow_mut().take().expect("active action audit"));
++    drop(guard);
++    (result, actions)
+@@ -74,6 +120,11 @@
+-    let (control, control_inputs) = capture_inputs(|| strongest(|| capture(fixed_case(frozen))));
+-    let (((treatment, summary), costs), treatment_inputs) = capture_inputs(|| {
+-        with_ordinary_root_cost_audit(|| {
+-            strongest(|| {
+-                grenadiers_core::cpu::experimental::with_ordinary_root_development(|| {
+-                    capture(fixed_case(frozen))
++    let ((control, control_inputs), control_actions) =
++        capture_actions(|| capture_inputs(|| strongest(|| capture(fixed_case(frozen)))));
++    let ((((treatment, summary), costs), treatment_inputs), treatment_actions) =
++        capture_actions(|| {
++            capture_inputs(|| {
++                with_ordinary_root_cost_audit(|| {
++                    strongest(|| {
++                        grenadiers_core::cpu::experimental::with_ordinary_root_development(|| {
++                            capture(fixed_case(frozen))
++                        })
++                    })
+@@ -82,2 +133 @@
+-        })
+-    });
++        });
+@@ -90 +140 @@
+-        "291242fe6de9d2f3"
++        "f939210d11f8cf0d"
+@@ -99,0 +150,6 @@
++    let all_seat_action = first_difference(&control_actions, &treatment_actions);
++    assert_eq!(decision, None);
++    assert_eq!(command, None);
++    assert_eq!(admitted, None);
++    assert_eq!(physical, None);
++    assert_eq!(all_seat_action, None);
+@@ -121,0 +178,3 @@
++            "firstAllSeatActionDifference": all_seat_action.map(|index| serde_json::json!({
++                "index":index,"control":control_actions[index],"treatment":treatment_actions[index]})),
++            "allSeatActionCount":control_actions.len(),
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_trace.rs
+@@ -35,0 +36,6 @@
++                #[cfg(test)]
++                super::ordinary_root_development_tests::cost_audit::observe_all_input(
++                    shadow.runtime().lifecycle().tick().0,
++                    seat,
++                    &action,
++                );

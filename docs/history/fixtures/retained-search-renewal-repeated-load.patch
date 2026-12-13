@@ -1,0 +1,74 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_paced_driver_cohort.rs
+@@ -17,0 +18,27 @@
++
++#[derive(Clone, Copy)]
++enum RenewalMode {
++    Disabled,
++    Single,
++    ConsecutiveWorkerless,
++}
++
++impl RenewalMode {
++    const fn label(self) -> &'static str {
++        match self {
++            Self::Disabled => "disabled",
++            Self::Single => "single",
++            Self::ConsecutiveWorkerless => "combined",
++        }
++    }
++
++    fn enable(self, run: &mut Run) {
++        match self {
++            Self::Disabled => {}
++            Self::Single => run.search.enable_renewal_fallback(),
++            Self::ConsecutiveWorkerless => {
++                run.search.enable_renewal_while_retiring(&mut run.driver)
++            }
++        }
++    }
++}
+@@ -33 +60 @@
+-    selected_arm(1, false).await;
++    selected_arm(1, RenewalMode::Disabled).await;
+@@ -39 +66 @@
+-    selected_arm(8, false).await;
++    selected_arm(8, RenewalMode::Disabled).await;
+@@ -45 +72 @@
+-    selected_arm(1, true).await;
++    selected_arm(1, RenewalMode::Single).await;
+@@ -51,4 +78,16 @@
+-    selected_arm(8, true).await;
+-}
+-
+-async fn selected_arm(rooms: usize, renewal_enabled: bool) {
++    selected_arm(8, RenewalMode::Single).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "one paced Driver with consecutive and workerless renewal"]
++async fn selected_combined_load_one_room() {
++    selected_arm(1, RenewalMode::ConsecutiveWorkerless).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "eight paced Drivers with consecutive and workerless renewal"]
++async fn selected_combined_load_eight_rooms() {
++    selected_arm(8, RenewalMode::ConsecutiveWorkerless).await;
++}
++
++async fn selected_arm(rooms: usize, mode: RenewalMode) {
+@@ -56 +95 @@
+-    let arm = measure_arm(rooms, renewal_enabled).await.unwrap();
++    let arm = measure_arm(rooms, mode).await.unwrap();
+@@ -66 +105 @@
+-            "renewalPrefixEnabled": renewal_enabled,
++            "renewalMode": mode.label(),
+@@ -73 +112 @@
+-async fn measure_arm(room_count: usize, renewal_enabled: bool) -> Result<Value, String> {
++async fn measure_arm(room_count: usize, mode: RenewalMode) -> Result<Value, String> {
+@@ -81,3 +120 @@
+-        if renewal_enabled {
+-            run.search.enable_renewal_fallback();
+-        }
++        mode.enable(&mut run);

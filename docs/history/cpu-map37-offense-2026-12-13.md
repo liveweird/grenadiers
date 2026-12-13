@@ -85,3 +85,40 @@ Exact shadow and Replay43 pass. Local evidence is in
 | Cargo build | `644f52c9f9184f8cb0266b86bb18b40aee3b3bafbd1415541d4e8066ef88677b` |
 | Native log | `73da7f707bce0f87ed10f6759d666a0ac9fcbf05ae7ecf41b0f48d962d365968` |
 | Root comparison | `eff60775ac1de8d2cfa5ab3ab7a96db7884a86f4350415d4c3bfec0c7b9166b5` |
+
+## Four checked commands open the East tile
+
+One East command at execution 10744 moves Search within its current
+tile. Ordinary replanning turns North at 10747 and the cycle returns.
+The paired witness can instead sample up to four successive East
+commands with ordinary three-update holds. Each uses the current fair
+observation and a completed East candidate that preserves the ordinary
+winner's first four tactical score fields. The window closes on exit,
+missing evidence, an exhausted root pass or a superior ordinary action.
+
+Search accepts East at executions 10744, 10747, 10750 and 10753. East
+and the ordinary West candidate both complete at the last two decisions.
+The North and South roots are attempted and incomplete, with work still
+available for the comparison. Search enters `(9,11)` on native update
+10754 and the witness retires at the next decision. Ordinary Search
+plants bomb 16 on that tile on update 10756, reaches `(11,10)` and
+survives detonation at 10936. It plants bomb 17 at 10969 and survives
+to timeout. Both arms still draw. This establishes useful access in one
+fixed match and leaves the reusable trigger for a development screen.
+
+Apply the [native exit delta](fixtures/retained-search-map37-frontier-exit.patch)
+after the [root ranking audit delta](fixtures/retained-search-map37-frontier-ranking.patch).
+It changes or adds seven files and preserves 2,848 byte for byte. Build with
+Rust 1.99.1 and `cpu-experiments`, resolve `selected_map37_frontier_exit_witness`
+using `--list` and pass `--exact --ignored --nocapture`. Exact shadow,
+Replay43 and drained queues pass in both arms. The inactive ranking test
+reproduces its original report. Local evidence is in
+`target/cpu-map37-frontier-exit-coverage/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Server executable | `6e4d8ad2e8beb6129d7eba03c5db043fb3b23f4e45747099b9107e2ac291e3a0` |
+| Source proof | `a1b396d6cce561c5319714de7e5b1b6829c35208f76c3d009fc95a8248f93306` |
+| Cargo build | `c5f5cc0136def637f9579768c2d083a7d7b7c1eceb34c7357e2a7f7be1e9d26c` |
+| Native exit log | `b7836920b7bdb95b7f5145c200f2dfb86851771b2cfe36b031e0cadb6f93d985` |
+| Inactive ranking log | `66ba382a40803f52fa8c6822f7b34a8219ba5c0dfd8116fa7965237abf2b3843` |

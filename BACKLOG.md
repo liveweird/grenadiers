@@ -63,9 +63,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     two-bomb corridor trap. Omitting the decisive plant delays elimination
     by 18 updates. The [corridor exit replay](docs/history/cpu-map31-corridor-exit-2026-12-13.md)
     traces the forecast refusals and turns the loss into a win by validating
-    West at the earlier junction. Keep the matched draw as the control.
-    Test selecting that turn from the observed board and retain safe plants
-    and escapes in the matched cases.
+    West at the earlier junction. The [board-derived turn](docs/history/cpu-junction-recovery-development-2026-12-13.md)
+    reproduces that win and preserves the other 94 input traces against
+    recomputing-route controls. The combined policy scores 53 of 96, below
+    the archived plant-first score of 59. Keep plant-first as the control
+    and trace the route losses on maps 29, 31 and 43 before selecting
+    breaches more broadly.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

@@ -91,8 +91,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     to 69. The [two follow-up probes](docs/history/cpu-later-contact-recovery-2026-12-13.md)
     find no safe tile exit in the existing candidate set. The
     [map 41 East bend](docs/history/cpu-map41-east-bend-2026-12-13.md) reaches
-    a safe tile in both modeled movement orders. Compare native progress and
-    the full match before generalizing the renewal change.
+    a safe tile in both modeled movement orders. The
+    [map 41 native trial](docs/history/cpu-map41-east-bend-native-2026-12-13.md)
+    exits 138 updates earlier and returns to a longer stall at the same
+    position. Stationary updates rise from 28 to 46. Keep the control and
+    trace the later return before screening a broader two-turn policy.
     The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
     each first move three updates after their anchor flames clear. Measure the
     actual tile exit as well as that initial movement in any replacement.

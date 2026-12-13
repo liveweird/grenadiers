@@ -113,6 +113,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     the worker slot. The [native owner lifecycle experiment](docs/history/cpu-search-native-owner-lifecycle-2026-12-13.md)
     keeps that sender open across a normal resume and the next generated round, then
     verifies fresh admission after drainage and separate shutdown before drainage.
+    The [native owner replay proof](docs/history/cpu-search-native-owner-replay-2026-12-13.md)
+    replays the accepted operation stream through both lifecycle arms.
     The [repeated load comparison](docs/history/cpu-search-renewal-repeated-load-2026-12-13.md)
     sees variable misses and no queue denials or occupied mailbox publications.
     The [transport observer](docs/history/cpu-search-renewal-transport-observer-2026-12-13.md)

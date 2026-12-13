@@ -80,6 +80,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     the tile and West fails the blast forecast. Before testing the two remaining
     contacts, certify a route that changes tiles and survives the complete hazard
     window on the first map.
+    The [two later controls](docs/history/cpu-timed-contact-later-controls-2026-12-13.md)
+    each first move three updates after their anchor flames clear. Measure the
+    actual tile exit as well as that initial movement in any replacement.
     The [map-37 pressure audit](docs/history/cpu-map37-offense-2026-12-13.md) finds a quiet
     North/South loop at a reached frontier. The [root ranking audit](docs/history/cpu-map37-offense-2026-12-13.md#why-east-loses-the-ordinary-comparison)
     finds an already-completed East root that loses on the current cell's center cost.

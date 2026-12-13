@@ -1,0 +1,160 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -11,0 +12 @@
++const LATER_CONTROL_HAZARD_WINDOW: std::ops::RangeInclusive<u64> = 4030..=4300;
+@@ -16,0 +18 @@
++    pub(super) later_control_hazard_window: Vec<Map41HazardStep>,
+@@ -107,0 +110 @@
++    later_control_hazard_window: Vec<Map41HazardStep>,
+@@ -119,0 +123 @@
++            later_control_hazard_window: Vec::with_capacity(LATER_CONTROL_HAZARD_WINDOW.count()),
+@@ -169,0 +174 @@
++            later_control_hazard_window: capture.later_control_hazard_window,
+@@ -255,0 +261,3 @@
++        if LATER_CONTROL_HAZARD_WINDOW.contains(&tick) {
++            capture.later_control_hazard_window.push(hazard.clone());
++        }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -275,0 +276,2 @@
++#[path = "cpu_challenger_league_timed_contact_later_controls.rs"]
++mod timed_contact_later_controls;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_contact_later_controls.rs
+@@ -0,0 +1,136 @@
++use super::*;
++
++#[derive(Clone, Copy)]
++struct ControlCase {
++    map: u8,
++    seat: SeatId,
++    fingerprint: &'static str,
++    contact_start: u64,
++    origin: [u16; 2],
++    anchor_bomb: u32,
++}
++
++#[test]
++#[ignore = "bounded native timing capture for later Frontier contact controls"]
++fn selected_timed_contact_later_controls() {
++    for selected in [
++        ControlCase {
++            map: 17,
++            seat: SeatId::Two,
++            fingerprint: "649e98570df82c28",
++            contact_start: 4096,
++            origin: [5, 10],
++            anchor_bomb: 38,
++        },
++        ControlCase {
++            map: 41,
++            seat: SeatId::One,
++            fingerprint: "ce3eebcb170a6181",
++            contact_start: 4120,
++            origin: [11, 2],
++            anchor_bomb: 39,
++        },
++    ] {
++        capture_control(selected);
++    }
++}
++
++fn capture_control(selected: ControlCase) {
++    let case = LeagueCase {
++        label: "timed-contact-later-control",
++        arena_seed: selected.map,
++        focal_seat: selected.seat,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let ((report, native), preference) = with_frontier_lane_preference(|| evaluate(case));
++    assert_eq!(report.physical_subset_fingerprint, selected.fingerprint);
++    assert_eq!(report.running_updates, 10_800);
++    assert!(report.shadow_exact && report.replay_exact);
++
++    let index = selected.seat.index();
++    let first_exit = native
++        .steps
++        .iter()
++        .find(|step| {
++            step.tick >= selected.contact_start && step.actors[index].cell != Some(selected.origin)
++        })
++        .expect("control eventually exits the original contact tile");
++    let detonation = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| {
++            event.kind == "bombDetonated"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.id == selected.anchor_bomb)
++        })
++        .expect("fixed anchor bomb detonated");
++    let flame_retirement = native
++        .later_control_hazard_window
++        .iter()
++        .filter(|step| step.tick >= detonation.tick)
++        .flat_map(|step| &step.flames)
++        .map(|flame| flame.expires_at)
++        .max()
++        .expect("post-anchor hazard window contained flames");
++    let inputs = native
++        .inputs
++        .iter()
++        .filter(|input| {
++            (selected.contact_start.saturating_sub(6)..=flame_retirement + 18)
++                .contains(&input.drained_at_tick)
++        })
++        .collect::<Vec<_>>();
++    let steps = native
++        .steps
++        .iter()
++        .filter(|step| {
++            (selected.contact_start.saturating_sub(6)..=flame_retirement + 18).contains(&step.tick)
++        })
++        .map(|step| {
++            let actor = step.actors[index];
++            json!({
++                "tick": step.tick,
++                "position": [actor.x, actor.y],
++                "cell": actor.cell,
++                "alive": actor.alive,
++                "events": step.events,
++            })
++        })
++        .collect::<Vec<_>>();
++    let hazards = native
++        .later_control_hazard_window
++        .iter()
++        .filter(|step| {
++            (detonation.tick.saturating_sub(3)..=flame_retirement + 1).contains(&step.tick)
++        })
++        .collect::<Vec<_>>();
++
++    println!(
++        "GRENADIERS_CPU_TIMED_CONTACT_LATER_CONTROL={}",
++        json!({
++            "map": selected.map,
++            "seat": format!("{:?}", selected.seat),
++            "fingerprint": report.physical_subset_fingerprint,
++            "shadowExact": report.shadow_exact,
++            "replayExact": report.replay_exact,
++            "roundResult": report.round_result,
++            "contactStart": selected.contact_start,
++            "origin": selected.origin,
++            "firstExit": {
++                "tick": first_exit.tick,
++                "position": [first_exit.actors[index].x, first_exit.actors[index].y],
++                "cell": first_exit.actors[index].cell,
++            },
++            "anchorDetonation": detonation,
++            "flameRetirement": flame_retirement,
++            "preference": format!("{preference:?}"),
++            "inputs": inputs,
++            "steps": steps,
++            "hazards": hazards,
++        })
++    );
++}

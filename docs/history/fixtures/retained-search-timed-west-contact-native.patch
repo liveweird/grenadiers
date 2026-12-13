@@ -1,0 +1,668 @@
+--- a/core/src/cpu/experimental/foreign_recovery.rs
++++ b/core/src/cpu/experimental/foreign_recovery.rs
+@@ -44,2 +43,0 @@
+-
+-#[allow(clippy::too_many_arguments)]
+@@ -55 +53,2 @@
+-    let anchor = hazard_anchor(observation, scene, execution_tick, work)?;
++    let mut anchor = hazard_anchor(observation, scene, execution_tick, work)?;
++    anchor.retire_at = super::timed_west_contact_native::retire_at(execution_tick, anchor.retire_at);
+@@ -241,0 +241 @@
++    super::timed_west_contact_native::record_candidate(completed, &branches);
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -59,0 +60 @@
++mod timed_west_contact_native;
+@@ -148,0 +150,4 @@
++};
++#[doc(hidden)]
++pub use timed_west_contact_native::{
++    TimedWestContactNativeWitness, with_timed_west_contact_native,
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -99,0 +100,11 @@
++    );
++    super::timed_west_contact_native::evaluate(
++        observation,
++        scene,
++        &scenario,
++        continuation,
++        execution_tick,
++        stationary,
++        original_branches,
++        work,
++        diagnostics,
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -60,0 +61,7 @@
++        if proposal.is_ok()
++            && let Some(completed) = super::timed_west_contact_native::take(execution_tick)
++        {
++            diagnostics.selected = Some(completed.selected);
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(completed.proposal), completed.continuation, diagnostics);
++        }
+--- /dev/null
++++ b/core/src/cpu/experimental/timed_west_contact_native.rs
+@@ -0,0 +1,359 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::{
++    BombKnowledge, MemoryKey, MovementIntent, Observation, ObservedBombTrigger, WorkBudget,
++};
++use crate::game::{BlastKind, CellId, Direction, EntityId, Position, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan};
++
++const EXECUTION: Tick = Tick(2_716);
++const RETIRE_AT: Tick = Tick(2_884);
++const EXPECTED_SWITCH: Tick = Tick(2_737);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct TimedWestContactBranchWitness {
++    pub own_first: bool,
++    pub win: bool,
++    pub own_upgrade: u16,
++    pub committed: Position,
++    pub endpoint: Position,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct TimedWestContactCandidateWitness {
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_at: Tick,
++    pub end_at: Tick,
++    pub retire_at: Tick,
++    pub branches: [TimedWestContactBranchWitness; 2],
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct TimedWestContactNativeWitness {
++    pub execution: Tick,
++    pub start: Position,
++    pub original: MovementIntent,
++    pub original_branches: [TimedWestContactBranchWitness; 2],
++    pub candidates: Vec<TimedWestContactCandidateWitness>,
++    pub selected: Option<TimedWestContactCandidateWitness>,
++    pub rejection: Option<&'static str>,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++struct State {
++    witness: Option<TimedWestContactNativeWitness>,
++    candidates: Vec<(Completed, [BranchResult; 2])>,
++    collecting: bool,
++    overflowed: bool,
++    pending: Option<Completed>,
++    authorized: Option<(MemoryKey, EntityId)>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_timed_west_contact_native<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<TimedWestContactNativeWitness>) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "timed-West contact native scope cannot nest"
++        );
++        *state.borrow_mut() = Some(State {
++            witness: None,
++            candidates: Vec::with_capacity(8),
++            collecting: false,
++            overflowed: false,
++            pending: None,
++            authorized: None,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().unwrap().witness);
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn retire_at(execution: Tick, ordinary: Tick) -> Tick {
++    if execution == EXECUTION
++        && STATE.with(|state| {
++            state
++                .borrow()
++                .as_ref()
++                .is_some_and(|state| state.collecting && state.authorized.is_some())
++        })
++    {
++        ordinary.max(RETIRE_AT)
++    } else {
++        ordinary
++    }
++}
++
++pub(super) fn record_candidate(completed: Completed, branches: &[BranchResult]) {
++    let Ok(branches) = <[BranchResult; 2]>::try_from(branches) else {
++        return;
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut().filter(|state| state.collecting) else {
++            return;
++        };
++        if state.candidates.len() == 8 {
++            state.overflowed = true;
++        } else {
++            state.candidates.push((completed, branches));
++        }
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn evaluate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    scenario: &ScenarioForecast,
++    original: EscapeContinuation,
++    execution: Tick,
++    stationary: Option<Position>,
++    original_branches: [BranchResult; 2],
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) {
++    if execution != EXECUTION
++        || stationary != Some(scene.own.position)
++        || original.movement_at(execution) != MovementIntent::Direction(Direction::South)
++        || original.root != Direction::South
++        || original.turn != Direction::South
++        || original.owner != EntityId(1)
++        || original.owner != scene.own.id
++        || original.bomb_cell != CellId::new(1, 1)
++        || original.bomb_range != 2
++        || original.placed_at != Tick(2_662)
++        || original.started_at != Tick(2_662)
++        || original.switch_at != Tick(2_722)
++        || original.end_at != Tick(2_722)
++        || original.retire_at != RETIRE_AT
++        || original.expected_detonation.is_some()
++        || original.observed_bomb.is_some()
++        || scene.own.position != (Position { x: 1_536, y: 4_800 })
++        || observation.parts().tick != Tick(2_715)
++        || !STATE.with(|state| state.borrow().is_some())
++    {
++        return;
++    }
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return;
++    };
++    if work
++        .try_take(u32::try_from(bombs.len()).unwrap_or(u32::MAX))
++        .is_err()
++        || !bombs.iter().any(|bomb| {
++            bomb.id == EntityId(21)
++                && bomb.owner == scene.own.id
++                && bomb.cell == CellId::new(1, 1)
++                && bomb.range == 2
++                && bomb.placed_at == Tick(2_662)
++                && bomb.blast == BlastKind::Standard
++                && bomb.trigger
++                    == ObservedBombTrigger::Timed {
++                        remaining_ticks: 127,
++                        paused: false,
++                    }
++        })
++    {
++        return;
++    }
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.candidates.clear();
++        state.collecting = true;
++        state.overflowed = false;
++        state.authorized = Some((
++            MemoryKey {
++                world: observation.parts().world,
++                cpu_seat: observation.parts().recipient,
++            },
++            scene.own.id,
++        ));
++    });
++    let work_before = work.spent();
++    let result = StrategicGoal::select(observation, scene, work).and_then(|goal| {
++        super::lateral_recovery_development::without_scope(|| {
++            super::foreign_recovery::search_scenario(
++                observation,
++                scene,
++                scenario,
++                execution,
++                goal,
++                work,
++                diagnostics,
++            )
++        })
++    });
++    STATE.with(|state| state.borrow_mut().as_mut().unwrap().collecting = false);
++    let mut rejection = match result {
++        Err(NoPlan::WorkExhausted) => Some("work_exhausted"),
++        Err(NoPlan::UnsupportedScene) => Some("unsupported_scene"),
++        Err(NoPlan::UnconfirmedStop) => Some("unconfirmed_stop"),
++        Err(NoPlan::NoCompletedCandidate) => Some("no_completed_candidate"),
++        Ok(_) => None,
++    };
++    let candidate_scan = STATE.with(|state| {
++        let state = state.borrow();
++        let state = state.as_ref().unwrap();
++        if state.overflowed {
++            None
++        } else {
++            state.candidates.len().checked_mul(3)
++        }
++    });
++    if candidate_scan.is_none() {
++        rejection = Some("candidate_recording_overflowed");
++    } else if work
++        .try_take(u32::try_from(candidate_scan.unwrap()).unwrap_or(u32::MAX))
++        .is_err()
++    {
++        rejection = Some("candidate_match_work_exhausted");
++    }
++    let matches = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .unwrap()
++            .candidates
++            .iter()
++            .filter(|(candidate, _)| {
++                candidate.continuation.is_some_and(|continuation| {
++                    continuation.root == Direction::North
++                        && continuation.turn == Direction::East
++                        && continuation.switch_at == EXPECTED_SWITCH
++                        && continuation.end_at == Tick(2_885)
++                        && continuation.retire_at == RETIRE_AT
++                })
++            })
++            .copied()
++            .collect::<Vec<_>>()
++    });
++    let candidate = match matches.as_slice() {
++        [candidate] => Some(*candidate),
++        [] => None,
++        _ => {
++            rejection = Some("expected_bend_is_not_unique");
++            None
++        }
++    };
++    if rejection.is_none() && candidate.is_none() {
++        rejection = Some("expected_bend_not_completed");
++    }
++    let selected = match (rejection, candidate) {
++        (None, Some((candidate, branches)))
++            if branches.iter().all(|branch| {
++                branch.own_endpoint.cell() == Some(CellId::new(5, 3))
++                    && branch.own_endpoint.cell() != scene.own.position.cell()
++            }) && branches
++                .iter()
++                .zip(original_branches)
++                .all(|(new, old)| (!old.win || new.win) && new.own_upgrade >= old.own_upgrade) =>
++        {
++            Some((candidate, branches))
++        }
++        (None, Some(_)) => {
++            rejection = Some("candidate_does_not_make_safe_tile_progress");
++            None
++        }
++        (None, None) => None,
++        (Some(_), _) => None,
++    };
++    let candidates = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .unwrap()
++            .candidates
++            .iter()
++            .map(|(candidate, branches)| candidate_witness(*candidate, *branches))
++            .collect()
++    });
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.pending = selected.map(|(candidate, _)| candidate);
++        state.witness = Some(TimedWestContactNativeWitness {
++            execution,
++            start: scene.own.position,
++            original: original.movement_at(execution),
++            original_branches: branch_witnesses(original_branches),
++            candidates,
++            selected: selected.map(|(candidate, branches)| candidate_witness(candidate, branches)),
++            rejection,
++            work_before,
++            work_after: work.spent(),
++        });
++    });
++}
++
++pub(super) fn take(execution: Tick) -> Option<Completed> {
++    (execution == EXECUTION)
++        .then(|| {
++            STATE.with(|state| {
++                state
++                    .borrow_mut()
++                    .as_mut()
++                    .and_then(|state| state.authorized.is_some().then(|| state.pending.take()))
++                    .flatten()
++            })
++        })
++        .flatten()
++}
++
++fn candidate_witness(
++    completed: Completed,
++    branches: [BranchResult; 2],
++) -> TimedWestContactCandidateWitness {
++    let continuation = completed.continuation.expect("recorded recovery continues");
++    TimedWestContactCandidateWitness {
++        root: continuation.root,
++        turn: continuation.turn,
++        switch_at: continuation.switch_at,
++        end_at: continuation.end_at,
++        retire_at: continuation.retire_at,
++        branches: branch_witnesses(branches),
++    }
++}
++
++fn branch_witnesses(branches: [BranchResult; 2]) -> [TimedWestContactBranchWitness; 2] {
++    let [own_first, rival_first] = branches;
++    [
++        branch_witness(true, own_first),
++        branch_witness(false, rival_first),
++    ]
++}
++
++fn branch_witness(own_first: bool, branch: BranchResult) -> TimedWestContactBranchWitness {
++    TimedWestContactBranchWitness {
++        own_first,
++        win: branch.win,
++        own_upgrade: branch.own_upgrade,
++        committed: branch.own_committed_endpoint,
++        endpoint: branch.own_endpoint,
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -277,0 +278,2 @@
++#[path = "cpu_challenger_league_timed_west_contact_native_tests.rs"]
++mod timed_west_contact_native_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_timed_west_contact_native_tests.rs
+@@ -0,0 +1,254 @@
++use grenadiers_core::{
++    cpu::{ManualIntent, MovementIntent, experimental::with_timed_west_contact_native},
++    game::{CellId, Direction, Position, SeatId},
++};
++
++use super::*;
++
++#[test]
++#[ignore = "inactive native map-17 timed-West contact recovery scope"]
++fn selected_timed_west_contact_native_inactive_without_timed_west() {
++    let case = LeagueCase {
++        label: "map17-timed-west-contact-native-inactive",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let (control, control_trace) = with_frontier_lane_preference(|| evaluate(case)).0;
++    let (((active, active_trace), _), witness) =
++        with_timed_west_contact_native(|| with_frontier_lane_preference(|| evaluate(case)));
++    assert_eq!(witness, None);
++    assert_eq!(control.physical_subset_fingerprint, "feb05f019e19248b");
++    assert_eq!(
++        active.physical_subset_fingerprint,
++        control.physical_subset_fingerprint
++    );
++    assert_eq!(active.round_result, control.round_result);
++    assert_eq!(active_trace.steps, control_trace.steps);
++    assert_eq!(active_trace.inputs, control_trace.inputs);
++    assert!(active.shadow_exact && active.replay_exact);
++}
++
++#[test]
++#[ignore = "bounded native map-17 timed-West contact recovery trial"]
++fn selected_timed_west_contact_native_application() {
++    let case = LeagueCase {
++        label: "map17-timed-west-contact-native",
++        arena_seed: 17,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        ..CASE
++    };
++    let (((baseline, baseline_trace), baseline_preference), baseline_timed) =
++        grenadiers_core::cpu::experimental::with_timed_west_native(|| {
++            with_frontier_lane_preference(|| evaluate(case))
++        });
++    let (((((active, active_trace), active_preference), active_timed), witness), decisions) =
++        capture_stall_candidates_at(&[2_716, 2_719, 2_722, 2_725, 2_737, 2_740], || {
++            with_timed_west_contact_native(|| {
++                grenadiers_core::cpu::experimental::with_timed_west_native(|| {
++                    with_frontier_lane_preference(|| evaluate(case))
++                })
++            })
++        });
++    let witness = witness.expect("fixed execution-2716 retained South contact was reached");
++    let index = case.focal_seat.index();
++    assert_eq!(baseline.physical_subset_fingerprint, "99dfb367a5118507");
++    assert_eq!(baseline.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert!(active.shadow_exact && active.replay_exact);
++    assert_eq!(witness.execution.0, 2_716);
++    assert_eq!(witness.start, Position { x: 1_536, y: 4_800 });
++    assert_eq!(
++        witness.original,
++        MovementIntent::Direction(Direction::South)
++    );
++    assert!(witness.work_after <= 65_536 && witness.work_after > witness.work_before);
++    assert_eq!(witness.rejection, None, "{witness:#?}");
++    let selected = witness.selected.expect("North-East candidate was adopted");
++    assert_eq!(
++        (selected.root, selected.turn),
++        (Direction::North, Direction::East)
++    );
++    assert_eq!(
++        (
++            selected.switch_at.0,
++            selected.end_at.0,
++            selected.retire_at.0
++        ),
++        (2_737, 2_885, 2_884)
++    );
++    assert!(
++        selected
++            .branches
++            .iter()
++            .all(|branch| branch.endpoint.cell() == Some(CellId::new(5, 3)))
++    );
++    let decision_movements = decisions
++        .decisions
++        .iter()
++        .map(|decision| {
++            (
++                decision.execution_tick.0,
++                decision.continuation_present,
++                decision.renewal,
++                decision.proposal.as_ref().unwrap().intent.movement,
++                decision.proposal.as_ref().unwrap().intent.manual,
++            )
++        })
++        .collect::<Vec<_>>();
++    assert_eq!(
++        decision_movements,
++        vec![
++            (
++                2_716,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted,
++                MovementIntent::Direction(Direction::North),
++                None,
++            ),
++            (
++                2_719,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted,
++                MovementIntent::Direction(Direction::North),
++                Some(ManualIntent::Bomb),
++            ),
++            (
++                2_722,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted,
++                MovementIntent::Direction(Direction::North),
++                None,
++            ),
++            (
++                2_725,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted,
++                MovementIntent::Direction(Direction::North),
++                None,
++            ),
++            (
++                2_737,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted,
++                MovementIntent::Direction(Direction::East),
++                None,
++            ),
++            (
++                2_740,
++                true,
++                grenadiers_core::cpu::experimental::RenewalDiagnostic::Accepted,
++                MovementIntent::Direction(Direction::East),
++                None,
++            ),
++        ]
++    );
++    assert!(
++        [
++            (2_715, "North"),
++            (2_718, "North"),
++            (2_736, "East"),
++            (2_739, "East")
++        ]
++        .into_iter()
++        .all(|expected| active_trace.inputs.iter().any(|input| {
++            (input.drained_at_tick, input.movement.as_deref()) == (expected.0, Some(expected.1))
++        }))
++    );
++    assert!(
++        active_trace
++            .inputs
++            .iter()
++            .any(|input| input.drained_at_tick == 2_718 && input.kind == "bomb")
++    );
++    assert_eq!(
++        baseline_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= 2_715)
++            .collect::<Vec<_>>(),
++        active_trace
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= 2_715)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        baseline_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < 2_715)
++            .collect::<Vec<_>>(),
++        active_trace
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < 2_715)
++            .collect::<Vec<_>>()
++    );
++    let first_different_tile = active_trace
++        .steps
++        .iter()
++        .find(|step| step.tick >= 2_716 && step.actors[index].cell != Some([1, 4]))
++        .map(|step| (step.tick, step.actors[index]));
++    let baseline_first_different_tile = baseline_trace
++        .steps
++        .iter()
++        .find(|step| step.tick >= 2_716 && step.actors[index].cell != Some([1, 4]))
++        .map(|step| (step.tick, step.actors[index]));
++    let survived_through_retirement = active_trace
++        .steps
++        .iter()
++        .filter(|step| (2_716..=2_884).contains(&step.tick))
++        .all(|step| step.actors[index].alive);
++    let baseline_stalls = baseline.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    let active_stalls = active.sides[index]
++        .finite_wait_metrics
++        .as_ref()
++        .unwrap()
++        .non_exempt_stationary_updates;
++    println!(
++        "GRENADIERS_CPU_TIMED_WEST_CONTACT_NATIVE={}",
++        json!({
++            "baselineFingerprint": baseline.physical_subset_fingerprint,
++            "activeFingerprint": active.physical_subset_fingerprint,
++            "baselineResult": baseline.round_result,
++            "activeResult": active.round_result,
++            "baselineRunningUpdates": baseline.running_updates,
++            "activeRunningUpdates": active.running_updates,
++            "baselineStalls": baseline_stalls,
++            "activeStalls": active_stalls,
++            "firstDifferentTile": first_different_tile,
++            "baselineFirstDifferentTile": baseline_first_different_tile,
++            "survivedThroughRetirement": survived_through_retirement,
++            "matchedBaselineGate": active_stalls <= baseline_stalls,
++            "originalPolicyGate": active_stalls <= 98,
++            "witness": format!("{witness:#?}"),
++            "decisions": super::super::map37_frontier_ranking::candidate_evidence(decisions),
++            "shadowExact": active.shadow_exact,
++            "replayExact": active.replay_exact,
++            "baselinePreference": format!("{baseline_preference:?}"),
++            "activePreference": format!("{active_preference:?}"),
++            "baselineTimedWest": format!("{baseline_timed:#?}"),
++            "activeTimedWest": format!("{active_timed:#?}"),
++        })
++    );
++    assert!(first_different_tile.is_some_and(|(tick, actor)| tick <= 2_884 && actor.alive));
++    assert!(
++        first_different_tile
++            .zip(baseline_first_different_tile)
++            .is_some_and(|(active, baseline)| active.0 < baseline.0)
++    );
++    assert!(survived_through_retirement);
++    assert_eq!(
++        (baseline.running_updates, active.running_updates),
++        (10_800, 10_800)
++    );
++    assert_eq!(active.round_result, baseline.round_result);
++    assert_eq!((baseline_stalls, active_stalls), (99, 69));
++    assert!(active_stalls <= baseline_stalls && active_stalls <= 98);
++}

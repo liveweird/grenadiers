@@ -94,7 +94,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     restores the exact escape on bounded queue denial and sender disconnection.
     The [consecutive renewal proof](docs/history/cpu-search-renewal-consecutive-2026-12-13.md)
     restores the escape through two or three independently validated misses.
-    Exercise old-mailbox occupancy when the cancelled job still holds its sender.
+    The [occupied mailbox comparison](docs/history/cpu-search-renewal-occupied-mailbox-2026-12-13.md)
+    preserves the exact escape across two cadences while one cancelled job still holds
+    the worker slot. Repeat paced load against the combined option before judging its cost.
     Define the acceptance subject,
     workload and numerical limits. Production-owner integration, broader mechanics
     and human playtesting remain promotion checks.

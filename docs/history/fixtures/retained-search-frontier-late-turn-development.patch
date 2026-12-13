@@ -1,0 +1,202 @@
+--- a/core/src/cpu/experimental/frontier_late_turn.rs
++++ b/core/src/cpu/experimental/frontier_late_turn.rs
+@@ -59,0 +60,11 @@
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct FrontierLateTurnDevelopmentSummary {
++    pub attempted: u64,
++    pub eligible: u64,
++    pub generated: u64,
++    pub completed: u64,
++    pub selected: u64,
++    pub extra_charged_work: u64,
++}
++
+@@ -63,0 +75,3 @@
++    last_development_tick: Option<Tick>,
++    development: bool,
++    summary: FrontierLateTurnDevelopmentSummary,
+@@ -87,15 +101 @@
+-            witness: FrontierLateTurnWitness {
+-                execution_tick,
+-                stage: FrontierLateTurnStage::NotReached,
+-                program: None,
+-                original_score: None,
+-                alternate_score: None,
+-                completed_branches: 0,
+-                minimum_branch_demolition: None,
+-                continuation_bound: false,
+-                bomb_cell: None,
+-                switch_at: None,
+-                end_at: None,
+-                retire_at: None,
+-                work_spent: 0,
+-            },
++            witness: empty_witness(execution_tick),
+@@ -103,0 +104,3 @@
++            last_development_tick: None,
++            development: false,
++            summary: FrontierLateTurnDevelopmentSummary::default(),
+@@ -112,0 +116,43 @@
++#[doc(hidden)]
++pub fn with_frontier_late_turn_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierLateTurnDevelopmentSummary) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "frontier late-turn scope cannot be nested"
++        );
++        *state.borrow_mut() = Some(State {
++            witness: empty_witness(Tick(0)),
++            active: None,
++            attempted: false,
++            last_development_tick: None,
++            development: true,
++            summary: FrontierLateTurnDevelopmentSummary::default(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().as_ref().unwrap().summary);
++    drop(guard);
++    (result, summary)
++}
++
++const fn empty_witness(execution_tick: Tick) -> FrontierLateTurnWitness {
++    FrontierLateTurnWitness {
++        execution_tick,
++        stage: FrontierLateTurnStage::NotReached,
++        program: None,
++        original_score: None,
++        alternate_score: None,
++        completed_branches: 0,
++        minimum_branch_demolition: None,
++        continuation_bound: false,
++        bomb_cell: None,
++        switch_at: None,
++        end_at: None,
++        retire_at: None,
++        work_spent: 0,
++    }
++}
++
+@@ -118,0 +165,9 @@
++        if state.development {
++            if state.last_development_tick == Some(execution_tick) {
++                return false;
++            }
++            state.last_development_tick = Some(execution_tick);
++            state.witness = empty_witness(execution_tick);
++            state.summary.attempted = state.summary.attempted.saturating_add(1);
++            return true;
++        }
+@@ -159,0 +215 @@
++    count(|summary| summary.eligible = summary.eligible.saturating_add(1));
+@@ -175,0 +232 @@
++    count(|summary| summary.generated = summary.generated.saturating_add(1));
+@@ -214,0 +272 @@
++    count(|summary| summary.completed = summary.completed.saturating_add(1));
+@@ -227,0 +286 @@
++        count(|summary| summary.selected = summary.selected.saturating_add(1));
+@@ -290,0 +350 @@
++    let delta = after.saturating_sub(before);
+@@ -293 +353,4 @@
+-        witness.work_spent = after.saturating_sub(before);
++        witness.work_spent = delta;
++    });
++    count(|summary| {
++        summary.extra_charged_work = summary.extra_charged_work.saturating_add(u64::from(delta));
+@@ -299,0 +363,10 @@
++
++fn count(operation: impl FnOnce(&mut FrontierLateTurnDevelopmentSummary)) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        if state.development {
++            operation(&mut state.summary);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -56,2 +56,2 @@
+-    FrontierLateTurnProgramWitness, FrontierLateTurnStage, FrontierLateTurnWitness,
+-    with_frontier_late_turn_probe,
++    FrontierLateTurnDevelopmentSummary, FrontierLateTurnProgramWitness, FrontierLateTurnStage,
++    FrontierLateTurnWitness, with_frontier_late_turn_development, with_frontier_late_turn_probe,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -24,0 +25,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_frontier_late_turn_development_tests.rs"]
++mod frontier_late_turn_development_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_late_turn_development_tests.rs
+@@ -0,0 +1,66 @@
++use grenadiers_core::cpu::experimental::{
++    MoveProgressExperiment, RivalStopPlantExperiment, with_fresh_bomb_connectivity_development,
++    with_frontier_late_turn_development, with_move_progress_experiment,
++    with_rival_stop_plant_experiment,
++};
++
++use super::{LeagueCase, move_progress_development_tests, run, seat_name};
++
++macro_rules! map_test {
++    ($name:ident, $seed:literal) => {
++        #[test]
++        #[ignore = "opt-in frontier late-turn development partition"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, run_case);
++        }
++    };
++}
++
++map_test!(selected_frontier_late_turn_development_map_11, 11);
++map_test!(selected_frontier_late_turn_development_map_17, 17);
++map_test!(selected_frontier_late_turn_development_map_23, 23);
++map_test!(selected_frontier_late_turn_development_map_29, 29);
++map_test!(selected_frontier_late_turn_development_map_31, 31);
++map_test!(selected_frontier_late_turn_development_map_37, 37);
++map_test!(selected_frontier_late_turn_development_map_41, 41);
++map_test!(selected_frontier_late_turn_development_map_43, 43);
++
++fn run_case(case: LeagueCase) {
++    let (((report, summary), connectivity), _rival) =
++        with_move_progress_experiment(MoveProgressExperiment::RetainedCandidate, || {
++            with_rival_stop_plant_experiment(RivalStopPlantExperiment::AllFreshPlants, || {
++                with_fresh_bomb_connectivity_development(|| {
++                    with_frontier_late_turn_development(|| {
++                        run(case, super::LEAGUE_UPDATE_CAP)
++                            .expect("fixed frontier late-turn development case")
++                    })
++                })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(summary.eligible <= summary.attempted);
++    assert!(summary.generated <= summary.eligible);
++    assert!(summary.completed <= summary.generated);
++    assert!(summary.selected <= summary.completed);
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_TURN_DEVELOPMENT={}",
++        serde_json::to_string(&report).unwrap()
++    );
++    println!(
++        "GRENADIERS_CPU_FRONTIER_LATE_TURN_DEVELOPMENT_SUMMARY={}",
++        serde_json::json!({
++            "arenaSeed": case.arena_seed,
++            "focalSeat": seat_name(case.focal_seat),
++            "simulationSeed": case.simulation_seed,
++            "referenceIdentity": case.reference.identity(),
++            "attempted": summary.attempted,
++            "eligible": summary.eligible,
++            "generated": summary.generated,
++            "completed": summary.completed,
++            "selected": summary.selected,
++            "extraChargedWork": summary.extra_charged_work,
++            "connectivitySelected": connectivity.selected,
++            "connectivityExtraWork": connectivity.extra_work,
++        })
++    );
++}

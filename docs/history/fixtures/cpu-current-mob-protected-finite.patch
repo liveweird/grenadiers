@@ -1,0 +1,205 @@
+--- a/core/src/cpu/experimental/finite_route_feasibility.rs
++++ b/core/src/cpu/experimental/finite_route_feasibility.rs
+@@ -60,0 +61,19 @@
++    work: &mut WorkBudget,
++) -> FiniteRouteFeasibility {
++    assess_finite_lair_route_inner(observation, forecast, hint, false, work)
++}
++
++pub fn assess_protected_finite_lair_route(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    hint: &FiniteRouteHint,
++    work: &mut WorkBudget,
++) -> FiniteRouteFeasibility {
++    assess_finite_lair_route_inner(observation, forecast, hint, true, work)
++}
++
++fn assess_finite_lair_route_inner(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    hint: &FiniteRouteHint,
++    protected_contact: bool,
+@@ -174 +193,6 @@
+-    if let Err(error) = MobContactLease::certify_route(observation, &route, work) {
++    let contact = if protected_contact {
++        MobContactLease::certify_protected_route(observation, &route, work)
++    } else {
++        MobContactLease::certify_route(observation, &route, work)
++    };
++    if let Err(error) = contact {
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -42,0 +43 @@
++    assess_protected_finite_lair_route,
+--- a/core/src/cpu/lair_contact_lease.rs
++++ b/core/src/cpu/lair_contact_lease.rs
+@@ -21,0 +22,19 @@
++        Self::certify_route_with_envelope(envelope, route, work)
++    }
++
++    #[cfg(feature = "cpu-experiments")]
++    pub(crate) fn certify_protected_route(
++        observation: &Observation,
++        route: &RouteCertificate,
++        work: &mut WorkBudget,
++    ) -> Result<Self, RouteFailure> {
++        let envelope =
++            MobContactEnvelope::new_protected(observation, work).map_err(route_failure)?;
++        Self::certify_route_with_envelope(envelope, route, work)
++    }
++
++    fn certify_route_with_envelope(
++        envelope: MobContactEnvelope,
++        route: &RouteCertificate,
++        work: &mut WorkBudget,
++    ) -> Result<Self, RouteFailure> {
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -26,0 +27,2 @@
++#[path = "current_mob_protected_finite.rs"]
++mod protected_finite;
+@@ -85,0 +88 @@
++    let protected_route = probe_audits.then(|| protected_finite::assess(&witness));
+@@ -111 +114,2 @@
+-            "offlineProtectedContactComparison": protected_contact}));
++            "offlineProtectedContactComparison": protected_contact,
++            "offlineProtectedFiniteRouteComparison": protected_route}));
+@@ -243 +247 @@
+-        with_hard70_protected_egress(Some(SeatId::Four), || capture(1_850, false));
++        with_hard70_protected_egress(Some(SeatId::Four), || capture(1_850, true));
+@@ -246,0 +251,7 @@
++    for basis in [1_701, 1_716, 1_725] {
++        assert!(
++            observed.bases.contains(&basis),
++            "missing protected-egress worker basis {basis}; captured {:?}",
++            observed.bases
++        );
++    }
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_finite.rs
+@@ -0,0 +1,124 @@
++use grenadiers_core::{
++    cpu::{
++        WorkBudget,
++        experimental::{
++            FiniteRouteFeasibility, FiniteRouteHint, FiniteRouteOutcome, assess_finite_lair_route,
++            assess_protected_finite_lair_route,
++        },
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{RouteMode, RouteStep},
++        survival::WORK_ALLOWANCE,
++    },
++    game::{CellId, Direction, Tick},
++};
++use serde_json::{Value, json};
++
++use crate::game::rooms::cpu::PlannedResultWitness;
++
++pub(super) fn assess(witness: &PlannedResultWitness<'_>) -> Value {
++    let observation = witness.basis.observation;
++    let basis = observation.parts().tick.0;
++    let Some(movement_updates) = route_updates(basis) else {
++        return json!({"status": "notSelectedForProtectedFiniteComparison"});
++    };
++    let window = TickWindow {
++        start: Tick(basis + 1),
++        end: Tick(basis + 8),
++    };
++    let mut steps = movement_updates
++        .iter()
++        .map(|updates| RouteStep::Move {
++            direction: Direction::East,
++            updates: *updates,
++        })
++        .collect::<Vec<_>>();
++    steps.push(RouteStep::Wait { updates: 1 });
++    let hint = FiniteRouteHint {
++        start_window: window,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++        mode: RouteMode::AllowStationaryAssumptions,
++        destination: CellId::new(11, 9),
++        steps,
++    };
++
++    let mut legacy_work = WorkBudget::new(WORK_ALLOWANCE);
++    let legacy_forecast = forecast(
++        observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut legacy_work,
++    )
++    .expect("captured legacy route basis forecasts");
++    let legacy_forecast_work = legacy_work.spent();
++    let legacy = assess_finite_lair_route(observation, &legacy_forecast, &hint, &mut legacy_work);
++
++    let mut protected_work = WorkBudget::new(WORK_ALLOWANCE);
++    let protected_forecast = forecast(
++        observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut protected_work,
++    )
++    .expect("captured protected route basis forecasts");
++    assert_eq!(legacy_forecast, protected_forecast);
++    let protected_forecast_work = protected_work.spent();
++    let protected = assess_protected_finite_lair_route(
++        observation,
++        &protected_forecast,
++        &hint,
++        &mut protected_work,
++    );
++
++    json!({
++        "status": "assessedOfflineOnly",
++        "basis": basis,
++        "destination": [11, 9],
++        "startWindow": {"start": window.start.0, "endExclusive": window.end.0},
++        "settledStopTick": witness.basis.settled_stop_tick.0,
++        "mode": "AllowStationaryAssumptions",
++        "steps": format!("{:?}", hint.steps),
++        "forecastHorizonEnd": legacy_forecast.horizon_end().0,
++        "legacy": {"forecastWork": legacy_forecast_work,
++            "totalWork": legacy_work.spent(), "result": result_value(&legacy)},
++        "protected": {"forecastWork": protected_forecast_work,
++            "totalWork": protected_work.spent(), "result": result_value(&protected)},
++        "sharedForecastEqual": true,
++        "scopeBoundary": "offline finite-route comparison; no publication or input authority",
++    })
++}
++
++fn route_updates(basis: u64) -> Option<&'static [u8]> {
++    match basis {
++        1_689 => Some(&[12, 12, 12, 9]),
++        1_701 => Some(&[12, 12, 12]),
++        1_716 => Some(&[12, 12]),
++        1_725 => Some(&[12, 6]),
++        _ => None,
++    }
++}
++
++fn result_value(result: &FiniteRouteFeasibility) -> Value {
++    let (outcome, stage, failure) = match result.outcome {
++        FiniteRouteOutcome::Feasible => ("feasible", None, None),
++        FiniteRouteOutcome::Infeasible(failure) => (
++            "infeasible",
++            Some(format!("{:?}", failure.stage)),
++            failure.route_failure.map(|failure| format!("{failure:?}")),
++        ),
++    };
++    json!({
++        "outcome": outcome,
++        "failureStage": stage,
++        "routeFailure": failure,
++        "surviveUntil": result.survive_until.map(|tick| tick.0),
++        "finalPositions": result.final_positions.iter().map(|pose| json!({
++            "firstUpdate": pose.first_update.0,
++            "position": {"x": pose.position.x, "y": pose.position.y,
++                "cell": pose.position.cell().map(|cell| [cell.column, cell.row])},
++            "heading": format!("{:?}", pose.heading),
++        })).collect::<Vec<_>>(),
++        "workSpent": result.work_spent,
++    })
++}

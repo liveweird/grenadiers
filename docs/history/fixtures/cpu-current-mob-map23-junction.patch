@@ -1,0 +1,40 @@
+--- a/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
+@@ -143,6 +143,25 @@
+-    run_candidate("east12-at-927", &[step(927, 927)]);
+-    run_candidate("east12-repeat-927-957", &[step(927, 957)]);
+-    run_candidate("east12-early-816-861", &[step(816, 861)]);
+-}
+-
+-fn step(first: u64, last: u64) -> LairMovementWitnessStep {
++    run_candidate("east12-at-927", &[step(927, 927, Direction::East)]);
++    run_candidate("east12-repeat-927-957", &[step(927, 957, Direction::East)]);
++    run_candidate("east12-early-816-861", &[step(816, 861, Direction::East)]);
++}
++
++#[test]
++#[ignore = "opt-in authorized Map23 lower-junction witness trials"]
++fn selected_current_mob_map23_junction_trials() {
++    run_candidate(
++        "east12-927-942-south12-at-957",
++        &[
++            step(927, 942, Direction::East),
++            step(957, 957, Direction::South),
++        ],
++    );
++    run_candidate(
++        "east12-927-942-south12-repeat-957-1005",
++        &[
++            step(927, 942, Direction::East),
++            step(957, 1_005, Direction::South),
++        ],
++    );
++}
++
++fn step(first: u64, last: u64, direction: Direction) -> LairMovementWitnessStep {
+@@ -152 +171 @@
+-        direction: Direction::East,
++        direction,
+@@ -249 +268 @@
+-        "scopeBoundary": "test-only scripted East12 witness; not general policy selection",
++        "scopeBoundary": "test-only scripted strict movement witnesses named by arm; not general policy selection",

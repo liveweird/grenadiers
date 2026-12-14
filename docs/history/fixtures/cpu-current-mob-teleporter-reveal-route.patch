@@ -1,0 +1,546 @@
+--- a/core/src/cpu/experimental/finite_route_feasibility.rs
++++ b/core/src/cpu/experimental/finite_route_feasibility.rs
+@@ -62 +62,8 @@
+-    assess_finite_lair_route_inner(observation, forecast, hint, ContactProof::Ordinary, work)
++    assess_finite_lair_route_inner(
++        observation,
++        forecast,
++        hint,
++        ContactProof::Ordinary,
++        None,
++        work,
++    )
+@@ -71 +78,8 @@
+-    assess_finite_lair_route_inner(observation, forecast, hint, ContactProof::Protected, work)
++    assess_finite_lair_route_inner(
++        observation,
++        forecast,
++        hint,
++        ContactProof::Protected,
++        None,
++        work,
++    )
+@@ -84,0 +99 @@
++        None,
+@@ -86,0 +102,23 @@
++}
++
++pub(super) struct ProtectedFiniteRouteWitness {
++    pub(super) route: crate::cpu::routing::RouteCertificate,
++    pub(super) contact: MobContactLease,
++}
++
++pub(super) fn certify_protected_finite_lair_route_with_reveal_bound(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    hint: &FiniteRouteHint,
++    work: &mut WorkBudget,
++) -> Result<ProtectedFiniteRouteWitness, FiniteRouteFeasibility> {
++    let mut witness = None;
++    let assessment = assess_finite_lair_route_inner(
++        observation,
++        forecast,
++        hint,
++        ContactProof::ProtectedRevealBound,
++        Some(&mut witness),
++        work,
++    );
++    witness.ok_or(assessment)
+@@ -100,0 +139 @@
++    witness: Option<&mut Option<ProtectedFiniteRouteWitness>>,
+@@ -226,10 +265,13 @@
+-    if let Err(error) = contact {
+-        return failed(
+-            before,
+-            work,
+-            FiniteRouteStage::MobContact,
+-            Some(error),
+-            Some(survive_until),
+-            final_positions,
+-        );
+-    }
++    let contact = match contact {
++        Ok(contact) => contact,
++        Err(error) => {
++            return failed(
++                before,
++                work,
++                FiniteRouteStage::MobContact,
++                Some(error),
++                Some(survive_until),
++                final_positions,
++            );
++        }
++    };
+@@ -280,0 +323,3 @@
++    if let Some(output) = witness {
++        *output = Some(ProtectedFiniteRouteWitness { route, contact });
++    }
+--- a/core/src/cpu/experimental/hard70_protected_egress.rs
++++ b/core/src/cpu/experimental/hard70_protected_egress.rs
+@@ -29 +29,4 @@
+-    if !enabled(parts.recipient)
++    let pulse_enabled = enabled(parts.recipient);
++    let route_enabled =
++        super::hard70_protected_route_witness::enabled_for(parts.recipient, parts.tick);
++    if (!pulse_enabled && !route_enabled)
+@@ -44,0 +48,12 @@
++        return plan;
++    }
++    if let Some(selected) = super::hard70_protected_route_witness::try_route_witness(
++        observation,
++        history,
++        settled_stop_tick,
++        &plan,
++        work,
++    ) {
++        return selected;
++    }
++    if !pulse_enabled {
+@@ -219 +234 @@
+-    progresses(actor, endpoint, direction)
++    super::hard70_protected_route_witness::progresses(actor, endpoint, direction)
+@@ -271 +286 @@
+-                rank(*direction),
++                super::hard70_protected_route_witness::direction_rank(*direction),
+@@ -380,21 +394,0 @@
+-const fn rank(direction: Direction) -> u8 {
+-    match direction {
+-        Direction::East => 4,
+-        Direction::South => 3,
+-        Direction::West => 2,
+-        Direction::North => 1,
+-    }
+-}
+-
+-fn progresses(
+-    start: Position,
+-    bounds: crate::cpu::routing::PoseBounds,
+-    direction: Direction,
+-) -> bool {
+-    match direction {
+-        Direction::North => bounds.max().y < start.y,
+-        Direction::East => bounds.min().x > start.x,
+-        Direction::South => bounds.min().y > start.y,
+-        Direction::West => bounds.max().x < start.x,
+-    }
+-}
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -0,0 +1,176 @@
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::routing::{RouteMode, RouteStep};
++use crate::cpu::survival::{ExecutionCertificate, LairSurvivalPlan};
++use crate::cpu::{MovementIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::{CellId, Direction, SeatId, Tick};
++
++use super::finite_route_feasibility::{
++    FiniteRouteHint, FiniteRouteOutcome, certify_protected_finite_lair_route_with_reveal_bound,
++};
++
++const EXTRA_WORK_LIMIT: u32 = 16_384;
++
++#[path = "hard70_protected_route_witness_scope.rs"]
++mod scope;
++pub use scope::{
++    Hard70ProtectedRouteWitnessAttempt, Hard70ProtectedRouteWitnessFailure,
++    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_route_witness,
++};
++use scope::{enabled, record};
++
++pub(super) fn enabled_for(seat: SeatId, basis: Tick) -> bool {
++    enabled(seat, basis)
++}
++
++pub(super) fn progresses(
++    start: crate::game::Position,
++    bounds: crate::cpu::routing::PoseBounds,
++    direction: Direction,
++) -> bool {
++    match direction {
++        Direction::North => bounds.max().y < start.y,
++        Direction::East => bounds.min().x > start.x,
++        Direction::South => bounds.min().y > start.y,
++        Direction::West => bounds.max().x < start.x,
++    }
++}
++
++pub(super) const fn direction_rank(direction: Direction) -> u8 {
++    match direction {
++        Direction::East => 4,
++        Direction::South => 3,
++        Direction::West => 2,
++        Direction::North => 1,
++    }
++}
++
++pub(super) fn try_route_witness(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    fallback: &LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> Option<LairSurvivalPlan> {
++    let parts = observation.parts();
++    if !enabled(parts.recipient, parts.tick) {
++        return None;
++    }
++    let mut attempt = Hard70ProtectedRouteWitnessAttempt {
++        tick: parts.tick,
++        seat: parts.recipient,
++        destination: None,
++        survive_until: None,
++        selected: false,
++        failure: None,
++        work: 0,
++    };
++    let mut extra = WorkBudget::new(work.remaining().min(EXTRA_WORK_LIMIT));
++    let result = certify(
++        observation,
++        history,
++        settled_stop_tick,
++        &mut attempt,
++        &mut extra,
++    );
++    attempt.work = extra.spent();
++    if work.try_take(extra.spent()).is_err() {
++        return None;
++    }
++    match result {
++        Ok(witness) => {
++            let mut selected = fallback.clone();
++            selected.survival.control.intent.movement = MovementIntent::Direction(Direction::East);
++            selected.survival.control.intent.manual = None;
++            selected.survival.control.hold_ticks = 12;
++            selected.survival.lease = None;
++            selected.survival.execution =
++                Some(ExecutionCertificate::Route(Box::new(witness.route)));
++            selected.contact = Some(witness.contact);
++            attempt.selected = true;
++            record(attempt);
++            Some(selected)
++        }
++        Err(failure) => {
++            attempt.failure = Some(failure);
++            record(attempt);
++            None
++        }
++    }
++}
++
++fn certify(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    attempt: &mut Hard70ProtectedRouteWitnessAttempt,
++    work: &mut WorkBudget,
++) -> Result<
++    super::finite_route_feasibility::ProtectedFiniteRouteWitness,
++    Hard70ProtectedRouteWitnessFailure,
++> {
++    let parts = observation.parts();
++    let actor = parts.actors.iter().find_map(|candidate| match candidate {
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++        _ => None,
++    });
++    let cell = actor
++        .filter(|actor| actor.alive && !actor.voluntary_actions_frozen)
++        .and_then(|actor| actor.position.cell())
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    let destination = cell
++        .column
++        .checked_add(1)
++        .map(|column| CellId::new(column, cell.row))
++        .filter(|cell| parts.arena.contains(*cell))
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    attempt.destination = Some(destination);
++    let start = parts
++        .tick
++        .0
++        .checked_add(1)
++        .map(Tick)
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    let end = parts
++        .tick
++        .0
++        .checked_add(8)
++        .map(Tick)
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    let hazards = forecast(observation, history, None, ForecastLimits::default(), work)
++        .map_err(|_| Hard70ProtectedRouteWitnessFailure::Forecast)?;
++    let hint = FiniteRouteHint {
++        start_window: TickWindow { start, end },
++        settled_stop_tick,
++        mode: RouteMode::CertifiedOnly,
++        destination,
++        steps: vec![
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 12,
++            },
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 12,
++            },
++            RouteStep::Wait { updates: 1 },
++        ],
++    };
++    match certify_protected_finite_lair_route_with_reveal_bound(observation, &hazards, &hint, work)
++    {
++        Ok(witness) => {
++            attempt.survive_until = Some(witness.route.survive_until());
++            Ok(witness)
++        }
++        Err(assessment) => {
++            attempt.survive_until = assessment.survive_until;
++            match assessment.outcome {
++                FiniteRouteOutcome::Infeasible(failure) => {
++                    Err(Hard70ProtectedRouteWitnessFailure::Certification(failure))
++                }
++                FiniteRouteOutcome::Feasible => {
++                    Err(Hard70ProtectedRouteWitnessFailure::InvalidHint)
++                }
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -0,0 +1,97 @@
++use std::cell::RefCell;
++
++use crate::game::{CellId, SeatId, Tick};
++
++use crate::cpu::experimental::FiniteRouteFailure;
++
++const MAX_ATTEMPTS: usize = 16;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Hard70ProtectedRouteWitnessFailure {
++    InvalidHint,
++    Forecast,
++    Certification(FiniteRouteFailure),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard70ProtectedRouteWitnessAttempt {
++    pub tick: Tick,
++    pub seat: SeatId,
++    pub destination: Option<CellId>,
++    pub survive_until: Option<Tick>,
++    pub selected: bool,
++    pub failure: Option<Hard70ProtectedRouteWitnessFailure>,
++    pub work: u32,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Hard70ProtectedRouteWitnessSummary {
++    pub attempts: Vec<Hard70ProtectedRouteWitnessAttempt>,
++    pub attempted: u64,
++    pub selected: u64,
++}
++
++struct Active {
++    seat: SeatId,
++    basis: Tick,
++    summary: Hard70ProtectedRouteWitnessSummary,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub fn with_hard70_protected_route_witness<T>(
++    seat: SeatId,
++    basis: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        assert!(
++            active.is_none(),
++            "protected route witness scope cannot be nested"
++        );
++        *active = Some(Active {
++            seat,
++            basis,
++            summary: Hard70ProtectedRouteWitnessSummary::default(),
++        });
++    });
++    let scope = Scope;
++    let value = operation();
++    let summary = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope").summary);
++    drop(scope);
++    (value, summary)
++}
++
++pub(super) fn enabled(seat: SeatId, basis: Tick) -> bool {
++    ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.seat == seat && active.basis == basis)
++    })
++}
++
++pub(super) fn record(attempt: Hard70ProtectedRouteWitnessAttempt) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let summary = &mut active.as_mut().expect("active scope").summary;
++        summary.attempted = summary.attempted.saturating_add(1);
++        if attempt.selected {
++            summary.selected = summary.selected.saturating_add(1);
++        }
++        if summary.attempts.len() < MAX_ATTEMPTS {
++            summary.attempts.push(attempt);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -16,0 +17 @@
++mod hard70_protected_route_witness;
+@@ -49,0 +51,4 @@
++};
++pub use hard70_protected_route_witness::{
++    Hard70ProtectedRouteWitnessAttempt, Hard70ProtectedRouteWitnessFailure,
++    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_route_witness,
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -28,0 +29,2 @@
++#[path = "current_mob_protected_route_trial.rs"]
++mod protected_route_trial;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
+@@ -0,0 +1,123 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Hard70ProtectedRouteWitnessSummary, with_hard70_protected_egress,
++        with_hard70_protected_route_witness,
++    },
++    game::{SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::{Active, assert_faithful_replay, capture, eliminated_at, projection_value};
++
++const ORIGINAL_EXPIRY: u64 = 1_744;
++const CERTIFIED_THROUGH_EXCLUSIVE: u64 = 1_760;
++
++#[test]
++#[ignore = "opt-in protected pulse control versus typed protected route witness"]
++fn selected_current_mob_map29_protected_route_witness() {
++    let ((control, baseline), control_pulses) =
++        with_hard70_protected_egress(Some(SeatId::Four), || capture(1_850, false));
++    let (((candidate, observed), candidate_pulses), route) =
++        with_hard70_protected_route_witness(SeatId::Four, Tick(1_716), || {
++            with_hard70_protected_egress(Some(SeatId::Four), || capture(1_850, false))
++        });
++
++    assert_faithful_replay(&control);
++    assert_eq!(eliminated_at(&baseline), Some(ORIGINAL_EXPIRY));
++    assert_faithful_replay(&candidate);
++    assert_eq!(eliminated_at(&observed), Some(1_764));
++    assert_eq!(route.attempted, 1, "unexpected route witness attempts");
++    assert_eq!(route.selected, 1, "1716 route witness was not granted");
++    assert!(
++        route
++            .attempts
++            .iter()
++            .any(|attempt| attempt.tick == Tick(1_716)
++                && attempt
++                    .destination
++                    .is_some_and(|cell| cell.column == 11 && cell.row == 9)
++                && attempt
++                    .survive_until
++                    .is_some_and(|tick| tick.0 >= CERTIFIED_THROUGH_EXCLUSIVE)),
++        "missing expected 1716 route grant: {route:?}"
++    );
++    assert_route_actions(&observed);
++    assert_pose(&observed, 1_728, 11_200, 9_728, true);
++    assert_pose(&observed, 1_731, 11_200, 9_728, true);
++    assert_pose(&observed, 1_743, 11_814, 9_728, true);
++    assert_pose(&observed, 1_760, 11_814, 9_728, true);
++    let destination = observed
++        .steps
++        .iter()
++        .find(|step| step["tick"].as_u64() == Some(1_743))
++        .expect("missing destination step");
++    assert_eq!(destination["focal"]["position"]["cell"], json!([11, 9]));
++    assert!(
++        observed.bases.contains(&1_761),
++        "candidate had no normal worker renewal after route horizon: {:?}",
++        observed.bases
++    );
++
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_MAP29_PROTECTED_ROUTE={}",
++        json!({
++            "control": projection_value(baseline, control),
++            "candidate": projection_value(observed, candidate),
++            "controlProtectedPulses": format!("{control_pulses:?}"),
++            "candidateProtectedPulses": format!("{candidate_pulses:?}"),
++            "routeWitness": route_value(&route),
++            "scopeBoundary": "test-only typed route witness through normal owner/dispatch; no direct actions",
++        })
++    );
++}
++
++fn assert_route_actions(active: &Active) {
++    let actions = active
++        .actions
++        .iter()
++        .filter_map(|action| {
++            let tick = action["preOperationLifecycleTick"].as_u64()?;
++            (1_716..=1_761)
++                .contains(&tick)
++                .then(|| (tick, action["action"].as_str().unwrap()))
++        })
++        .collect::<Vec<_>>();
++    assert_eq!(
++        actions,
++        [
++            (1_716, "Movement(Some(East))"),
++            (1_728, "Movement(None)"),
++            (1_731, "Movement(Some(East))"),
++            (1_743, "Movement(None)"),
++            (1_761, "Movement(None)"),
++        ],
++        "unexpected owner route motor sequence"
++    );
++}
++
++fn assert_pose(active: &Active, tick: u64, x: i64, y: i64, alive: bool) {
++    let step = active
++        .steps
++        .iter()
++        .find(|step| step["tick"].as_u64() == Some(tick))
++        .unwrap_or_else(|| panic!("missing physical step {tick}"));
++    assert_eq!(step["focal"]["position"]["x"].as_i64(), Some(x));
++    assert_eq!(step["focal"]["position"]["y"].as_i64(), Some(y));
++    assert_eq!(step["focal"]["alive"].as_bool(), Some(alive));
++}
++
++fn route_value(summary: &Hard70ProtectedRouteWitnessSummary) -> Value {
++    json!({
++        "attempted": summary.attempted,
++        "selected": summary.selected,
++        "attempts": summary.attempts.iter().map(|attempt| json!({
++            "tick": attempt.tick.0,
++            "seat": format!("{:?}", attempt.seat),
++            "destination": attempt.destination.map(|cell| [cell.column, cell.row]),
++            "surviveUntil": attempt.survive_until.map(|tick| tick.0),
++            "selected": attempt.selected,
++            "failure": attempt.failure.map(|failure| format!("{failure:?}")),
++            "work": attempt.work,
++        })).collect::<Vec<_>>(),
++    })
++}

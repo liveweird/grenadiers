@@ -91,11 +91,21 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     pulse still fails once its stopped suffix reaches the first unprotected
     update. The [native protected escape attempts](docs/history/cpu-current-mob-protected-escape-2026-12-14.md)
     admit two full East departures and one shorter one. The bot still
-    dies on expiry. Assess a continuous route from its later public bases.
+    dies on expiry. The [continuous route audit](docs/history/cpu-current-mob-protected-finite-2026-12-14.md)
+    identifies a conservative Teleporter veto. The [reveal timing audit](docs/history/cpu-current-mob-teleporter-reveal-2026-12-14.md)
+    uses the earliest possible reveal in the captured public scene to certify
+    two routes beyond Heart expiry. The [native route trial](docs/history/cpu-current-mob-protected-route-2026-12-14.md)
+    executes two East moves and resumes ordinary planning, then dies to the
+    same pursuing mobs 20 updates after the control. Both South continuations
+    fail the full start-window contact proof. Check whether a shorter valid
+    admission window changes that result.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one
-    renewal with sustained departure through normal owner dispatch.
+    renewal with sustained departure through normal owner dispatch. The
+    [lower junction trials](docs/history/cpu-current-mob-map23-continuation-2026-12-14.md)
+    delay Seat Four's elimination by up to 167 updates through ordinary East,
+    South and East admissions. The bot still dies to the pursuer in every trial.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

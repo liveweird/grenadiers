@@ -1,0 +1,131 @@
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -30,0 +31,2 @@
++#[path = "current_mob_teleporter_reveal.rs"]
++mod teleporter_reveal;
+@@ -88,0 +91,3 @@
++    let teleporter_reveal = probe_audits
++        .then(|| teleporter_reveal::project(witness.basis.observation))
++        .flatten();
+@@ -115 +120,2 @@
+-            "offlineProtectedFiniteRouteComparison": protected_route}));
++            "offlineProtectedFiniteRouteComparison": protected_route,
++            "teleporterRevealPublicEvidence": teleporter_reveal}));
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_teleporter_reveal.rs
+@@ -0,0 +1,115 @@
++use grenadiers_core::cpu::{BombKnowledge, Observation, ObservedActor, ObservedBombTrigger};
++use serde_json::{Value, json};
++
++const BASES: [u64; 4] = [1_689, 1_701, 1_716, 1_725];
++
++pub(super) fn project(observation: &Observation) -> Option<Value> {
++    let parts = observation.parts();
++    BASES.contains(&parts.tick.0).then(|| {
++        let settings = parts.rules.settings;
++        json!({
++            "evidenceBoundary": "recipient-public Observation only; no State, driver, or hidden facts",
++            "tick": parts.tick.0,
++            "recipient": format!("{:?}", parts.recipient),
++            "clockAndRoomConfiguration": {
++                "rulesVersion": parts.rules.version,
++                "punchActivationPolicy": format!("{:?}", parts.rules.punch_activation_policy),
++                "tickRate": parts.rules.tick_rate,
++                "runningUpdates": parts.rules.running_updates,
++                "remainingTicks": parts.rules.remaining_ticks,
++                "startingSpeed": format!("{:?}", settings.starting_speed()),
++                "turnAssistUnits": settings.turn_assist_units(),
++                "winsToFinish": settings.wins_to_finish(),
++                "bombFuseTicks": settings.bomb_fuse_ticks(),
++                "enabledItems": format!("{:?}", settings.enabled_items()),
++                "bombCapacityDropMultiplier": format!(
++                    "{:?}", settings.bomb_capacity_drop_multiplier()
++                ),
++                "flameLifetimeConfiguration": "not exposed by Observation",
++            },
++            "actors": parts.actors.iter().map(actor_value).collect::<Vec<_>>(),
++            "bombs": bomb_value(&parts.bombs),
++            "flames": parts.flames.iter().map(|flame| json!({
++                "cell": [flame.cell.column, flame.cell.row],
++                "remainingTicks": flame.remaining_ticks,
++            })).collect::<Vec<_>>(),
++            "oil": parts.oil.iter().map(|oil| json!({
++                "cell": [oil.cell.column, oil.cell.row],
++                "state": format!("{:?}", oil.state),
++            })).collect::<Vec<_>>(),
++            "pickups": parts.pickups.iter().map(|pickup| json!({
++                "cell": [pickup.cell.column, pickup.cell.row],
++                "kind": format!("{:?}", pickup.kind),
++            })).collect::<Vec<_>>(),
++        })
++    })
++}
++
++fn actor_value(actor: &ObservedActor) -> Value {
++    match actor {
++        ObservedActor::Visible(actor) => json!({
++            "visibility": "visible",
++            "id": actor.id.0,
++            "seat": format!("{:?}", actor.seat),
++            "alive": actor.alive,
++            "position": {"x": actor.position.x, "y": actor.position.y,
++                "cell": actor.position.cell().map(|cell| [cell.column, cell.row])},
++            "heading": format!("{:?}", actor.heading),
++            "speed": format!("{:?}", actor.speed),
++            "bombCapacity": actor.bomb_capacity,
++            "bombRange": actor.bomb_range,
++            "liveBombCount": actor.live_bomb_count,
++            "equipment": format!("{:?}", actor.equipment),
++            "weapon": format!("{:?}", actor.weapon),
++            "effects": actor.effects.iter().map(|effect| json!({
++                "kind": format!("{:?}", effect.kind),
++                "remainingTicks": effect.remaining_ticks,
++            })).collect::<Vec<_>>(),
++            "damageGraceRemainingTicks": actor.damage_grace_remaining_ticks,
++            "voluntaryActionsFrozen": actor.voluntary_actions_frozen,
++            "lastTeleportTick": actor.last_teleport_tick.map(|tick| tick.0),
++            "unknownFacts": format!("{:?}", actor.unknown),
++        }),
++        ObservedActor::Hidden { id, seat, alive } => json!({
++            "visibility": "hidden",
++            "id": id.0,
++            "seat": format!("{seat:?}"),
++            "alive": alive,
++            "publicDetail": "identity/alive only",
++            "unavailableFields": ["position", "heading", "speed", "equipment", "weapon",
++                "effects", "damageGraceRemainingTicks", "voluntaryActionsFrozen"],
++        }),
++    }
++}
++
++fn bomb_value(knowledge: &BombKnowledge) -> Value {
++    match knowledge {
++        BombKnowledge::Unavailable => json!({"visibility": "unavailable"}),
++        BombKnowledge::Visible(bombs) => json!({
++            "visibility": "complete",
++            "values": bombs.iter().map(|bomb| json!({
++                "id": bomb.id.0,
++                "placedAt": bomb.placed_at.0,
++                "cell": [bomb.cell.column, bomb.cell.row],
++                "owner": bomb.owner.0,
++                "range": bomb.range,
++                "trigger": trigger_value(bomb.trigger),
++                "blast": format!("{:?}", bomb.blast),
++                "unknownFacts": format!("{:?}", bomb.unknown),
++            })).collect::<Vec<_>>(),
++        }),
++    }
++}
++
++fn trigger_value(trigger: ObservedBombTrigger) -> Value {
++    match trigger {
++        ObservedBombTrigger::Timed {
++            remaining_ticks,
++            paused,
++        } => json!({
++            "kind": "Timed", "remainingTicks": remaining_ticks, "paused": paused,
++        }),
++        ObservedBombTrigger::Remote => json!({"kind": "Remote"}),
++        ObservedBombTrigger::Contact => json!({"kind": "Contact"}),
++    }
++}

@@ -1,0 +1,520 @@
+--- a/core/src/cpu/experimental/finite_route_feasibility.rs
++++ b/core/src/cpu/experimental/finite_route_feasibility.rs
+@@ -2 +1,0 @@
+-use crate::cpu::lair_contact::{ContactEnvelopeError, MobContactEnvelope};
+@@ -7 +6 @@
+-use crate::game::{CellId, Direction, MovementSegment, Position, Tick};
++use crate::game::{CellId, Direction, Position, Tick};
+@@ -63 +62 @@
+-    assess_finite_lair_route_inner(observation, forecast, hint, false, work)
++    assess_finite_lair_route_inner(observation, forecast, hint, ContactProof::Ordinary, work)
+@@ -72 +71,23 @@
+-    assess_finite_lair_route_inner(observation, forecast, hint, true, work)
++    assess_finite_lair_route_inner(observation, forecast, hint, ContactProof::Protected, work)
++}
++
++pub fn assess_protected_finite_lair_route_with_reveal_bound(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    hint: &FiniteRouteHint,
++    work: &mut WorkBudget,
++) -> FiniteRouteFeasibility {
++    assess_finite_lair_route_inner(
++        observation,
++        forecast,
++        hint,
++        ContactProof::ProtectedRevealBound,
++        work,
++    )
++}
++
++#[derive(Clone, Copy)]
++enum ContactProof {
++    Ordinary,
++    Protected,
++    ProtectedRevealBound,
+@@ -79 +100 @@
+-    protected_contact: bool,
++    contact_proof: ContactProof,
+@@ -183 +204,7 @@
+-    if let Err(error) = teleporter_clear(observation, &route, &hint.steps, work) {
++    if let Err(error) = super::finite_route_teleporter::route_is_clear(
++        observation,
++        &route,
++        &hint.steps,
++        matches!(contact_proof, ContactProof::ProtectedRevealBound),
++        work,
++    ) {
+@@ -193,4 +220,5 @@
+-    let contact = if protected_contact {
+-        MobContactLease::certify_protected_route(observation, &route, work)
+-    } else {
+-        MobContactLease::certify_route(observation, &route, work)
++    let contact = match contact_proof {
++        ContactProof::Ordinary => MobContactLease::certify_route(observation, &route, work),
++        ContactProof::Protected | ContactProof::ProtectedRevealBound => {
++            MobContactLease::certify_protected_route(observation, &route, work)
++        }
+@@ -295,78 +322,0 @@
+-fn teleporter_clear(
+-    observation: &Observation,
+-    route: &crate::cpu::routing::RouteCertificate,
+-    steps: &[RouteStep],
+-    work: &mut WorkBudget,
+-) -> Result<(), RouteFailure> {
+-    let envelope = MobContactEnvelope::new(observation, work).map_err(contact_failure)?;
+-    let movement_updates = steps
+-        .iter()
+-        .filter_map(|step| match step {
+-            RouteStep::Move { updates, .. } => Some(*updates),
+-            RouteStep::Wait { .. } => None,
+-        })
+-        .try_fold(0_u8, u8::checked_add)
+-        .ok_or(RouteFailure::Capacity)?;
+-    if !crate::cpu::lair_contact::teleport::is_clear(
+-        &envelope,
+-        observation,
+-        route.survive_until(),
+-        movement_updates,
+-        work,
+-    )
+-    .map_err(contact_failure)?
+-    {
+-        return Err(RouteFailure::NoRoute);
+-    }
+-    for first in route.start_window().start.0..route.start_window().end.0 {
+-        let lane = route
+-            .lane(Tick(first))
+-            .ok_or(RouteFailure::InvalidRequest)?;
+-        let mut previous = lane
+-            .pose_at(route.basis_tick())
+-            .ok_or(RouteFailure::InvalidRequest)?
+-            .0;
+-        let first_tick = route
+-            .basis_tick()
+-            .0
+-            .checked_add(1)
+-            .ok_or(RouteFailure::InvalidRequest)?;
+-        for value in first_tick..route.survive_until().0 {
+-            let tick = Tick(value);
+-            let current = lane.pose_at(tick).ok_or(RouteFailure::InvalidRequest)?.0;
+-            let end = Tick(value.checked_add(1).ok_or(RouteFailure::InvalidRequest)?);
+-            let scan_units = observation
+-                .parts()
+-                .pickups
+-                .len()
+-                .checked_add(observation.parts().flames.len())
+-                .and_then(|count| u32::try_from(count).ok())
+-                .ok_or(RouteFailure::Capacity)?;
+-            work.try_take(scan_units)
+-                .map_err(|_| RouteFailure::WorkExhausted)?;
+-            if !crate::cpu::lair_contact::teleport::motion_is_clear(
+-                observation,
+-                TickWindow { start: tick, end },
+-                &[MovementSegment::new(previous, current)],
+-                work,
+-            )
+-            .map_err(contact_failure)?
+-            {
+-                return Err(RouteFailure::NoRoute);
+-            }
+-            previous = current;
+-        }
+-    }
+-    Ok(())
+-}
+-
+-fn contact_failure(error: ContactEnvelopeError) -> RouteFailure {
+-    match error {
+-        ContactEnvelopeError::WorkExhausted => RouteFailure::WorkExhausted,
+-        ContactEnvelopeError::Capacity => RouteFailure::Capacity,
+-        ContactEnvelopeError::Unsupported | ContactEnvelopeError::InvalidTime => {
+-            RouteFailure::InvalidRequest
+-        }
+-    }
+-}
+-
+--- /dev/null
++++ b/core/src/cpu/experimental/finite_route_teleporter.rs
+@@ -0,0 +1,94 @@
++use crate::cpu::forecast::TickWindow;
++use crate::cpu::lair_contact::{ContactEnvelopeError, MobContactEnvelope};
++use crate::cpu::routing::{RouteCertificate, RouteFailure, RouteStep};
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{MovementSegment, Tick};
++
++pub(super) fn route_is_clear(
++    observation: &Observation,
++    route: &RouteCertificate,
++    steps: &[RouteStep],
++    reveal_bound: bool,
++    work: &mut WorkBudget,
++) -> Result<(), RouteFailure> {
++    let envelope = MobContactEnvelope::new(observation, work).map_err(contact_failure)?;
++    let movement_updates = steps
++        .iter()
++        .filter_map(|step| match step {
++            RouteStep::Move { updates, .. } => Some(*updates),
++            RouteStep::Wait { .. } => None,
++        })
++        .try_fold(0_u8, u8::checked_add)
++        .ok_or(RouteFailure::Capacity)?;
++    let clear = if reveal_bound {
++        crate::cpu::lair_contact::teleport::is_clear_with_reveal_bound(
++            &envelope,
++            observation,
++            route.survive_until(),
++            movement_updates,
++            work,
++        )
++    } else {
++        crate::cpu::lair_contact::teleport::is_clear(
++            &envelope,
++            observation,
++            route.survive_until(),
++            movement_updates,
++            work,
++        )
++    }
++    .map_err(contact_failure)?;
++    if !clear {
++        return Err(RouteFailure::NoRoute);
++    }
++    for first in route.start_window().start.0..route.start_window().end.0 {
++        let lane = route
++            .lane(Tick(first))
++            .ok_or(RouteFailure::InvalidRequest)?;
++        let mut previous = lane
++            .pose_at(route.basis_tick())
++            .ok_or(RouteFailure::InvalidRequest)?
++            .0;
++        let first_tick = route
++            .basis_tick()
++            .0
++            .checked_add(1)
++            .ok_or(RouteFailure::InvalidRequest)?;
++        for value in first_tick..route.survive_until().0 {
++            let tick = Tick(value);
++            let current = lane.pose_at(tick).ok_or(RouteFailure::InvalidRequest)?.0;
++            let end = Tick(value.checked_add(1).ok_or(RouteFailure::InvalidRequest)?);
++            let scan_units = observation
++                .parts()
++                .pickups
++                .len()
++                .checked_add(observation.parts().flames.len())
++                .and_then(|count| u32::try_from(count).ok())
++                .ok_or(RouteFailure::Capacity)?;
++            work.try_take(scan_units)
++                .map_err(|_| RouteFailure::WorkExhausted)?;
++            if !crate::cpu::lair_contact::teleport::motion_is_clear(
++                observation,
++                TickWindow { start: tick, end },
++                &[MovementSegment::new(previous, current)],
++                work,
++            )
++            .map_err(contact_failure)?
++            {
++                return Err(RouteFailure::NoRoute);
++            }
++            previous = current;
++        }
++    }
++    Ok(())
++}
++
++fn contact_failure(error: ContactEnvelopeError) -> RouteFailure {
++    match error {
++        ContactEnvelopeError::WorkExhausted => RouteFailure::WorkExhausted,
++        ContactEnvelopeError::Capacity => RouteFailure::Capacity,
++        ContactEnvelopeError::Unsupported | ContactEnvelopeError::InvalidTime => {
++            RouteFailure::InvalidRequest
++        }
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -12,0 +13 @@
++mod finite_route_teleporter;
+@@ -43 +44 @@
+-    assess_protected_finite_lair_route,
++    assess_protected_finite_lair_route, assess_protected_finite_lair_route_with_reveal_bound,
+--- a/core/src/cpu/lair_contact.rs
++++ b/core/src/cpu/lair_contact.rs
+@@ -56,0 +57,3 @@
++#[cfg(feature = "cpu-experiments")]
++#[path = "lair_contact_teleport_reveal_bound.rs"]
++mod teleport_reveal_bound;
+--- a/core/src/cpu/lair_contact_teleport.rs
++++ b/core/src/cpu/lair_contact_teleport.rs
+@@ -29 +29 @@
+-    is_clear_sources(
++    is_clear_sources_inner(
+@@ -33,0 +34,19 @@
++        EarlyRevealProof::Ordinary,
++        work,
++    )
++}
++
++#[cfg(feature = "cpu-experiments")]
++pub(crate) fn is_clear_with_reveal_bound(
++    envelope: &MobContactEnvelope,
++    observation: &Observation,
++    safe_until: Tick,
++    hold_ticks: u8,
++    work: &mut WorkBudget,
++) -> Result<bool, ContactEnvelopeError> {
++    is_clear_sources_inner(
++        envelope.sources(),
++        observation,
++        safe_until,
++        hold_ticks,
++        EarlyRevealProof::SealedSceneBound,
+@@ -42,0 +62,25 @@
++    work: &mut WorkBudget,
++) -> Result<bool, ContactEnvelopeError> {
++    is_clear_sources_inner(
++        sources,
++        observation,
++        safe_until,
++        hold_ticks,
++        EarlyRevealProof::Ordinary,
++        work,
++    )
++}
++
++#[derive(Clone, Copy)]
++enum EarlyRevealProof {
++    Ordinary,
++    #[cfg(feature = "cpu-experiments")]
++    SealedSceneBound,
++}
++
++fn is_clear_sources_inner(
++    sources: &[super::Source],
++    observation: &Observation,
++    safe_until: Tick,
++    hold_ticks: u8,
++    early_reveal: EarlyRevealProof,
+@@ -64 +108 @@
+-        return early_reveal_is_clear(observation, safe_until);
++        return early_reveal_is_clear_for(early_reveal, observation, safe_until, work);
+@@ -107 +151,22 @@
+-    early_reveal_is_clear(observation, safe_until)
++    early_reveal_is_clear_for(early_reveal, observation, safe_until, work)
++}
++
++fn early_reveal_is_clear_for(
++    proof: EarlyRevealProof,
++    observation: &Observation,
++    safe_until: Tick,
++    work: &mut WorkBudget,
++) -> Result<bool, ContactEnvelopeError> {
++    #[cfg(not(feature = "cpu-experiments"))]
++    let _ = work;
++    let ordinary = early_reveal_is_clear(observation, safe_until)?;
++    if ordinary {
++        return Ok(true);
++    }
++    match proof {
++        EarlyRevealProof::Ordinary => Ok(false),
++        #[cfg(feature = "cpu-experiments")]
++        EarlyRevealProof::SealedSceneBound => {
++            super::teleport_reveal_bound::is_clear(observation, safe_until, work)
++        }
++    }
+--- /dev/null
++++ b/core/src/cpu/lair_contact_teleport_reveal_bound.rs
+@@ -0,0 +1,88 @@
++use crate::cpu::{BombKnowledge, Observation, ObservedActor, ObservedBombTrigger, WorkBudget};
++use crate::game::effects::effective_bomb_fuse_ticks;
++use crate::game::{EffectKind, SpecialWeapon, Tick};
++
++use super::{ContactEnvelopeError, take_work};
++
++/// Proves that no concealed teleporter can become public inside an exclusive route horizon.
++///
++/// With no public flame, oil, or pickup, the post-step observation invariant rules out an
++/// already-pending reveal. A new pending pickup therefore needs a first explosion. Complete
++/// timed-bomb knowledge and visible living inventories bound that explosion even when another
++/// actor places a shortest-fuse bomb on the next tick. Stopwatch pauses can only delay it.
++pub(super) fn is_clear(
++    observation: &Observation,
++    safe_until: Tick,
++    work: &mut WorkBudget,
++) -> Result<bool, ContactEnvelopeError> {
++    let parts = observation.parts();
++    let bombs = match &parts.bombs {
++        BombKnowledge::Visible(bombs) => bombs,
++        BombKnowledge::Unavailable => return Ok(false),
++    };
++    let scans = bombs
++        .len()
++        .checked_add(parts.actors.len())
++        .and_then(|count| count.checked_add(parts.flames.len()))
++        .and_then(|count| count.checked_add(parts.oil.len()))
++        .and_then(|count| count.checked_add(parts.pickups.len()))
++        .ok_or(ContactEnvelopeError::Capacity)?;
++    take_work(work, scans)?;
++
++    if !parts.flames.is_empty() || !parts.oil.is_empty() || !parts.pickups.is_empty() {
++        return Ok(false);
++    }
++    if parts.actors.iter().any(|actor| match actor {
++        ObservedActor::Hidden { alive: true, .. } => true,
++        ObservedActor::Visible(actor) if actor.alive => matches!(
++            actor.weapon,
++            Some(SpecialWeapon::Remote | SpecialWeapon::Landmine)
++        ),
++        ObservedActor::Hidden { alive: false, .. } | ObservedActor::Visible(_) => false,
++    }) {
++        return Ok(false);
++    }
++
++    let mut first_explosion = None;
++    for bomb in bombs {
++        let ObservedBombTrigger::Timed {
++            remaining_ticks, ..
++        } = bomb.trigger
++        else {
++            return Ok(false);
++        };
++        let deadline = parts
++            .tick
++            .0
++            .checked_add(u64::from(remaining_ticks))
++            .map(Tick)
++            .ok_or(ContactEnvelopeError::Capacity)?;
++        first_explosion =
++            Some(first_explosion.map_or(deadline, |current: Tick| current.min(deadline)));
++    }
++
++    let rules = crate::cpu::rules_config(observation).ok_or(ContactEnvelopeError::Unsupported)?;
++    let shortest_fuse = effective_bomb_fuse_ticks(rules.bomb_fuse_ticks(), |kind| {
++        kind == EffectKind::ShortFuse
++    })
++    .ok_or(ContactEnvelopeError::Capacity)?;
++    let fresh_explosion = parts
++        .tick
++        .0
++        .checked_add(1)
++        .and_then(|tick| tick.checked_add(shortest_fuse))
++        .map(Tick)
++        .ok_or(ContactEnvelopeError::Capacity)?;
++    let first_explosion =
++        first_explosion.map_or(fresh_explosion, |current| current.min(fresh_explosion));
++    let first_reveal = first_explosion
++        .0
++        .checked_add(rules.flame_ticks())
++        .map(Tick)
++        .ok_or(ContactEnvelopeError::Capacity)?;
++    Ok(safe_until <= first_reveal)
++}
++
++#[cfg(test)]
++#[path = "lair_contact_teleport_reveal_bound_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/lair_contact_teleport_reveal_bound_tests.rs
+@@ -0,0 +1,68 @@
++use super::*;
++use crate::cpu::routing::tests::{observation, with_bomb};
++use crate::cpu::{BombKnowledge, ObservedActor, ObservedBombTrigger, ObservedPickup};
++use crate::game::{CellId, PickupKind, SpecialWeapon};
++
++fn proves(observation: &Observation, safe_until: u64) -> bool {
++    is_clear(observation, Tick(safe_until), &mut WorkBudget::new(1_024)).unwrap()
++}
++
++#[test]
++fn timed_scene_uses_exclusive_first_reveal_boundary() {
++    let observed = with_bomb(
++        observation(Vec::new(), Vec::new()),
++        ObservedBombTrigger::Timed {
++            remaining_ticks: 10,
++            paused: false,
++        },
++    );
++
++    assert!(proves(&observed, 40));
++    assert!(!proves(&observed, 41));
++}
++
++#[test]
++fn incomplete_or_already_exposed_scene_cannot_use_the_bound() {
++    let mut unknown = observation(Vec::new(), Vec::new()).into_parts();
++    unknown.bombs = BombKnowledge::Unavailable;
++    let unknown = Observation::new(unknown).unwrap();
++    assert!(!proves(&unknown, 40));
++
++    let mut hidden = observation(Vec::new(), Vec::new()).into_parts();
++    let id = hidden.actors[0].id();
++    let seat = hidden.actors[0].seat();
++    hidden.actors[0] = ObservedActor::Hidden {
++        id,
++        seat,
++        alive: true,
++    };
++    let hidden = Observation::new(hidden).unwrap();
++    assert!(!proves(&hidden, 40));
++
++    let exposed = observation(
++        Vec::new(),
++        vec![ObservedPickup {
++            cell: CellId::new(4, 4),
++            kind: PickupKind::Kick,
++        }],
++    );
++    assert!(!proves(&exposed, 40));
++}
++
++#[test]
++fn remote_or_contact_capability_keeps_the_ordinary_veto() {
++    for trigger in [ObservedBombTrigger::Remote, ObservedBombTrigger::Contact] {
++        let observed = with_bomb(observation(Vec::new(), Vec::new()), trigger);
++        assert!(!proves(&observed, 40));
++    }
++
++    for weapon in [SpecialWeapon::Remote, SpecialWeapon::Landmine] {
++        let mut parts = observation(Vec::new(), Vec::new()).into_parts();
++        let ObservedActor::Visible(actor) = &mut parts.actors[0] else {
++            unreachable!()
++        };
++        actor.weapon = Some(weapon);
++        let observed = Observation::new(parts).unwrap();
++        assert!(!proves(&observed, 40));
++    }
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_finite.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_finite.rs
+@@ -6,0 +7 @@
++            assess_protected_finite_lair_route_with_reveal_bound,
+@@ -72,0 +74,27 @@
++    let bounded_reveal = [
++        RouteMode::AllowStationaryAssumptions,
++        RouteMode::CertifiedOnly,
++    ]
++    .map(|mode| {
++        let mut work = WorkBudget::new(WORK_ALLOWANCE);
++        let hazards = forecast(
++            observation,
++            witness.basis.hazard_memory,
++            None,
++            ForecastLimits::default(),
++            &mut work,
++        )
++        .expect("captured bounded-reveal basis forecasts");
++        assert_eq!(legacy_forecast, hazards);
++        let forecast_work = work.spent();
++        let mut hint = hint.clone();
++        hint.mode = mode;
++        let result = assess_protected_finite_lair_route_with_reveal_bound(
++            observation,
++            &hazards,
++            &hint,
++            &mut work,
++        );
++        json!({"mode": format!("{mode:?}"), "forecastWork": forecast_work,
++                "totalWork": work.spent(), "result": result_value(&result)})
++    });
+@@ -86,0 +115 @@
++        "boundedReveal": bounded_reveal,

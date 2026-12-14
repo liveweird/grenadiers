@@ -1,0 +1,207 @@
+--- a/core/src/cpu/experimental/hard70_protected_egress.rs
++++ b/core/src/cpu/experimental/hard70_protected_egress.rs
+@@ -394 +393,0 @@
+-
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -17,0 +18 @@
++    with_hard70_protected_turn_route_witness,
+@@ -19 +20 @@
+-use scope::{enabled, record};
++use scope::{record, south_legs};
+@@ -22 +23 @@
+-    enabled(seat, basis)
++    south_legs(seat, basis).is_some()
+@@ -55 +56 @@
+-    if !enabled(parts.recipient, parts.tick) {
++    let Some(south_legs) = south_legs(parts.recipient, parts.tick) else {
+@@ -57 +58 @@
+-    }
++    };
+@@ -60,0 +62 @@
++        south_legs,
+@@ -71,0 +74 @@
++        south_legs,
+@@ -104,0 +108 @@
++    south_legs: u8,
+@@ -120 +124 @@
+-    let destination = cell
++    let destination_column = cell
+@@ -123 +127,12 @@
+-        .map(|column| CellId::new(column, cell.row))
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    let row_offset = match south_legs {
++        0 => 0,
++        2 => 1,
++        3 => 2,
++        _ => return Err(Hard70ProtectedRouteWitnessFailure::InvalidHint),
++    };
++    let destination_row = cell
++        .row
++        .checked_add(row_offset)
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    let destination = Some(CellId::new(destination_column, destination_row))
+@@ -140,0 +156,17 @@
++    let mut steps = vec![
++        RouteStep::Move {
++            direction: Direction::East,
++            updates: 12,
++        },
++        RouteStep::Move {
++            direction: Direction::East,
++            updates: 12,
++        },
++    ];
++    steps.extend((0..south_legs).map(|_| RouteStep::Move {
++        direction: Direction::South,
++        updates: 12,
++    }));
++    if south_legs < 3 {
++        steps.push(RouteStep::Wait { updates: 1 });
++    }
+@@ -146,11 +178 @@
+-        steps: vec![
+-            RouteStep::Move {
+-                direction: Direction::East,
+-                updates: 12,
+-            },
+-            RouteStep::Move {
+-                direction: Direction::East,
+-                updates: 12,
+-            },
+-            RouteStep::Wait { updates: 1 },
+-        ],
++        steps,
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -19,0 +20 @@
++    pub south_legs: u8,
+@@ -36,0 +38 @@
++    south_legs: u8,
+@@ -56,0 +59,22 @@
++    with_shape(seat, basis, 0, operation)
++}
++
++pub fn with_hard70_protected_turn_route_witness<T>(
++    seat: SeatId,
++    basis: Tick,
++    south_legs: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    assert!(
++        matches!(south_legs, 2 | 3),
++        "turn route needs two or three south legs"
++    );
++    with_shape(seat, basis, south_legs, operation)
++}
++
++fn with_shape<T>(
++    seat: SeatId,
++    basis: Tick,
++    south_legs: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
+@@ -65,0 +90 @@
++            south_legs,
+@@ -76 +101 @@
+-pub(super) fn enabled(seat: SeatId, basis: Tick) -> bool {
++pub(super) fn south_legs(seat: SeatId, basis: Tick) -> Option<u8> {
+@@ -81 +106,2 @@
+-            .is_some_and(|active| active.seat == seat && active.basis == basis)
++            .filter(|active| active.seat == seat && active.basis == basis)
++            .map(|active| active.south_legs)
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -54,0 +55 @@
++    with_hard70_protected_turn_route_witness,
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -30,0 +31,2 @@
++#[path = "current_mob_protected_turn_trial.rs"]
++mod protected_turn_trial;
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
+@@ -109 +109 @@
+-fn route_value(summary: &Hard70ProtectedRouteWitnessSummary) -> Value {
++pub(super) fn route_value(summary: &Hard70ProtectedRouteWitnessSummary) -> Value {
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -0,0 +1,78 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        with_hard70_protected_egress, with_hard70_protected_route_witness,
++        with_hard70_protected_turn_route_witness,
++    },
++    game::{SeatId, Tick},
++};
++use serde_json::json;
++
++use super::{
++    assert_faithful_replay, capture, eliminated_at, projection_value, protected_route_trial,
++};
++
++const BASIS: Tick = Tick(1_716);
++const LAST: u64 = 2_100;
++
++#[test]
++#[ignore = "opt-in protected route comparison with two southward continuations"]
++fn selected_current_mob_map29_protected_turn_trials() {
++    let ((pulses, pulse_projection), _) =
++        with_hard70_protected_egress(Some(SeatId::Four), || capture(LAST, false));
++    assert_faithful_replay(&pulses);
++    assert_eq!(eliminated_at(&pulse_projection), Some(1_744));
++
++    let (((control, baseline), _), old_route) =
++        with_hard70_protected_route_witness(SeatId::Four, BASIS, || {
++            with_hard70_protected_egress(Some(SeatId::Four), || capture(LAST, false))
++        });
++    assert_faithful_replay(&control);
++    assert_eq!(eliminated_at(&baseline), Some(1_764));
++    assert_eq!(old_route.selected, 1);
++
++    let candidates: Vec<_> = [2, 3]
++        .into_iter()
++        .map(|south_legs| {
++            let (((evidence, attempted), _), route) =
++                with_hard70_protected_turn_route_witness(SeatId::Four, BASIS, south_legs, || {
++                    with_hard70_protected_egress(Some(SeatId::Four), || capture(LAST, false))
++                });
++            assert_faithful_replay(&evidence);
++            assert_eq!(route.attempted, 1, "missing common route basis");
++            let common_prefix = |steps: &[serde_json::Value]| {
++                steps
++                    .iter()
++                    .take_while(|step| {
++                        step["preOperationLifecycleTick"]
++                            .as_u64()
++                            .is_some_and(|tick| tick < BASIS.0)
++                    })
++                    .cloned()
++                    .collect::<Vec<_>>()
++            };
++            assert_eq!(
++                common_prefix(&attempted.actions),
++                common_prefix(&baseline.actions)
++            );
++            json!({
++                "southLegs": south_legs,
++                "routeWitness": protected_route_trial::route_value(&route),
++                "changedAcceptedInputsVsEast": attempted.actions != baseline.actions,
++                "changedTerminalVsEast": attempted.terminal != baseline.terminal,
++                "changedAcceptedInputsVsPulses": attempted.actions != pulse_projection.actions,
++                "changedTerminalVsPulses": attempted.terminal != pulse_projection.terminal,
++                "projection": projection_value(attempted, evidence),
++            })
++        })
++        .collect();
++
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_MAP29_PROTECTED_TURN={}",
++        json!({
++            "eastControl": projection_value(baseline, control),
++            "pulseControl": projection_value(pulse_projection, pulses),
++            "candidates": candidates,
++            "scopeBoundary": "test-only strict paid route via ordinary owner; no direct actions",
++        })
++    );
++}

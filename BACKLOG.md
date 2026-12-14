@@ -54,8 +54,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     replay identically, with no qualifying pickup crossings. Separate urgent
     retreat from general pickup traversal. The [live terminal trace](docs/history/cpu-current-default-terminal-2026-12-14.md)
     finds exact mob overlap in ten of 16 CPU eliminations. Seat Two repeatedly
-    accepts Stop while mobs close in. Trace the native worker's movement
-    certificates in Map 67 and Map 41.
+    accepts Stop while mobs close in. The [native worker audit](docs/history/cpu-current-mob-stop-basis-2026-12-14.md)
+    finds swept and stopped mob contact failures in Map 67 and a teleporter
+    candidate-pair rejection in Map 41. Compare shorter admission windows
+    with the existing stopped-safety guarantees intact.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

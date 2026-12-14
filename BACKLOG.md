@@ -123,8 +123,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     defers Seat One's first plants and preserves the same outcomes.
     The [terminal audit](docs/history/cpu-map37-frontier-loss-2026-12-14.md)
     finds a later visible Hard70 bomb whose fuse expires beyond the
-    retained escape's safety window. Test the full fuse and an
-    earlier recovery at the first public observation of that bomb.
+    retained escape's safety window. The [full-fuse probe](docs/history/cpu-map37-future-fuse-2026-12-14.md)
+    rejects the existing route and completes a South–West recovery
+    under the visible hazard model. Check paid adoption and actual
+    survival in the native replay.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

@@ -59,8 +59,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     candidate-pair rejection in Map 41. The [window probe](docs/history/cpu-current-mob-window-probe-2026-12-14.md)
     certifies a short escape before the Map 41 reveal and finds early lateral
     moves in Map 67. The [native escape trials](docs/history/cpu-current-mob-escape-trials-2026-12-14.md)
-    confirm the moves execute but still end in mob contact. Trace the corridor
-    approach and test earlier routes that can reach another exit.
+    confirm the moves execute but still end in mob contact. The
+    [earlier corridor trial](docs/history/cpu-current-mob-early-egress-2026-12-14.md)
+    gets Seat Two out of the original Map 41 pursuit with ordinary East leases
+    starting at 837. Starting at 849 is too late. Test when public pursuit geometry
+    can select the earlier move and screen the impact on the other live cases.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

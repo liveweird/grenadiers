@@ -38,9 +38,11 @@ after the [lost-win audit fixture](cpu-route-lost-wins-2026-12-14.md#reproductio
 Build the core and server library tests with Rust 1.99.1 and
 `cpu-experiments`. Run
 `selected_map29_short_combat_move_native --ignored --nocapture`.
-The selector pins both seed pairs, the first changed input, the work
-charge and the accepted-input replay. All 212 core CPU experiment tests
-passed. Local evidence is under `target/cpu-map29-short-combat/`.
+The selector checks both control fingerprints, both first changed
+inputs and both exact accepted-input replays. It pins the trial
+fingerprint and exact work charge for seed 101. Seed 211 reproduces
+them in the recorded run. All 212 core CPU experiment tests passed.
+Local evidence is under `target/cpu-map29-short-combat/`.
 
 | Local evidence | SHA-256 |
 | --- | --- |

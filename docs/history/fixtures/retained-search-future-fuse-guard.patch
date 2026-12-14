@@ -1,0 +1,879 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/future_fuse_recovery.rs
+@@ -0,0 +1,27 @@
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan};
++
++pub(super) fn search(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<Completed, NoPlan> {
++    let goal = StrategicGoal::select(observation, scene, work)?;
++    let scenario = super::renewal_scenario::continuation_scenario(observation, scene, work)?;
++    super::foreign_recovery::search_scenario(
++        observation,
++        scene,
++        &scenario,
++        execution,
++        goal,
++        work,
++        diagnostics,
++    )
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/future_fuse_retained_guard.rs
+@@ -0,0 +1,380 @@
++use std::cell::{Cell, RefCell};
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{CellId, EntityId, Tick};
++
++use super::evaluation::Completed;
++use super::future_fuse_retained_guard_support::{
++    Threat, TriggerKey, admit, base_eligible, proof_limit,
++};
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
++
++const MAX_CHECKPOINTS: usize = 256;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FutureFuseRetainedGuardOutcome {
++    Selected,
++    Duplicate,
++    ExtendedAccepted,
++    ExtendedUnsupported,
++    ExtendedWorkExhausted,
++    RecoveryNoCandidate,
++    RecoveryUnsupported,
++    RecoveryWorkExhausted,
++    InvalidReplacement,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FutureFuseRetainedProofOutcome {
++    Completed,
++    NoCompletedCandidate,
++    WorkExhausted,
++    Unsupported,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FutureFuseRetainedGuardWitness {
++    pub execution_tick: Tick,
++    pub observed_tick: Tick,
++    pub own_bomb: EntityId,
++    pub rival_bomb: EntityId,
++    pub own_bomb_cell: CellId,
++    pub rival_bomb_cell: CellId,
++    pub rival_range: u16,
++    pub old_retire_at: Tick,
++    pub latest_retire_at: Tick,
++    pub work_spent: u32,
++    pub extended_outcome: FutureFuseRetainedProofOutcome,
++    pub recovery_outcome: FutureFuseRetainedProofOutcome,
++    pub original_selected: Option<SelectedProgramDiagnostic>,
++    pub replacement_selected: Option<SelectedProgramDiagnostic>,
++    pub outcome: FutureFuseRetainedGuardOutcome,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct FutureFuseRetainedGuardSummary {
++    pub examined: u64,
++    pub eligible: u64,
++    pub duplicate_skips: u64,
++    pub attempts: u64,
++    pub selected: u64,
++    pub work_spent: u64,
++    pub work_exhausted: u64,
++    pub extended_accepted: u64,
++    pub extended_rejected: u64,
++    pub recovery_completed: u64,
++    pub overflowed: bool,
++    pub checkpoints: Vec<FutureFuseRetainedGuardWitness>,
++}
++
++#[derive(Default)]
++struct State {
++    summary: FutureFuseRetainedGuardSummary,
++    seen: Vec<TriggerKey>,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_future_fuse_retained_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FutureFuseRetainedGuardSummary) {
++    ENABLED.with(|enabled| {
++        assert!(!enabled.replace(true), "future-fuse guard cannot nest");
++    });
++    STATE.with(|state| *state.borrow_mut() = State::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary.clone());
++    drop(guard);
++    (result, summary)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    ordinary: (Result<Proposal, NoPlan>, EscapeContinuation, bool),
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> (Result<Proposal, NoPlan>, EscapeContinuation, bool) {
++    if !ENABLED.with(Cell::get) || !base_eligible(scene, active, execution, ordinary) {
++        return ordinary;
++    }
++    update(|summary| summary.examined = summary.examined.saturating_add(1));
++    let original_proposal = ordinary.0.expect("eligible renewal is accepted");
++    let mut paid = WorkBudget::new(proof_limit(work.remaining()));
++    let threat = match admit(observation, scene, active, &mut paid) {
++        Ok(Some(threat)) => threat,
++        Ok(None) | Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
++            charge(work, paid.spent());
++            add_work(paid.spent());
++            return ordinary;
++        }
++        Err(NoPlan::NoCompletedCandidate) => return ordinary,
++        Err(NoPlan::WorkExhausted) => {
++            charge(work, paid.spent());
++            add_work(paid.spent());
++            update(|summary| summary.work_exhausted = summary.work_exhausted.saturating_add(1));
++            return ordinary;
++        }
++    };
++    update(|summary| summary.eligible = summary.eligible.saturating_add(1));
++    if duplicate(&threat.key) {
++        charge(work, paid.spent());
++        add_work(paid.spent());
++        update(|summary| summary.duplicate_skips = summary.duplicate_skips.saturating_add(1));
++        push(witness(
++            observation,
++            execution,
++            active,
++            &threat,
++            paid.spent(),
++            original_proposal,
++            FutureFuseRetainedGuardOutcome::Duplicate,
++        ));
++        return ordinary;
++    }
++    update(|summary| summary.attempts = summary.attempts.saturating_add(1));
++    let mut extended = active;
++    extended.retire_at = threat.latest_retire_at;
++    let mut extended_diagnostics = Diagnostics::default();
++    let extended_result = super::recovery::prove_continuation(
++        observation,
++        scene,
++        extended,
++        execution,
++        &mut paid,
++        &mut extended_diagnostics,
++        None,
++    );
++    merge(diagnostics, extended_diagnostics);
++    if extended_result != Err(NoPlan::NoCompletedCandidate) {
++        let outcome = extended_failure(&extended_result);
++        let mut row = witness(
++            observation,
++            execution,
++            active,
++            &threat,
++            paid.spent(),
++            original_proposal,
++            outcome,
++        );
++        row.extended_outcome = proof_outcome(&extended_result);
++        if outcome == FutureFuseRetainedGuardOutcome::ExtendedWorkExhausted {
++            forget(&threat.key);
++        }
++        finish_paid(work, paid, &row, false);
++        return ordinary;
++    }
++    update(|summary| summary.extended_rejected = summary.extended_rejected.saturating_add(1));
++    let mut recovery_diagnostics = Diagnostics::default();
++    let recovery = super::future_fuse_recovery::search(
++        observation,
++        scene,
++        execution,
++        &mut paid,
++        &mut recovery_diagnostics,
++    );
++    merge(diagnostics, recovery_diagnostics);
++    let mut row = witness(
++        observation,
++        execution,
++        active,
++        &threat,
++        paid.spent(),
++        original_proposal,
++        FutureFuseRetainedGuardOutcome::RecoveryNoCandidate,
++    );
++    row.extended_outcome = FutureFuseRetainedProofOutcome::NoCompletedCandidate;
++    row.recovery_outcome = proof_outcome(&recovery);
++    let candidate = match recovery {
++        Ok(candidate) => {
++            update(|summary| {
++                summary.recovery_completed = summary.recovery_completed.saturating_add(1)
++            });
++            candidate
++        }
++        Err(error) => {
++            row.outcome = recovery_failure(error);
++            if row.outcome == FutureFuseRetainedGuardOutcome::RecoveryWorkExhausted {
++                forget(&threat.key);
++            }
++            finish_paid(work, paid, &row, false);
++            return ordinary;
++        }
++    };
++    row.replacement_selected = Some(candidate.selected);
++    let Some(continuation) = valid_replacement(candidate, active, &threat, execution) else {
++        row.outcome = FutureFuseRetainedGuardOutcome::InvalidReplacement;
++        finish_paid(work, paid, &row, false);
++        return ordinary;
++    };
++    row.outcome = FutureFuseRetainedGuardOutcome::Selected;
++    finish_paid(work, paid, &row, true);
++    (Ok(candidate.proposal), continuation, true)
++}
++
++fn valid_replacement(
++    candidate: Completed,
++    active: EscapeContinuation,
++    threat: &Threat,
++    execution: Tick,
++) -> Option<EscapeContinuation> {
++    let continuation = candidate.continuation?;
++    (candidate.proposal.intent.manual.is_none()
++        && candidate.proposal.hold_ticks == 3
++        && continuation.started_at == execution
++        && continuation.retire_at >= threat.latest_retire_at
++        && continuation.owner == active.owner
++        && continuation.bomb_cell == active.bomb_cell
++        && continuation.bomb_range == active.bomb_range
++        && continuation.placed_at == active.placed_at
++        && continuation.observed_bomb == Some(threat.own_bomb))
++    .then_some(continuation)
++}
++
++fn witness(
++    observation: &Observation,
++    execution: Tick,
++    active: EscapeContinuation,
++    threat: &Threat,
++    work_spent: u32,
++    original: Proposal,
++    outcome: FutureFuseRetainedGuardOutcome,
++) -> FutureFuseRetainedGuardWitness {
++    FutureFuseRetainedGuardWitness {
++        execution_tick: execution,
++        observed_tick: observation.parts().tick,
++        own_bomb: threat.own_bomb,
++        rival_bomb: threat.rival_bomb,
++        own_bomb_cell: threat.own_cell,
++        rival_bomb_cell: threat.rival_cell,
++        rival_range: threat.rival_range,
++        old_retire_at: active.retire_at,
++        latest_retire_at: threat.latest_retire_at,
++        work_spent,
++        extended_outcome: FutureFuseRetainedProofOutcome::Unsupported,
++        recovery_outcome: FutureFuseRetainedProofOutcome::Unsupported,
++        original_selected: Some(SelectedProgramDiagnostic::retained(original, active, None)),
++        replacement_selected: None,
++        outcome,
++    }
++}
++
++fn finish_paid(
++    work: &mut WorkBudget,
++    paid: WorkBudget,
++    row: &FutureFuseRetainedGuardWitness,
++    selected: bool,
++) {
++    charge(work, paid.spent());
++    add_work(paid.spent());
++    update(|summary| {
++        summary.selected = summary.selected.saturating_add(u64::from(selected));
++        summary.work_exhausted = summary.work_exhausted.saturating_add(u64::from(matches!(
++            row.outcome,
++            FutureFuseRetainedGuardOutcome::ExtendedWorkExhausted
++                | FutureFuseRetainedGuardOutcome::RecoveryWorkExhausted
++        )));
++        summary.extended_accepted = summary.extended_accepted.saturating_add(u64::from(
++            row.outcome == FutureFuseRetainedGuardOutcome::ExtendedAccepted,
++        ));
++    });
++    push(*row);
++}
++
++fn duplicate(key: &TriggerKey) -> bool {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        if state.seen.contains(key) {
++            true
++        } else {
++            state.seen.push(key.clone());
++            false
++        }
++    })
++}
++
++fn forget(key: &TriggerKey) {
++    STATE.with(|state| state.borrow_mut().seen.retain(|seen| seen != key));
++}
++
++fn push(row: FutureFuseRetainedGuardWitness) {
++    update(|summary| {
++        if summary.checkpoints.len() == MAX_CHECKPOINTS {
++            summary.overflowed = true;
++        } else {
++            summary.checkpoints.push(row);
++        }
++    });
++}
++
++fn update(operation: impl FnOnce(&mut FutureFuseRetainedGuardSummary)) {
++    STATE.with(|state| operation(&mut state.borrow_mut().summary));
++}
++
++fn charge(work: &mut WorkBudget, spent: u32) {
++    work.try_take(spent)
++        .expect("guard sub-budget is capped by remaining decision work");
++}
++
++fn add_work(spent: u32) {
++    update(|summary| summary.work_spent = summary.work_spent.saturating_add(u64::from(spent)));
++}
++
++fn merge(target: &mut Diagnostics, added: Diagnostics) {
++    target.model_updates = target.model_updates.saturating_add(added.model_updates);
++    target.completed_candidates = target
++        .completed_candidates
++        .saturating_add(added.completed_candidates);
++    target.unsupported_branches = target
++        .unsupported_branches
++        .saturating_add(added.unsupported_branches);
++    target.score_exhaustions = target
++        .score_exhaustions
++        .saturating_add(added.score_exhaustions);
++}
++
++fn extended_failure<T>(result: &Result<T, NoPlan>) -> FutureFuseRetainedGuardOutcome {
++    match result {
++        Ok(_) => FutureFuseRetainedGuardOutcome::ExtendedAccepted,
++        Err(NoPlan::WorkExhausted) => FutureFuseRetainedGuardOutcome::ExtendedWorkExhausted,
++        Err(_) => FutureFuseRetainedGuardOutcome::ExtendedUnsupported,
++    }
++}
++
++fn recovery_failure(error: NoPlan) -> FutureFuseRetainedGuardOutcome {
++    match error {
++        NoPlan::NoCompletedCandidate => FutureFuseRetainedGuardOutcome::RecoveryNoCandidate,
++        NoPlan::WorkExhausted => FutureFuseRetainedGuardOutcome::RecoveryWorkExhausted,
++        NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop => {
++            FutureFuseRetainedGuardOutcome::RecoveryUnsupported
++        }
++    }
++}
++
++fn proof_outcome<T>(result: &Result<T, NoPlan>) -> FutureFuseRetainedProofOutcome {
++    match result {
++        Ok(_) => FutureFuseRetainedProofOutcome::Completed,
++        Err(NoPlan::NoCompletedCandidate) => FutureFuseRetainedProofOutcome::NoCompletedCandidate,
++        Err(NoPlan::WorkExhausted) => FutureFuseRetainedProofOutcome::WorkExhausted,
++        Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
++            FutureFuseRetainedProofOutcome::Unsupported
++        }
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/future_fuse_retained_guard_support.rs
+@@ -0,0 +1,220 @@
++use crate::cpu::{
++    BombKnowledge, MemoryKey, Observation, ObservedBomb, ObservedBombTrigger, WorkBudget,
++};
++use crate::game::{BlastKind, CellId, EntityId, Tick};
++
++use super::scene::TacticalScene;
++use super::{EscapeContinuation, NoPlan, Proposal};
++
++const MAX_GUARD_WORK: u32 = 48_000;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub(super) struct BombRevision {
++    id: EntityId,
++    owner: EntityId,
++    cell: CellId,
++    range: u16,
++    detonate_at: Tick,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) struct TriggerKey {
++    pub(super) memory: MemoryKey,
++    pub(super) own_bomb: EntityId,
++    pub(super) rival_bomb: EntityId,
++    pub(super) latest_retire_at: Tick,
++    pub(super) route_cell: CellId,
++    pub(super) bombs: Vec<BombRevision>,
++}
++
++#[derive(Clone)]
++pub(super) struct Threat {
++    pub(super) key: TriggerKey,
++    pub(super) own_bomb: EntityId,
++    pub(super) rival_bomb: EntityId,
++    pub(super) own_cell: CellId,
++    pub(super) rival_cell: CellId,
++    pub(super) rival_range: u16,
++    pub(super) latest_retire_at: Tick,
++}
++
++pub(super) fn base_eligible(
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    ordinary: (Result<Proposal, NoPlan>, EscapeContinuation, bool),
++) -> bool {
++    active.owner == scene.own.id
++        && active.placed_at == active.started_at
++        && execution > active.started_at
++        && execution < active.retire_at
++        && !ordinary.2
++        && ordinary.1 == active
++        && ordinary
++            .0
++            .is_ok_and(|proposal| proposal.intent.manual.is_none())
++}
++
++pub(super) fn admit(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    work: &mut WorkBudget,
++) -> Result<Option<Threat>, NoPlan> {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return Err(NoPlan::UnsupportedScene);
++    };
++    take(work, 1)?;
++    let flame_ticks = crate::cpu::rules_config(observation)
++        .ok_or(NoPlan::UnsupportedScene)?
++        .flame_ticks();
++    let current = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
++    let mut own = None;
++    let mut rival = None;
++    let mut latest_retire_at = None;
++    let mut revisions = Vec::with_capacity(bombs.len());
++    for bomb in bombs {
++        take(work, 1)?;
++        if !standard_timer(bomb) {
++            return Err(NoPlan::UnsupportedScene);
++        }
++        let detonate_at =
++            detonation(observation.parts().tick, bomb).ok_or(NoPlan::UnsupportedScene)?;
++        let retire_at = Tick(
++            detonate_at
++                .0
++                .checked_add(flame_ticks)
++                .ok_or(NoPlan::UnsupportedScene)?,
++        );
++        insert_revision(
++            &mut revisions,
++            BombRevision {
++                id: bomb.id,
++                owner: bomb.owner,
++                cell: bomb.cell,
++                range: bomb.range,
++                detonate_at,
++            },
++            work,
++        )?;
++        latest_retire_at =
++            Some(latest_retire_at.map_or(retire_at, |latest: Tick| latest.max(retire_at)));
++        if matches_identity(active, bomb) {
++            if own.replace(*bomb).is_some() {
++                return Err(NoPlan::UnsupportedScene);
++            }
++        }
++        if rival.is_none()
++            && bomb.owner != scene.own.id
++            && bomb.placed_at > active.started_at
++            && retire_at > active.retire_at
++            && axis_threat(current, bomb.cell, bomb.range)
++        {
++            rival = Some(*bomb);
++        }
++    }
++    let own = own.ok_or(NoPlan::UnsupportedScene)?;
++    let Some(rival) = rival else { return Ok(None) };
++    let mut latest_retire_at = latest_retire_at.ok_or(NoPlan::UnsupportedScene)?;
++    for flame in &observation.parts().flames {
++        take(work, 1)?;
++        let expiry = observation
++            .parts()
++            .tick
++            .0
++            .checked_add(u64::from(flame.remaining_ticks))
++            .map(Tick)
++            .ok_or(NoPlan::UnsupportedScene)?;
++        latest_retire_at = latest_retire_at.max(expiry);
++    }
++    Ok(Some(Threat {
++        key: TriggerKey {
++            memory: MemoryKey {
++                world: observation.parts().world,
++                cpu_seat: observation.parts().recipient,
++            },
++            own_bomb: own.id,
++            rival_bomb: rival.id,
++            latest_retire_at,
++            route_cell: current,
++            bombs: revisions,
++        },
++        own_bomb: own.id,
++        rival_bomb: rival.id,
++        own_cell: own.cell,
++        rival_cell: rival.cell,
++        rival_range: rival.range,
++        latest_retire_at,
++    }))
++}
++
++pub(super) const fn proof_limit(remaining: u32) -> u32 {
++    if remaining < MAX_GUARD_WORK {
++        remaining
++    } else {
++        MAX_GUARD_WORK
++    }
++}
++
++pub(super) fn matches_identity(active: EscapeContinuation, bomb: &ObservedBomb) -> bool {
++    active.observed_bomb.is_none_or(|id| id == bomb.id)
++        && bomb.owner == active.owner
++        && bomb.cell == active.bomb_cell
++        && bomb.range == active.bomb_range
++        && bomb.placed_at == active.placed_at
++        && standard_timer(bomb)
++}
++
++fn standard_timer(bomb: &ObservedBomb) -> bool {
++    bomb.blast == BlastKind::Standard
++        && matches!(
++            bomb.trigger,
++            ObservedBombTrigger::Timed {
++                remaining_ticks: 1..,
++                paused: false
++            }
++        )
++}
++
++fn detonation(observed: Tick, bomb: &ObservedBomb) -> Option<Tick> {
++    let ObservedBombTrigger::Timed {
++        remaining_ticks, ..
++    } = bomb.trigger
++    else {
++        return None;
++    };
++    observed.0.checked_add(u64::from(remaining_ticks)).map(Tick)
++}
++
++fn insert_revision(
++    revisions: &mut Vec<BombRevision>,
++    revision: BombRevision,
++    work: &mut WorkBudget,
++) -> Result<(), NoPlan> {
++    let mut index = revisions.len();
++    while index != 0 {
++        take(work, 1)?;
++        if revisions[index - 1] <= revision {
++            break;
++        }
++        index -= 1;
++    }
++    for _ in index..revisions.len() {
++        take(work, 1)?;
++    }
++    revisions.insert(index, revision);
++    Ok(())
++}
++
++fn axis_threat(route: CellId, bomb: CellId, range: u16) -> bool {
++    (route.column == bomb.column && route.row.abs_diff(bomb.row) <= range)
++        || (route.row == bomb.row && route.column.abs_diff(bomb.column) <= range)
++}
++
++fn take(work: &mut WorkBudget, units: u32) -> Result<(), NoPlan> {
++    work.try_take(units).map_err(|_| NoPlan::WorkExhausted)
++}
++
++#[cfg(test)]
++#[path = "future_fuse_retained_guard_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/experimental/future_fuse_retained_guard_tests.rs
+@@ -0,0 +1,107 @@
++use super::super::EscapeContinuation;
++use super::{BombRevision, TriggerKey, axis_threat, matches_identity, proof_limit};
++use crate::cpu::{MemoryKey, ObservedBomb, ObservedBombTrigger, UnknownBombFacts, WorldId};
++use crate::game::{BlastKind, CellId, Direction, EntityId, SeatId, SpeedLevel, Tick};
++
++#[test]
++fn axis_threat_is_rotation_symmetric_and_rejects_diagonals() {
++    let center = CellId::new(8, 8);
++    assert!(axis_threat(center, CellId::new(8, 5), 3));
++    assert!(axis_threat(center, CellId::new(11, 8), 3));
++    assert!(axis_threat(center, CellId::new(8, 11), 3));
++    assert!(axis_threat(center, CellId::new(5, 8), 3));
++    assert!(!axis_threat(center, CellId::new(9, 9), 3));
++    assert!(!axis_threat(center, CellId::new(8, 4), 3));
++}
++
++#[test]
++fn proof_budget_is_bounded_by_parent_and_guard_caps() {
++    assert_eq!(proof_limit(0), 0);
++    assert_eq!(proof_limit(34_695), 34_695);
++    assert_eq!(proof_limit(58_570), 48_000);
++    assert_eq!(proof_limit(u32::MAX), 48_000);
++}
++
++#[test]
++fn dedup_revision_changes_for_second_bomb_even_when_horizon_does_not() {
++    let key = |second_cell| TriggerKey {
++        memory: MemoryKey {
++            world: WorldId {
++                room_instance: 4,
++                physical_round: 2,
++            },
++            cpu_seat: SeatId::One,
++        },
++        own_bomb: EntityId(31),
++        rival_bomb: EntityId(44),
++        latest_retire_at: Tick(5_035),
++        route_cell: CellId::new(11, 6),
++        bombs: vec![
++            BombRevision {
++                id: EntityId(31),
++                owner: EntityId(1),
++                cell: CellId::new(12, 7),
++                range: 3,
++                detonate_at: Tick(4_951),
++            },
++            BombRevision {
++                id: EntityId(44),
++                owner: EntityId(2),
++                cell: second_cell,
++                range: 3,
++                detonate_at: Tick(5_005),
++            },
++        ],
++    };
++    let original = key(CellId::new(11, 9));
++    assert_ne!(original, key(CellId::new(10, 9)));
++    let mut added = original.clone();
++    added.bombs.push(BombRevision {
++        id: EntityId(45),
++        owner: EntityId(2),
++        cell: CellId::new(9, 6),
++        range: 2,
++        detonate_at: Tick(4_990),
++    });
++    assert_eq!(added.latest_retire_at, original.latest_retire_at);
++    assert_ne!(added, original);
++}
++
++#[test]
++fn active_own_bomb_identity_requires_every_public_anchor_field() {
++    let active = EscapeContinuation {
++        owner: EntityId(1),
++        bomb_cell: CellId::new(12, 7),
++        bomb_range: 3,
++        placed_at: Tick(4_771),
++        started_at: Tick(4_771),
++        root: Direction::North,
++        turn: Direction::North,
++        switch_at: Tick(4_831),
++        end_at: Tick(4_831),
++        retire_at: Tick(4_993),
++        expected_detonation: None,
++        observed_bomb: Some(EntityId(31)),
++        speed: SpeedLevel::Base,
++        initial_residual: 0,
++    };
++    let mut bomb = ObservedBomb {
++        id: EntityId(31),
++        placed_at: Tick(4_771),
++        cell: CellId::new(12, 7),
++        owner: EntityId(1),
++        range: 3,
++        trigger: ObservedBombTrigger::Timed {
++            remaining_ticks: 124,
++            paused: false,
++        },
++        blast: BlastKind::Standard,
++        unknown: UnknownBombFacts::ALL,
++    };
++    assert!(matches_identity(active, &bomb));
++    bomb.cell = CellId::new(11, 7);
++    assert!(!matches_identity(active, &bomb));
++    bomb.cell = active.bomb_cell;
++    bomb.id = EntityId(32);
++    assert!(!matches_identity(active, &bomb));
++}
+--- a/core/src/cpu/experimental/junction_recovery.rs
++++ b/core/src/cpu/experimental/junction_recovery.rs
+@@ -86,0 +87,12 @@
++    let guarded = super::future_fuse_retained_guard::replace(
++        observation,
++        scene,
++        active,
++        execution,
++        original,
++        work,
++        diagnostics,
++    );
++    if guarded.2 {
++        return guarded;
++    }
+--- a/core/src/cpu/experimental/map37_future_fuse_probe.rs
++++ b/core/src/cpu/experimental/map37_future_fuse_probe.rs
+@@ -9 +8,0 @@
+-use super::navigation::StrategicGoal;
+@@ -141 +140 @@
+-    let recovery_result = recovery(
++    let recovery_result = super::future_fuse_recovery::search(
+@@ -246,20 +244,0 @@
+-fn recovery(
+-    observation: &Observation,
+-    scene: &TacticalScene,
+-    execution: Tick,
+-    work: &mut WorkBudget,
+-    diagnostics: &mut Diagnostics,
+-) -> Result<Completed, NoPlan> {
+-    let goal = StrategicGoal::select(observation, scene, work)?;
+-    let scenario = super::renewal_scenario::continuation_scenario(observation, scene, work)?;
+-    super::foreign_recovery::search_scenario(
+-        observation,
+-        scene,
+-        &scenario,
+-        execution,
+-        goal,
+-        work,
+-        diagnostics,
+-    )
+-}
+-
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -29,0 +30,3 @@
++mod future_fuse_recovery;
++pub mod future_fuse_retained_guard;
++mod future_fuse_retained_guard_support;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
+@@ -12,0 +13,3 @@
++
++#[path = "cpu_challenger_league_future_fuse_guard_development.rs"]
++mod future_fuse_guard;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_future_fuse_guard_development.rs
+@@ -0,0 +1,75 @@
++use grenadiers_core::cpu::experimental::{
++    future_fuse_retained_guard::with_future_fuse_retained_guard,
++    with_quiet_frontier_escape_development,
++};
++use serde_json::json;
++
++use super::{
++    assert_combined_ordinary, capture_combined, combined_report, move_progress_development_tests,
++};
++
++macro_rules! future_fuse_map_test {
++    ($name:ident, $map:literal) => {
++        #[test]
++        #[ignore = "opt-in future-fuse retained guard 96-case development shard"]
++        fn $name() {
++            screen_map($map);
++        }
++    };
++}
++
++future_fuse_map_test!(selected_future_fuse_guard_development_map11, 11);
++future_fuse_map_test!(selected_future_fuse_guard_development_map17, 17);
++future_fuse_map_test!(selected_future_fuse_guard_development_map23, 23);
++future_fuse_map_test!(selected_future_fuse_guard_development_map29, 29);
++future_fuse_map_test!(selected_future_fuse_guard_development_map31, 31);
++future_fuse_map_test!(selected_future_fuse_guard_development_map37, 37);
++future_fuse_map_test!(selected_future_fuse_guard_development_map41, 41);
++future_fuse_map_test!(selected_future_fuse_guard_development_map43, 43);
++
++fn screen_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, |case| {
++        let ((captured, frontier), guard) = with_future_fuse_retained_guard(|| {
++            with_quiet_frontier_escape_development(|| capture_combined(case))
++        });
++        let mut report = combined_report(&captured);
++        report["quietFrontier"] = json!({
++            "eligible": frontier.eligible,
++            "attempted": frontier.attempted,
++            "selected": frontier.selected,
++            "work": frontier.work_spent,
++            "exhausted": frontier.work_exhausted,
++            "first": frontier.first.map(|row| format!("{row:?}")),
++        });
++        report["futureFuse"] = json!({
++            "examined": guard.examined,
++            "eligible": guard.eligible,
++            "duplicateSkips": guard.duplicate_skips,
++            "attempts": guard.attempts,
++            "selected": guard.selected,
++            "work": guard.work_spent,
++            "exhausted": guard.work_exhausted,
++            "extendedAccepted": guard.extended_accepted,
++            "extendedRejected": guard.extended_rejected,
++            "recoveryCompleted": guard.recovery_completed,
++            "checkpoints": guard.checkpoints.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>(),
++            "overflowed": guard.overflowed,
++        });
++        println!("GRENADIERS_CPU_FUTURE_FUSE_GUARD_DEVELOPMENT={report}");
++        assert_combined_ordinary(&captured);
++        let base = &captured.base.report;
++        let focal = usize::from(base.focal_seat == "two");
++        let layered_work = captured.base.route.work
++            + captured.base.junction.work
++            + captured.base.escape.charged_work
++            + captured.risk.work
++            + frontier.work_spent
++            + guard.work_spent;
++        assert!(layered_work <= base.sides[focal].controller_work.unwrap());
++        assert!(guard.eligible <= guard.examined);
++        assert!(guard.selected <= guard.recovery_completed);
++        assert!(guard.recovery_completed <= guard.extended_rejected);
++        assert!(guard.extended_accepted + guard.extended_rejected <= guard.attempts);
++        assert!(guard.attempts + guard.duplicate_skips <= guard.eligible);
++    });
++}

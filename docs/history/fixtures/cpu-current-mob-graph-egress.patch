@@ -1,0 +1,1293 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/mob_graph_geometry.rs
+@@ -0,0 +1,333 @@
++use std::collections::{BTreeSet, VecDeque};
++
++use crate::cpu::{BombKnowledge, Observation, VisibleActor, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, Position, Terrain};
++
++#[path = "mob_graph_geometry_primitives.rs"]
++mod primitives;
++use primitives::*;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct GraphWaypoint {
++    pub direction: Direction,
++    pub cell: CellId,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct GraphPursuit {
++    pub waypoint: GraphWaypoint,
++    pub mob: EntityId,
++}
++
++/// Finds a straight alternate leg when the ordinary leg enters a dangling tree
++/// while a visible mob is approaching on a clear cardinal ray.
++pub fn initial_graph_egress(
++    observation: &Observation,
++    actor: &VisibleActor,
++    baseline: Direction,
++    work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    let origin = actor.position.cell()?;
++    let baseline_cell = adjacent(origin, baseline)?;
++    let mobs = observation.respawn_lairs()?.mobs();
++    work.try_take(u32::try_from(mobs.len()).ok()?).ok()?;
++    if !mobs
++        .iter()
++        .any(|mob| !mob.frozen && approaching(actor.position, mob.position, mob.heading))
++    {
++        return None;
++    }
++    let graph = PublicGraph::new(observation, work)?;
++    if !graph.is_open(origin) || !graph.is_open(baseline_cell) || graph.in_core(baseline_cell) {
++        return None;
++    }
++    let mob = graph.approaching_mob(actor.position, observation)?;
++    let waypoint = DIRECTIONS
++        .into_iter()
++        .filter(|direction| *direction != baseline)
++        .filter_map(|direction| graph.first_straight_junction(origin, direction))
++        .min_by_key(|waypoint| {
++            (
++                cell_distance(origin, waypoint.cell),
++                direction_rank(waypoint.direction),
++            )
++        })?;
++    Some(GraphPursuit { waypoint, mob })
++}
++
++/// At the first waypoint, chooses the widest safe outgoing component that also
++/// reaches a second junction without another turn.
++pub fn bend_graph_egress(
++    observation: &Observation,
++    actor_cell: CellId,
++    arrival: Direction,
++    work: &mut WorkBudget,
++) -> Option<GraphWaypoint> {
++    let graph = PublicGraph::new(observation, work)?;
++    if !graph.is_junction(actor_cell) || graph.exposed(actor_cell) {
++        return None;
++    }
++    select_bend(&graph, actor_cell, arrival)
++}
++
++fn select_bend(
++    graph: &PublicGraph,
++    actor_cell: CellId,
++    arrival: Direction,
++) -> Option<GraphWaypoint> {
++    DIRECTIONS
++        .into_iter()
++        .filter(|direction| *direction != opposite(arrival))
++        .filter_map(|direction| {
++            let waypoint = graph.first_straight_junction(actor_cell, direction)?;
++            let first = adjacent(actor_cell, direction)?;
++            Some((graph.component_size(first, actor_cell), waypoint))
++        })
++        .max_by_key(|(size, waypoint)| {
++            (
++                *size,
++                std::cmp::Reverse(cell_distance(actor_cell, waypoint.cell)),
++                std::cmp::Reverse(direction_rank(waypoint.direction)),
++            )
++        })
++        .map(|(_, waypoint)| waypoint)
++}
++
++/// Revalidates the retained straight leg against current public blockers.
++pub fn waypoint_is_walkable(
++    observation: &Observation,
++    from: CellId,
++    waypoint: GraphWaypoint,
++    work: &mut WorkBudget,
++) -> bool {
++    let parts = observation.parts();
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return false;
++    };
++    let pits = observation.spike_pits().map_or(&[][..], |pits| pits.pits());
++    let Some(distance) = straight_distance(from, waypoint) else {
++        return false;
++    };
++    let units = parts
++        .arena
++        .blocks
++        .len()
++        .checked_add(parts.oil.len())
++        .and_then(|units| units.checked_add(pits.len()))
++        .and_then(|units| units.checked_add(bombs.len()))
++        .and_then(|units| units.checked_add(usize::from(distance) + 1));
++    let Some(units) = units.and_then(|units| u32::try_from(units).ok()) else {
++        return false;
++    };
++    if work.try_take(units).is_err() {
++        return false;
++    }
++    let blocked = parts
++        .arena
++        .blocks
++        .iter()
++        .copied()
++        .chain(parts.oil.iter().map(|oil| oil.cell))
++        .chain(pits.iter().map(|pit| pit.cell))
++        .chain(bombs.iter().map(|bomb| bomb.cell))
++        .collect::<BTreeSet<_>>();
++    let mut cell = from;
++    loop {
++        let open = parts
++            .arena
++            .index(cell)
++            .is_some_and(|index| parts.arena.terrain[index] == Terrain::Floor)
++            && !blocked.contains(&cell);
++        if !open {
++            return false;
++        }
++        if cell == waypoint.cell {
++            return true;
++        }
++        let Some(next) = adjacent(cell, waypoint.direction) else {
++            return false;
++        };
++        cell = next;
++    }
++}
++
++struct PublicGraph {
++    width: u16,
++    height: u16,
++    open: Vec<bool>,
++    core: Vec<bool>,
++    exposed: Vec<bool>,
++}
++
++impl PublicGraph {
++    fn new(observation: &Observation, work: &mut WorkBudget) -> Option<Self> {
++        let parts = observation.parts();
++        let BombKnowledge::Visible(bombs) = &parts.bombs else {
++            return None;
++        };
++        let pits = observation.spike_pits().map_or(&[][..], |pits| pits.pits());
++        let cells = parts.arena.cell_count();
++        let max_ray = usize::from(parts.arena.width.max(parts.arena.height));
++        let mobs = observation
++            .respawn_lairs()
++            .map_or(&[][..], |lairs| lairs.mobs());
++        let units = cells
++            .checked_mul(32)?
++            .checked_add(parts.arena.blocks.len())?
++            .checked_add(parts.oil.len())?
++            .checked_add(pits.len())?
++            .checked_add(bombs.len())?
++            .checked_add(mobs.len().checked_mul(2 * max_ray + 2)?)?;
++        work.try_take(u32::try_from(units).ok()?).ok()?;
++
++        let blocked = parts
++            .arena
++            .blocks
++            .iter()
++            .copied()
++            .chain(parts.oil.iter().map(|oil| oil.cell))
++            .chain(pits.iter().map(|pit| pit.cell))
++            .chain(bombs.iter().map(|bomb| bomb.cell))
++            .collect::<BTreeSet<_>>();
++        let mut open = vec![false; cells];
++        for row in 0..parts.arena.height {
++            for column in 0..parts.arena.width {
++                let cell = CellId::new(column, row);
++                let index = parts.arena.index(cell)?;
++                open[index] =
++                    parts.arena.terrain[index] == Terrain::Floor && !blocked.contains(&cell);
++            }
++        }
++        let core = two_core(parts.arena.width, parts.arena.height, &open);
++        let mut graph = Self {
++            width: parts.arena.width,
++            height: parts.arena.height,
++            open,
++            core,
++            exposed: vec![false; cells],
++        };
++        for mob in mobs.iter().filter(|mob| !mob.frozen) {
++            let Some(mut cell) = mob.position.cell() else {
++                continue;
++            };
++            while graph.is_open(cell) {
++                if let Some(index) = graph.index(cell) {
++                    graph.exposed[index] = true;
++                }
++                let Some(next) = adjacent(cell, mob.heading) else {
++                    break;
++                };
++                cell = next;
++            }
++        }
++        Some(graph)
++    }
++
++    fn index(&self, cell: CellId) -> Option<usize> {
++        (cell.column < self.width && cell.row < self.height)
++            .then(|| usize::from(cell.row) * usize::from(self.width) + usize::from(cell.column))
++    }
++
++    fn is_open(&self, cell: CellId) -> bool {
++        self.index(cell).is_some_and(|index| self.open[index])
++    }
++
++    fn in_core(&self, cell: CellId) -> bool {
++        self.index(cell).is_some_and(|index| self.core[index])
++    }
++
++    fn exposed(&self, cell: CellId) -> bool {
++        self.index(cell).is_some_and(|index| self.exposed[index])
++    }
++
++    fn is_junction(&self, cell: CellId) -> bool {
++        self.in_core(cell)
++            && DIRECTIONS
++                .into_iter()
++                .filter_map(|direction| adjacent(cell, direction))
++                .filter(|next| self.in_core(*next))
++                .count()
++                >= 3
++    }
++
++    fn first_straight_junction(
++        &self,
++        origin: CellId,
++        direction: Direction,
++    ) -> Option<GraphWaypoint> {
++        let mut cell = adjacent(origin, direction)?;
++        while self.is_open(cell) && !self.exposed(cell) {
++            if self.is_junction(cell) {
++                return Some(GraphWaypoint { direction, cell });
++            }
++            cell = adjacent(cell, direction)?;
++        }
++        None
++    }
++
++    fn component_size(&self, first: CellId, removed: CellId) -> usize {
++        if !self.is_open(first) || self.exposed(first) {
++            return 0;
++        }
++        let mut seen = vec![false; self.open.len()];
++        let mut queue = VecDeque::from([first]);
++        seen[self.index(first).expect("open cell is indexed")] = true;
++        let mut size = 0;
++        while let Some(cell) = queue.pop_front() {
++            size += 1;
++            for direction in DIRECTIONS {
++                let Some(next) = adjacent(cell, direction) else {
++                    continue;
++                };
++                let Some(index) = self.index(next) else {
++                    continue;
++                };
++                if next != removed && self.open[index] && !self.exposed[index] && !seen[index] {
++                    seen[index] = true;
++                    queue.push_back(next);
++                }
++            }
++        }
++        size
++    }
++
++    fn approaching_mob(&self, actor: Position, observation: &Observation) -> Option<EntityId> {
++        observation
++            .respawn_lairs()
++            .into_iter()
++            .flat_map(|lairs| lairs.mobs())
++            .filter(|mob| !mob.frozen)
++            .filter_map(|mob| {
++                let distance = approaching_distance(actor, mob.position, mob.heading)?;
++                self.ray_clear(mob.position, actor, mob.heading)
++                    .then_some((distance, mob.id))
++            })
++            .min()
++            .map(|(_, id)| id)
++    }
++
++    fn ray_clear(&self, from: Position, to: Position, heading: Direction) -> bool {
++        let Some(mut cell) = from.cell() else {
++            return false;
++        };
++        let Some(target) = to.cell() else {
++            return false;
++        };
++        loop {
++            if !self.is_open(cell) {
++                return false;
++            }
++            if cell == target {
++                return true;
++            }
++            let Some(next) = adjacent(cell, heading) else {
++                return false;
++            };
++            cell = next;
++        }
++    }
++}
++
++#[cfg(test)]
++#[path = "mob_graph_geometry_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/experimental/mob_graph_geometry_primitives.rs
+@@ -0,0 +1,144 @@
++use std::collections::VecDeque;
++
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, Position};
++
++use super::GraphWaypoint;
++
++pub(super) const DIRECTIONS: [Direction; 4] = [
++    Direction::North,
++    Direction::East,
++    Direction::South,
++    Direction::West,
++];
++const THREAT_REACH: i32 = 2 * UNITS_PER_CELL + HALF_FOOTPRINT;
++
++pub(super) fn two_core(width: u16, height: u16, open: &[bool]) -> Vec<bool> {
++    let index =
++        |cell: CellId| usize::from(cell.row) * usize::from(width) + usize::from(cell.column);
++    let contains = |cell: CellId| cell.column < width && cell.row < height;
++    let mut core = open.to_vec();
++    let mut degree = vec![0_u8; open.len()];
++    let mut queue = VecDeque::new();
++    for row in 0..height {
++        for column in 0..width {
++            let cell = CellId::new(column, row);
++            let at = index(cell);
++            if !core[at] {
++                continue;
++            }
++            degree[at] = DIRECTIONS
++                .into_iter()
++                .filter_map(|direction| adjacent(cell, direction))
++                .filter(|next| contains(*next) && core[index(*next)])
++                .count() as u8;
++            if degree[at] < 2 {
++                queue.push_back(cell);
++            }
++        }
++    }
++    while let Some(cell) = queue.pop_front() {
++        let at = index(cell);
++        if !core[at] || degree[at] >= 2 {
++            continue;
++        }
++        core[at] = false;
++        for next in DIRECTIONS
++            .into_iter()
++            .filter_map(|direction| adjacent(cell, direction))
++        {
++            if contains(next) && core[index(next)] {
++                let next_index = index(next);
++                degree[next_index] = degree[next_index].saturating_sub(1);
++                if degree[next_index] < 2 {
++                    queue.push_back(next);
++                }
++            }
++        }
++    }
++    core
++}
++
++pub(super) fn approaching(actor: Position, mob: Position, heading: Direction) -> bool {
++    approaching_distance(actor, mob, heading).is_some()
++}
++
++pub(super) fn approaching_distance(
++    actor: Position,
++    mob: Position,
++    heading: Direction,
++) -> Option<i32> {
++    let (lateral, longitudinal) = match heading {
++        Direction::North => ((mob.x - actor.x).abs(), mob.y - actor.y),
++        Direction::East => ((mob.y - actor.y).abs(), actor.x - mob.x),
++        Direction::South => ((mob.x - actor.x).abs(), actor.y - mob.y),
++        Direction::West => ((mob.y - actor.y).abs(), mob.x - actor.x),
++    };
++    (lateral < 2 * HALF_FOOTPRINT && (1..=THREAT_REACH).contains(&longitudinal))
++        .then_some(longitudinal)
++}
++
++pub(super) fn straight_distance(from: CellId, waypoint: GraphWaypoint) -> Option<u16> {
++    match waypoint.direction {
++        Direction::North
++            if from.column == waypoint.cell.column && waypoint.cell.row <= from.row =>
++        {
++            Some(from.row - waypoint.cell.row)
++        }
++        Direction::East if from.row == waypoint.cell.row && waypoint.cell.column >= from.column => {
++            Some(waypoint.cell.column - from.column)
++        }
++        Direction::South
++            if from.column == waypoint.cell.column && waypoint.cell.row >= from.row =>
++        {
++            Some(waypoint.cell.row - from.row)
++        }
++        Direction::West if from.row == waypoint.cell.row && waypoint.cell.column <= from.column => {
++            Some(from.column - waypoint.cell.column)
++        }
++        _ => None,
++    }
++}
++
++pub(super) const fn opposite(direction: Direction) -> Direction {
++    match direction {
++        Direction::North => Direction::South,
++        Direction::East => Direction::West,
++        Direction::South => Direction::North,
++        Direction::West => Direction::East,
++    }
++}
++
++pub(super) fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++pub(super) const fn direction_rank(direction: Direction) -> u8 {
++    match direction {
++        Direction::North => 0,
++        Direction::East => 1,
++        Direction::South => 2,
++        Direction::West => 3,
++    }
++}
++
++pub(super) const fn cell_distance(left: CellId, right: CellId) -> u16 {
++    left.column.abs_diff(right.column) + left.row.abs_diff(right.row)
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/mob_graph_geometry_tests.rs
+@@ -0,0 +1,127 @@
++use super::*;
++
++fn graph(width: u16, height: u16, cells: &[CellId]) -> PublicGraph {
++    let mut open = vec![false; usize::from(width) * usize::from(height)];
++    for cell in cells {
++        open[usize::from(cell.row) * usize::from(width) + usize::from(cell.column)] = true;
++    }
++    PublicGraph {
++        width,
++        height,
++        core: two_core(width, height, &open),
++        exposed: vec![false; open.len()],
++        open,
++    }
++}
++
++#[test]
++fn two_core_prunes_a_dangling_branch_but_preserves_its_cycle() {
++    let cycle = [
++        CellId::new(1, 1),
++        CellId::new(2, 1),
++        CellId::new(2, 2),
++        CellId::new(1, 2),
++    ];
++    let mut cells = cycle.to_vec();
++    cells.extend([CellId::new(2, 3), CellId::new(2, 4)]);
++    let graph = graph(6, 6, &cells);
++
++    assert!(cycle.into_iter().all(|cell| graph.in_core(cell)));
++    assert!(!graph.in_core(CellId::new(2, 3)));
++    assert!(!graph.in_core(CellId::new(2, 4)));
++}
++
++#[test]
++fn approaching_requires_near_visible_cardinal_progress() {
++    let actor = Position::center(CellId::new(7, 5));
++
++    assert!(approaching(
++        actor,
++        Position::center(CellId::new(5, 5)),
++        Direction::East
++    ));
++    assert!(!approaching(
++        actor,
++        Position::center(CellId::new(5, 5)),
++        Direction::West
++    ));
++    assert!(!approaching(
++        actor,
++        Position::center(CellId::new(4, 5)),
++        Direction::East
++    ));
++    assert!(!approaching(
++        actor,
++        Position::center(CellId::new(5, 6)),
++        Direction::East
++    ));
++}
++
++#[test]
++fn equal_second_junctions_use_cardinal_order_deterministically() {
++    let mut cells = Vec::new();
++    for column in 1..=5 {
++        cells.extend([
++            CellId::new(column, 0),
++            CellId::new(column, 2),
++            CellId::new(column, 4),
++        ]);
++    }
++    for row in 0..=4 {
++        cells.extend([CellId::new(1, row), CellId::new(5, row)]);
++    }
++    cells.extend([CellId::new(3, 3), CellId::new(3, 4)]);
++    cells.sort();
++    cells.dedup();
++    let graph = graph(7, 6, &cells);
++    let first = CellId::new(3, 2);
++
++    let selected = select_bend(&graph, first, Direction::South);
++
++    assert_eq!(
++        selected,
++        Some(GraphWaypoint {
++            direction: Direction::East,
++            cell: CellId::new(5, 2),
++        })
++    );
++}
++
++fn reflected_area_graph(wider: Direction) -> PublicGraph {
++    let center = CellId::new(4, 3);
++    let mut cells = vec![center];
++    for column in [2, 3, 5, 6] {
++        cells.push(CellId::new(column, 3));
++    }
++    for row in [2, 4] {
++        cells.extend([CellId::new(2, row), CellId::new(6, row)]);
++    }
++    let wider_column = match wider {
++        Direction::West => 2,
++        Direction::East => 6,
++        _ => unreachable!("fixture supports horizontal reflection"),
++    };
++    cells.extend([CellId::new(wider_column, 1), CellId::new(wider_column, 5)]);
++    let mut graph = graph(9, 7, &cells);
++    graph.core.clone_from(&graph.open);
++    graph
++}
++
++#[test]
++fn wider_area_selection_reflects_with_public_geometry() {
++    let center = CellId::new(4, 3);
++
++    for (wider, expected_cell) in [
++        (Direction::West, CellId::new(2, 3)),
++        (Direction::East, CellId::new(6, 3)),
++    ] {
++        let selected = select_bend(&reflected_area_graph(wider), center, Direction::South);
++        assert_eq!(
++            selected,
++            Some(GraphWaypoint {
++                direction: wider,
++                cell: expected_cell,
++            })
++        );
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -17,0 +18 @@
++pub(crate) mod mob_graph_geometry;
+@@ -31,0 +33,3 @@
++pub use crate::cpu::survival::mob_graph_egress::{
++    MobGraphAttempt, MobGraphEgressSummary, with_hard70_mob_graph_egress,
++};
+@@ -39 +43,2 @@
+-    LairLateralWitness, LairMovementWitnessStep, with_lair_lateral_witness, with_lair_movement_witness,
++    LairLateralWitness, LairMovementWitnessStep, with_lair_lateral_witness,
++    with_lair_movement_witness,
+--- /dev/null
++++ b/core/src/cpu/policy/mob_graph_memory.rs
+@@ -0,0 +1,74 @@
++use super::UtilityMemory;
++use crate::game::{CellId, Direction, EntityId, Position, Tick};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum MobGraphPhase {
++    LeaveBranch,
++    ReachShelter,
++    Completed,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct MobGraphIntent {
++    pub(crate) phase: MobGraphPhase,
++    pub(crate) waypoint: CellId,
++    pub(crate) direction: Direction,
++    pub(crate) entry_cell: CellId,
++    pub(crate) rejected_direction: Direction,
++    pub(crate) mob: EntityId,
++    pub(crate) expires: Tick,
++    pub(crate) last_position: Position,
++}
++
++impl UtilityMemory {
++    pub(crate) const fn mob_graph_intent(&self) -> Option<MobGraphIntent> {
++        self.mob_graph_intent
++    }
++
++    pub(crate) const fn with_mob_graph_intent(mut self, next: Option<MobGraphIntent>) -> Self {
++        self.mob_graph_intent = next;
++        self
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::cpu::{MemoryKey, WorldId};
++    use crate::game::SeatId;
++
++    #[test]
++    fn revoking_execution_keeps_only_the_completed_branch_record() {
++        let memory = UtilityMemory::new(MemoryKey {
++            world: WorldId {
++                room_instance: 1,
++                physical_round: 1,
++            },
++            cpu_seat: SeatId::Two,
++        });
++        let intent = MobGraphIntent {
++            phase: MobGraphPhase::ReachShelter,
++            waypoint: CellId::new(5, 3),
++            direction: Direction::West,
++            entry_cell: CellId::new(7, 1),
++            rejected_direction: Direction::East,
++            mob: EntityId(5),
++            expires: Tick(100),
++            last_position: Position::center(CellId::new(6, 3)),
++        };
++        let active = memory.with_mob_graph_intent(Some(intent));
++        assert_eq!(
++            active.without_execution_authority().mob_graph_intent(),
++            None
++        );
++        let completed = MobGraphIntent {
++            phase: MobGraphPhase::Completed,
++            ..intent
++        };
++        let recorded = memory.with_mob_graph_intent(Some(completed));
++        assert_eq!(
++            recorded.without_execution_authority().mob_graph_intent(),
++            Some(completed)
++        );
++    }
++}
+--- a/core/src/cpu/policy/mod.rs
++++ b/core/src/cpu/policy/mod.rs
+@@ -15,0 +16,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) use types::{MobGraphIntent, MobGraphPhase};
+--- a/core/src/cpu/policy/types.rs
++++ b/core/src/cpu/policy/types.rs
+@@ -2,0 +3,6 @@
++
++#[cfg(feature = "cpu-experiments")]
++#[path = "mob_graph_memory.rs"]
++mod mob_graph_memory;
++#[cfg(feature = "cpu-experiments")]
++pub(crate) use mob_graph_memory::{MobGraphIntent, MobGraphPhase};
+@@ -116,0 +123,2 @@
++    #[cfg(feature = "cpu-experiments")]
++    mob_graph_intent: Option<MobGraphIntent>,
+@@ -137,0 +146,2 @@
++            #[cfg(feature = "cpu-experiments")]
++            mob_graph_intent: None,
+@@ -257,0 +268,4 @@
++            #[cfg(feature = "cpu-experiments")]
++            mob_graph_intent: self
++                .mob_graph_intent
++                .filter(|intent| intent.phase == MobGraphPhase::Completed),
+--- /dev/null
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -0,0 +1,368 @@
++use std::cell::RefCell;
++
++use crate::cpu::experimental::mob_graph_geometry::{
++    GraphWaypoint, bend_graph_egress, initial_graph_egress, waypoint_is_walkable,
++};
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::policy::{
++    MobGraphIntent, MobGraphPhase, STRATEGIC_COMMITMENT_TICKS, UtilityMemory,
++};
++use crate::cpu::routing::{
++    CERTIFIED_MOVE_UPDATES, PoseBounds, PulseLease, PulseRequest, RouteMode, certify_lair_pulse,
++    pit_clear,
++};
++use crate::cpu::{MobContactLease, MovementIntent, Observation, VisibleActor, WorkBudget};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{CellId, Direction, Position, SeatId, Tick};
++
++use super::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin, compatibility};
++
++const MAX_EXTRA_WORK: u32 = 16_384;
++const MAX_RECORDED_ATTEMPTS: usize = 96;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct MobGraphAttempt {
++    pub tick: Tick,
++    pub seat: SeatId,
++    pub direction: Direction,
++    pub waypoint: CellId,
++    pub entry_cell: CellId,
++    pub rejected_direction: Direction,
++    pub mob: crate::game::EntityId,
++    pub phase: &'static str,
++    pub selected: bool,
++    pub work: u32,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct MobGraphEgressSummary {
++    pub attempts: Vec<MobGraphAttempt>,
++    pub attempted: u64,
++    pub selected: u64,
++    pub completed: u64,
++    pub repeated_entries_deferred: u64,
++}
++
++struct Active {
++    seat: Option<SeatId>,
++    summary: MobGraphEgressSummary,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub fn with_hard70_mob_graph_egress<T>(
++    seat: Option<SeatId>,
++    operation: impl FnOnce() -> T,
++) -> (T, MobGraphEgressSummary) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        assert!(active.is_none(), "mob graph egress scope cannot be nested");
++        *active = Some(Active {
++            seat,
++            summary: MobGraphEgressSummary::default(),
++        });
++    });
++    let scope = Scope;
++    let result = operation();
++    let summary = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope").summary);
++    drop(scope);
++    (result, summary)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn try_graph_egress(
++    observation: &Observation,
++    memory: &UtilityMemory,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    origin: Option<&PlantEscapeOrigin>,
++    mut plan: LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    let parts = observation.parts();
++    if !ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.seat.is_none_or(|seat| seat == parts.recipient))
++    }) || parts.rules.version != 10
++    {
++        return plan;
++    }
++    let completed = memory.mob_graph_intent().filter(|intent| {
++        intent.phase == MobGraphPhase::Completed && mob_remains(observation, intent, work)
++    });
++    plan.survival.control.next_memory = plan
++        .survival
++        .control
++        .next_memory
++        .with_mob_graph_intent(completed);
++    if origin.is_some()
++        || plan.survival.control.intent.manual.is_some()
++        || plan.survival.execution.is_some()
++    {
++        return plan;
++    }
++    let Some(actor) = compatibility::actor(observation)
++        .filter(|actor| actor.alive && !actor.voluntary_actions_frozen)
++    else {
++        return plan;
++    };
++    let mut extra = WorkBudget::new(work.remaining().min(MAX_EXTRA_WORK));
++    let next = waypoint(
++        observation,
++        actor,
++        memory,
++        completed,
++        plan.survival.control.intent.movement,
++        &mut extra,
++    );
++    let Some(next) = next else {
++        let _ = work.try_take(extra.spent());
++        return plan;
++    };
++    if next.phase == MobGraphPhase::Completed {
++        let _ = work.try_take(extra.spent());
++        plan.survival.control.next_memory = plan
++            .survival
++            .control
++            .next_memory
++            .with_mob_graph_intent(Some(next));
++        return plan;
++    }
++    let selected = proof(
++        observation,
++        history,
++        actor,
++        settled_stop_tick,
++        next,
++        &mut extra,
++    );
++    let spent = extra.spent();
++    if work.try_take(spent).is_err() {
++        return plan;
++    }
++    record(MobGraphAttempt {
++        tick: parts.tick,
++        seat: parts.recipient,
++        direction: next.direction,
++        waypoint: next.waypoint,
++        entry_cell: next.entry_cell,
++        rejected_direction: next.rejected_direction,
++        mob: next.mob,
++        phase: match next.phase {
++            MobGraphPhase::LeaveBranch => "leaveBranch",
++            MobGraphPhase::ReachShelter => "reachShelter",
++            MobGraphPhase::Completed => unreachable!("completed waypoints need no pulse"),
++        },
++        selected: selected.is_some(),
++        work: spent,
++    });
++    let Some((lease, contact)) = selected else {
++        return plan;
++    };
++    plan.survival.control.intent.movement = MovementIntent::Direction(next.direction);
++    plan.survival.control.hold_ticks = lease.hold_ticks();
++    plan.survival.control.next_memory = plan
++        .survival
++        .control
++        .next_memory
++        .with_mob_graph_intent(Some(next));
++    plan.survival.lease = Some(lease);
++    plan.contact = Some(contact);
++    plan
++}
++
++fn waypoint(
++    observation: &Observation,
++    actor: &VisibleActor,
++    memory: &UtilityMemory,
++    completed: Option<MobGraphIntent>,
++    baseline: MovementIntent,
++    work: &mut WorkBudget,
++) -> Option<MobGraphIntent> {
++    let tick = observation.parts().tick;
++    let cell = actor.position.cell()?;
++    if let Some(active) = memory
++        .mob_graph_intent()
++        .filter(|intent| intent.phase != MobGraphPhase::Completed)
++    {
++        if active.expires <= tick {
++            return None;
++        }
++        let target = Position::center(active.waypoint);
++        let tolerance = observation
++            .parts()
++            .rules
++            .settings
++            .turn_assist_units()
++            .cast_unsigned();
++        if at_waypoint(actor.position, target, tolerance) {
++            if active.phase == MobGraphPhase::ReachShelter {
++                ACTIVE.with(|active| {
++                    let mut active = active.borrow_mut();
++                    let summary = &mut active.as_mut().expect("active scope").summary;
++                    summary.completed = summary.completed.saturating_add(1);
++                });
++                return Some(MobGraphIntent {
++                    phase: MobGraphPhase::Completed,
++                    ..active
++                });
++            }
++            let bend = bend_graph_egress(observation, cell, active.direction, work)?;
++            return Some(MobGraphIntent {
++                phase: MobGraphPhase::ReachShelter,
++                waypoint: bend.cell,
++                direction: bend.direction,
++                last_position: actor.position,
++                ..active
++            });
++        }
++        if distance(actor.position, target) >= distance(active.last_position, target) {
++            return None;
++        }
++        let leg = GraphWaypoint {
++            direction: active.direction,
++            cell: active.waypoint,
++        };
++        return waypoint_is_walkable(observation, cell, leg, work).then_some(MobGraphIntent {
++            last_position: actor.position,
++            ..active
++        });
++    }
++    let MovementIntent::Direction(baseline) = baseline else {
++        return None;
++    };
++    if completed
++        .is_some_and(|intent| intent.entry_cell == cell && intent.rejected_direction == baseline)
++    {
++        ACTIVE.with(|active| {
++            let mut active = active.borrow_mut();
++            let summary = &mut active.as_mut().expect("active scope").summary;
++            summary.repeated_entries_deferred = summary.repeated_entries_deferred.saturating_add(1);
++        });
++        return None;
++    }
++    let first = initial_graph_egress(observation, actor, baseline, work)?;
++    Some(MobGraphIntent {
++        phase: MobGraphPhase::LeaveBranch,
++        waypoint: first.waypoint.cell,
++        direction: first.waypoint.direction,
++        entry_cell: cell,
++        rejected_direction: baseline,
++        mob: first.mob,
++        expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
++        last_position: actor.position,
++    })
++}
++
++fn mob_remains(observation: &Observation, intent: &MobGraphIntent, work: &mut WorkBudget) -> bool {
++    observation.respawn_lairs().is_some_and(|lairs| {
++        let scan_paid = u32::try_from(lairs.mobs().len())
++            .ok()
++            .is_some_and(|count| work.try_take(count).is_ok());
++        !scan_paid || lairs.mobs().iter().any(|mob| mob.id == intent.mob)
++    })
++}
++
++fn proof(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    actor: &VisibleActor,
++    settled_stop_tick: Tick,
++    next: MobGraphIntent,
++    work: &mut WorkBudget,
++) -> Option<(PulseLease, MobContactLease)> {
++    let parts = observation.parts();
++    let target = Position::center(next.waypoint);
++    let tolerance = parts.rules.settings.turn_assist_units().cast_unsigned();
++    let along = match next.direction {
++        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
++        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
++    };
++    let maximum_step =
++        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
++    let hold = u8::try_from(
++        (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
++    )
++    .ok()?;
++    let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
++    let until = end.checked_add(u64::from(hold) + 9)?;
++    let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
++    let (lease, contact) = certify_lair_pulse(
++        observation,
++        &hazards,
++        PulseRequest {
++            movement: MovementIntent::Direction(next.direction),
++            hold_ticks: hold,
++            start_window: TickWindow {
++                start: Tick(parts.tick.0.checked_add(1)?),
++                end: Tick(end),
++            },
++            stopped_safe_until: Tick(until),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick,
++        },
++        work,
++    )
++    .ok()?;
++    let endpoint = lease.pose_after(hold);
++    // Both pose bounds can need the two possible axis orderings of a turn.
++    work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
++        .ok()?;
++    if !pit_clear(observation, &lease, work).ok()?
++        || !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
++        || !bounds_advance(endpoint, actor.position, target)
++    {
++        return None;
++    }
++    Some((lease, contact))
++}
++
++fn bounds_advance(endpoint: PoseBounds, previous: Position, target: Position) -> bool {
++    let min = endpoint.min();
++    let max = endpoint.max();
++    let prior_distance = distance(previous, target);
++    [
++        min,
++        max,
++        Position { x: min.x, y: max.y },
++        Position { x: max.x, y: min.y },
++    ]
++    .into_iter()
++    .all(|position| distance(position, target) < prior_distance)
++}
++
++fn at_waypoint(position: Position, target: Position, tolerance: u32) -> bool {
++    position.x.abs_diff(target.x) <= tolerance && position.y.abs_diff(target.y) <= tolerance
++}
++
++fn distance(left: Position, right: Position) -> u32 {
++    left.x
++        .abs_diff(right.x)
++        .saturating_add(left.y.abs_diff(right.y))
++}
++
++fn record(attempt: MobGraphAttempt) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let summary = &mut active.as_mut().expect("active scope").summary;
++        summary.attempted = summary.attempted.saturating_add(1);
++        if attempt.selected {
++            summary.selected = summary.selected.saturating_add(1);
++        }
++        if summary.attempts.len() < MAX_RECORDED_ATTEMPTS {
++            summary.attempts.push(attempt);
++        }
++    });
++}
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -26,0 +27,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) mod mob_graph_egress;
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -95,0 +96,9 @@
++        let plan = super::mob_graph_egress::try_graph_egress(
++            observation,
++            memory,
++            history,
++            settled_stop_tick,
++            origin,
++            plan,
++            work,
++        );
+--- a/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
+@@ -72 +72 @@
+-    terminal: Vec<Value>,
++    pub(super) terminal: Vec<Value>,
+@@ -236 +236 @@
+-fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
++pub(super) fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
+@@ -0,0 +1,161 @@
++use grenadiers_core::cpu::experimental::with_hard70_mob_graph_egress;
++use grenadiers_core::game::CellId;
++
++use super::super::current_default_terminal_tests as terminal_audit;
++use super::{
++    CpuDifficulty, Direction, EvaluationCase, FOCAL, FULL_ROUND_CAP, ReferenceScript, assert_run,
++    capture, json, run,
++};
++
++#[test]
++#[ignore = "opt-in public graph egress through native owner and exact replay"]
++fn selected_current_mob_graph_egress_map67() {
++    let case = EvaluationCase {
++        label: "current-mob-graph-egress",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 67,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::BombRetreat,
++    };
++    let native = || {
++        capture(790..=1250, || {
++            run(case, FULL_ROUND_CAP).expect("fixed native round")
++        })
++    };
++    let (control, baseline) = native();
++    let ((candidate, candidate_trace), summary) = with_hard70_mob_graph_egress(Some(FOCAL), native);
++    assert_run(&control);
++    assert_run(&candidate);
++    assert_eq!(baseline.eliminated_at, Some(1119));
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_GRAPH_EGRESS={}",
++        json!({
++            "control": control.measurement.deterministic,
++            "controlTrace": baseline,
++            "candidate": candidate.measurement.deterministic,
++            "candidateTrace": candidate_trace,
++            "summary": format!("{summary:?}"),
++        })
++    );
++    assert!(summary.attempts.iter().any(|attempt| {
++        attempt.selected
++            && attempt.phase == "leaveBranch"
++            && attempt.direction == Direction::South
++            && attempt.waypoint == CellId::new(11, 7)
++    }));
++    assert!(summary.attempts.iter().any(|attempt| {
++        attempt.selected
++            && attempt.phase == "reachShelter"
++            && attempt.direction == Direction::West
++            && attempt.waypoint == CellId::new(9, 7)
++    }));
++    assert!(summary.completed > 0);
++    for (at, direction) in [
++        (822, "South"),
++        (837, "South"),
++        (852, "South"),
++        (867, "West"),
++        (882, "West"),
++        (897, "West"),
++        (912, "West"),
++    ] {
++        assert!(candidate_trace.moves.iter().any(|movement| {
++            movement.accepted_at == at && movement.direction.as_deref() == Some(direction)
++        }));
++    }
++    assert_eq!(candidate_trace.eliminated_at, None);
++    assert_eq!(
++        candidate.measurement.deterministic.round_result.as_deref(),
++        Some("Winner(Two)")
++    );
++}
++
++#[test]
++#[ignore = "opt-in public graph egress paired four-seat screen"]
++fn selected_current_mob_graph_egress_screen() {
++    for arena_seed in [41, 53, 67, 79] {
++        for (cpu_seed_set, script) in [71, 91].into_iter().flat_map(|seed| {
++            [ReferenceScript::FixedIdle, ReferenceScript::BombRetreat].map(|script| (seed, script))
++        }) {
++            screen_pair(EvaluationCase {
++                label: "current-mob-graph-egress-screen",
++                difficulty: CpuDifficulty::Hard,
++                arena_seed,
++                simulation_root_seed: 113,
++                cpu_seed_set,
++                script,
++            });
++        }
++    }
++}
++
++#[test]
++#[ignore = "opt-in public graph egress on established live soak seeds"]
++fn selected_current_mob_graph_egress_soak() {
++    for arena_seed in [3, 7, 11, 17, 23, 29, 31, 37] {
++        for simulation_root_seed in [113, 197] {
++            for script in [ReferenceScript::FixedIdle, ReferenceScript::BombRetreat] {
++                screen_pair(EvaluationCase {
++                    label: "current-mob-graph-egress-soak",
++                    difficulty: CpuDifficulty::Hard,
++                    arena_seed,
++                    simulation_root_seed,
++                    cpu_seed_set: 71,
++                    script,
++                });
++            }
++        }
++    }
++}
++
++fn screen_pair(case: EvaluationCase) {
++    let native = || {
++        terminal_audit::capture(|| {
++            run(case, FULL_ROUND_CAP).unwrap_or_else(|error| panic!("{case:?}: {error}"))
++        })
++    };
++    let (control, baseline) = native();
++    let ((candidate, candidate_trace), summary) = with_hard70_mob_graph_egress(None, native);
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_GRAPH_EGRESS_SCREEN={}",
++        json!({
++            "control": control.measurement.deterministic,
++            "candidate": candidate.measurement.deterministic,
++            "controlTerminal": project_terminal(&baseline),
++            "candidateTerminal": project_terminal(&candidate_trace),
++            "summary": format!("{summary:?}"),
++            "attempted": summary.attempted,
++            "selected": summary.selected,
++            "completed": summary.completed,
++            "repeatedEntriesDeferred": summary.repeated_entries_deferred,
++        })
++    );
++    for evidence in [&control, &candidate] {
++        let report = &evidence.measurement.deterministic;
++        let seed = case.cpu_seed_set;
++        assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++        assert_eq!(report.profile_version, 70);
++        assert_eq!(report.cpu_seed_fingerprints, [seed, seed + 1, seed + 2]);
++        assert_eq!(
++            report.queue.failed + report.queue.dropped + report.queue.outstanding,
++            0
++        );
++        assert!(report.queue.max_work <= grenadiers_core::cpu::survival::WORK_ALLOWANCE);
++    }
++}
++
++fn project_terminal(trace: &terminal_audit::Trace) -> Vec<serde_json::Value> {
++    trace
++        .terminal
++        .iter()
++        .map(|event| {
++            json!({
++                "tick": event["tick"],
++                "seat": event["eliminated"]["seat"],
++                "position": event["eliminated"]["position"],
++                "classification": event["sourceClassification"],
++            })
++        })
++        .collect()
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -17,0 +18,3 @@
++
++#[path = "current_mob_graph_egress_tests.rs"]
++mod graph_egress;

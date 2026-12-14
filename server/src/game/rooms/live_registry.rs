@@ -180,7 +180,12 @@ impl GameRooms {
             registry_serial: parts.serial,
             configuration: base,
         };
-        let runtime = RosterRuntime::new_spike_v21_rewards_with_navigation(
+        let difficulty = base.cpu_difficulty();
+        let create_runtime = match difficulty {
+            Some(CpuDifficulty::Hard) => RosterRuntime::new_spike_v21_mob_graph_with_navigation,
+            _ => RosterRuntime::new_spike_v21_rewards_with_navigation,
+        };
+        let runtime = create_runtime(
             identity,
             RoomSettings::DEFAULT
                 .with_enabled_items(EnabledItems::ALL)
@@ -195,10 +200,10 @@ impl GameRooms {
             simulation_seed as Arc<dyn Fn(u64) -> Result<SimulationSeed, ()> + Send + Sync>,
         )
         .map_err(|_| RoomError::CapacityReached)?;
-        let profile = match base.cpu_difficulty() {
+        let profile = match difficulty {
             Some(CpuDifficulty::Easy) => CpuProfile::CERTIFIED_CADENCE_V68_EASY,
             Some(CpuDifficulty::Standard) => CpuProfile::RECOVERY_V62_STANDARD,
-            Some(CpuDifficulty::Hard) => CpuProfile::HARD_V70,
+            Some(CpuDifficulty::Hard) => CpuProfile::HARD_V71,
             None => CpuProfile::RECOVERY_V62_STANDARD,
         };
         let mut cpus = Vec::new();
@@ -225,6 +230,18 @@ impl GameRooms {
             LiveOwner::Roster(handle),
             PreparedLiveOwner::Roster(Box::new(owner)),
         ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_cpu_profiles_for_test(
+        &self,
+        configuration: SpikeRoomConfiguration,
+    ) -> Result<(Option<CpuProfile>, Vec<CpuProfile>), RoomError> {
+        let mut registry = self.lock();
+        let parts = self.generate_identity_parts(&mut registry)?;
+        let (_, PreparedLiveOwner::Roster(owner)) =
+            self.prepare_live_owner(configuration, &parts)?;
+        Ok(owner.cpu_profiles_for_test())
     }
 }
 

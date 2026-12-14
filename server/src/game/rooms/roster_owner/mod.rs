@@ -24,6 +24,16 @@ pub(in crate::game::rooms) use types::{PreparedRosterOwner, RosterOwnerHandle};
 pub(crate) use types::{RosterAdmission, RosterOwnerNotice};
 
 impl PreparedRosterOwner {
+    #[cfg(test)]
+    pub(in crate::game::rooms) fn cpu_profiles_for_test(
+        &self,
+    ) -> (Option<CpuProfile>, Vec<CpuProfile>) {
+        (
+            self.runtime.hard_cpu_profile(),
+            self.cpus.iter().map(CpuController::profile).collect(),
+        )
+    }
+
     pub(in crate::game::rooms) fn new(
         mut runtime: RosterRuntime,
         cpus: Vec<CpuController>,
@@ -276,6 +286,8 @@ mod live_cpu_evaluation_replay_tests;
 mod live_cpu_evaluation_tests;
 #[cfg(test)]
 mod live_cpu_evaluation_types;
+#[cfg(test)]
+mod live_cpu_graph_egress_tests;
 #[cfg(test)]
 mod live_cpu_soak_tests;
 #[cfg(test)]

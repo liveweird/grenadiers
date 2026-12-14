@@ -12,6 +12,7 @@ pub(in crate::game::rooms) enum CpuPolicyFamily {
     CertifiedEasyV68,
     ProgressHardV69,
     OpportunityHardV70,
+    MobGraphHardV71,
 }
 
 impl RosterRuntime {
@@ -25,6 +26,7 @@ impl RosterRuntime {
                 | CpuPolicyFamily::CertifiedEasyV68
                 | CpuPolicyFamily::ProgressHardV69
                 | CpuPolicyFamily::OpportunityHardV70
+                | CpuPolicyFamily::MobGraphHardV71
         )
     }
 
@@ -37,7 +39,8 @@ impl RosterRuntime {
             | CpuPolicyFamily::CombinationHardV67 => Some(CpuProfile::RECOVERY_V62_EASY),
             CpuPolicyFamily::CertifiedEasyV68
             | CpuPolicyFamily::ProgressHardV69
-            | CpuPolicyFamily::OpportunityHardV70 => Some(CpuProfile::CERTIFIED_CADENCE_V68_EASY),
+            | CpuPolicyFamily::OpportunityHardV70
+            | CpuPolicyFamily::MobGraphHardV71 => Some(CpuProfile::CERTIFIED_CADENCE_V68_EASY),
         }
     }
 
@@ -52,6 +55,7 @@ impl RosterRuntime {
             }
             CpuPolicyFamily::ProgressHardV69 => Some(CpuProfile::HARD_V69),
             CpuPolicyFamily::OpportunityHardV70 => Some(CpuProfile::HARD_V70),
+            CpuPolicyFamily::MobGraphHardV71 => Some(CpuProfile::HARD_V71),
         }
     }
 }

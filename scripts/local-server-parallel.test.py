@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -310,11 +311,22 @@ with tempfile.TemporaryDirectory(prefix="grenadiers-llvm-cov-discovery-") as tem
     module.INSTRUMENTATION_PROBE_TEST = "tests::blank_database_url_disables_postgres"
     try:
         manifest = str(fixture / "Cargo.toml")
-        subprocess.run(["cargo", "test", "--manifest-path", manifest], check=True, cwd=fixture,
-                       stdout=subprocess.DEVNULL)
-        ordinary = [path for path in (fixture / "target/debug/deps").iterdir()
-                    if path.is_file() and os.access(path, os.X_OK)]
+        ordinary_run = subprocess.run(
+            ["cargo", "test", "--manifest-path", manifest, "--message-format=json"],
+            check=True, cwd=fixture, capture_output=True, text=True,
+        )
+        ordinary = [
+            Path(artifact["executable"]).resolve()
+            for line in ordinary_run.stdout.splitlines()
+            if line.startswith("{")
+            for artifact in [json.loads(line)]
+            if artifact.get("reason") == "compiler-artifact"
+            and artifact.get("profile", {}).get("test")
+            and artifact.get("executable")
+        ]
         assert len(ordinary) == 2
+        assert all(path.is_relative_to((fixture / "target").resolve()) and os.access(path, os.X_OK)
+                   for path in ordinary)
         ordinary_hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in ordinary}
 
         invalid_target = fixture_root / "invalid-target"
@@ -369,12 +381,23 @@ with tempfile.TemporaryDirectory(prefix="grenadiers-llvm-cov-discovery-") as tem
         assert list(worker.glob("*.profraw"))
         target = Path(cov_env["CARGO_LLVM_COV_TARGET_DIR"]).resolve()
 
+        standard_source = fixture_root / "standard-source-target"
+        standard_deps = standard_source / "debug/deps"
+        standard_deps.mkdir(parents=True)
+        standard_artifacts = []
+        for artifact in artifacts:
+            source = Path(artifact["path"])
+            destination = standard_deps / source.name
+            shutil.copy2(source, destination)
+            standard_artifacts.append(artifact | module.file_identity(destination))
         standard_report_target = fixture_root / "standard-report-target"
         standard_report_target.mkdir()
-        standard_staged = module.stage_report_executables(target, standard_report_target, artifacts)
+        standard_staged = module.stage_report_executables(
+            standard_source, standard_report_target, standard_artifacts)
         assert {Path(item["path"]).relative_to(standard_report_target.resolve())
                 for item in standard_staged} == {
-                    Path(item["path"]).relative_to(target) for item in artifacts}
+                    Path(item["path"]).relative_to(standard_source.resolve())
+                    for item in standard_artifacts}
 
         build_layout_artifacts = []
         for index, artifact in enumerate(artifacts, start=1):

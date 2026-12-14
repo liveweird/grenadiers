@@ -369,6 +369,9 @@ mod respawn_tests;
 #[path = "controller_profile.rs"]
 mod profile;
 
+#[path = "controller_profile_stable_roster.rs"]
+mod profile_stable_roster;
+
 #[path = "controller_refuge_handoff.rs"]
 mod refuge_handoff;
 

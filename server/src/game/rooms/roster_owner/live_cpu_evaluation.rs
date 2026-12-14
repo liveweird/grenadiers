@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 #[path = "live_cpu_evaluation_identity.rs"]
 mod identity;
+#[path = "live_cpu_evaluation_v71.rs"]
+mod v71;
+pub(super) use v71::{run_v71, run_v71_for_board};
 
 use grenadiers_core::{
     game::{
         Direction, EnabledItems, MobNavigationPolicy, MobRewardPolicy, SeatId, StormCloudConfig,
     },
     room::{
-        BoardSize, BombCapacityDropMultiplier, CpuDifficulty, LairRoomConfiguration,
+        BoardSize, BombCapacityDropMultiplier, CpuDifficulty, CpuProfile, LairRoomConfiguration,
         RespawnLairTuning, RoomConfiguration, RoomSettings, SeatControl, SpikePitSettings,
         SpikePitTuning, SpikeRoomConfiguration,
     },
@@ -38,8 +41,16 @@ use identity::assert_identity;
 pub(super) const FULL_ROUND_CAP: usize = 10_800;
 
 pub(super) fn run(case: EvaluationCase, tick_cap: usize) -> Result<EpisodeEvidence, String> {
+    run_for_board(case, tick_cap, BoardSize::FifteenByThirteen)
+}
+
+pub(super) fn run_for_board(
+    case: EvaluationCase,
+    tick_cap: usize,
+    board: BoardSize,
+) -> Result<EpisodeEvidence, String> {
     let shadow = replay_v43::RecordingRosterRuntime::new_for_evaluation(
-        configuration(case.difficulty),
+        configuration_for_board(case.difficulty, board),
         settings(),
         generation_seeds(case.arena_seed),
         [case.simulation_root_seed; 32],
@@ -48,6 +59,7 @@ pub(super) fn run(case: EvaluationCase, tick_cap: usize) -> Result<EpisodeEviden
     .map_err(|error| format!("construct Replay43 evaluation fixture: {error:?}"))?;
     run_with_recording(
         case,
+        case.profile(),
         tick_cap,
         shadow,
         MobNavigationPolicy::SightEscapeV7,
@@ -69,6 +81,7 @@ pub(super) fn run_archived_v40(
     .map_err(|error| format!("construct Replay40 evaluation fixture: {error:?}"))?;
     run_with_recording(
         case,
+        case.profile(),
         tick_cap,
         shadow,
         MobNavigationPolicy::ReachedTargetV4,
@@ -90,6 +103,7 @@ pub(super) fn run_archived_v39(
     .map_err(|error| format!("construct Replay39 evaluation fixture: {error:?}"))?;
     run_with_recording(
         case,
+        case.profile(),
         tick_cap,
         shadow,
         MobNavigationPolicy::TimedEscapeV3,
@@ -121,6 +135,7 @@ fn cpu_provenance(case: EvaluationCase) -> Vec<(SeatId, CpuDifficulty, [u8; 32])
 
 fn run_with_recording(
     case: EvaluationCase,
+    profile: CpuProfile,
     tick_cap: usize,
     mut shadow: impl EvaluationRecording,
     navigation: MobNavigationPolicy,
@@ -131,6 +146,18 @@ fn run_with_recording(
     start_round(&mut shadow)?;
 
     let mut runtime = shadow.runtime().clone();
+    let runtime_profile = match case.difficulty {
+        CpuDifficulty::Easy => runtime.easy_cpu_profile(),
+        CpuDifficulty::Standard => runtime
+            .uses_clearance_cpu_profiles()
+            .then_some(CpuProfile::RECOVERY_V62_STANDARD),
+        CpuDifficulty::Hard => runtime.hard_cpu_profile(),
+    };
+    if runtime_profile != Some(profile) || profile.difficulty != case.difficulty {
+        return Err(format!(
+            "evaluation runtime expected {profile:?}; found {runtime_profile:?}"
+        ));
+    }
     let room_instance = runtime.identity().registry_serial;
     runtime.enable_evaluation_trace_for_test();
     let notice = runtime
@@ -148,7 +175,7 @@ fn run_with_recording(
                 seat,
                 room_instance,
                 cpu_seeds[index],
-                case.profile(),
+                profile,
             )
         })
         .collect::<Vec<_>>();
@@ -251,7 +278,7 @@ fn run_with_recording(
             deterministic: DeterministicMeasurement {
                 label: case.label,
                 difficulty: format!("{:?}", case.difficulty),
-                profile_version: case.profile().policy.version(),
+                profile_version: profile.policy.version(),
                 bomb_capacity_drop_multiplier: actual
                     .lifecycle
                     .settings()
@@ -288,6 +315,10 @@ fn run_with_recording(
 }
 
 pub(super) fn configuration(difficulty: CpuDifficulty) -> SpikeRoomConfiguration {
+    configuration_for_board(difficulty, BoardSize::FifteenByThirteen)
+}
+
+fn configuration_for_board(difficulty: CpuDifficulty, board: BoardSize) -> SpikeRoomConfiguration {
     SpikeRoomConfiguration::new(
         LairRoomConfiguration::new(
             RoomConfiguration::new(
@@ -298,7 +329,7 @@ pub(super) fn configuration(difficulty: CpuDifficulty) -> SpikeRoomConfiguration
                     SeatControl::Cpu,
                 ],
                 Some(difficulty),
-                BoardSize::FifteenByThirteen,
+                board,
             )
             .unwrap(),
             StormCloudConfig::Single,

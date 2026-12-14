@@ -1,6 +1,10 @@
 use crate::cpu::{Intent, MemoryKey};
 use crate::game::{CellId, PickupKind, Position, SeatId, Tick};
 
+#[path = "mob_graph_memory.rs"]
+mod mob_graph_memory;
+pub(crate) use mob_graph_memory::{MobGraphIntent, MobGraphPhase};
+
 pub const MAX_HOLD_TICKS: u8 = 12;
 pub const MAX_ROUTE_CELLS: usize = 4;
 pub const MAX_RECENT_CELLS: usize = 8;
@@ -114,6 +118,7 @@ pub struct UtilityMemory {
     strategic_intent: Option<StrategicIntent>,
     failed_target: Option<(StrategicTarget, Tick)>,
     failed_farm_approach: Option<(CellId, Tick)>,
+    mob_graph_intent: Option<MobGraphIntent>,
 }
 
 impl UtilityMemory {
@@ -135,6 +140,7 @@ impl UtilityMemory {
             strategic_intent: None,
             failed_target: None,
             failed_farm_approach: None,
+            mob_graph_intent: None,
         }
     }
 
@@ -255,6 +261,9 @@ impl UtilityMemory {
             strategic_intent: self.strategic_intent,
             failed_target: self.failed_target,
             failed_farm_approach: self.failed_farm_approach,
+            mob_graph_intent: self
+                .mob_graph_intent
+                .filter(|intent| intent.phase == MobGraphPhase::Completed),
             ..Self::new(self.key)
         }
     }

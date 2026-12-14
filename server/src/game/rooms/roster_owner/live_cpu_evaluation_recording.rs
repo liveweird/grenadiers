@@ -3,7 +3,7 @@ use grenadiers_core::{game::SeatId, room::DepartureReason};
 use super::{
     super::{
         replay_v8::ReplayAction,
-        replay_v39, replay_v40, replay_v41, replay_v42, replay_v43,
+        replay_v39, replay_v40, replay_v41, replay_v42, replay_v43, replay_v44,
         roster_runtime::{
             EvaluationOperation, RosterAction, RosterRuntime, RosterRuntimeInspection,
         },
@@ -86,6 +86,7 @@ recording!(replay_v40::RecordingRosterRuntime, replay_v40::verify_exact);
 recording!(replay_v41::RecordingRosterRuntime, replay_v41::verify_exact);
 recording!(replay_v42::RecordingRosterRuntime, replay_v42::verify_exact);
 recording!(replay_v43::RecordingRosterRuntime, replay_v43::verify_exact);
+recording!(replay_v44::RecordingRosterRuntime, replay_v44::verify_exact);
 
 pub(super) fn start_round(recording: &mut impl EvaluationRecording) -> Result<(), String> {
     recording.admit(SeatId::One, false)?;
@@ -112,6 +113,10 @@ pub(super) fn drain_trace(
         .drain_evaluation_trace_for_test()
         .map_err(|error| format!("evaluation trace failed: {error:?}"))?
     {
+        super::live_cpu_graph_egress_tests::observe_operation(
+            shadow.runtime().lifecycle().tick(),
+            operation,
+        );
         match operation {
             EvaluationOperation::HumanAction {
                 seat,

@@ -27,7 +27,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproducible weaknesses into bounded tuning or further combat/equipment tactics. Preserve
     real queued-driver progress regressions, both reference matrices, bounded planning work
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
-- [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve live Hard70
+- [next] **AI-CHALLENGER — approved search/learning experiment.** Preserve the frozen Hard70 reference
   and the v1.3.55 Search source and executable. Follow the [experimental contract](docs/game/cpu-challenger.md).
   Keep v1.3.57, v1.3.58 and the [completed experiment record](docs/history/backlog.md#cpu-challenger-experiments-in-december-2026)
   available for comparison.
@@ -74,7 +74,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [public corridor graph](docs/history/cpu-current-mob-graph-egress-2026-12-14.md)
     discovers both legs, completes the same escape, and avoids a repeat detour
     from the same branch. In 32 established soak pairs, ten further attempts
-    produce no accepted moves. A [shorter-pulse audit](docs/history/cpu-current-mob-graph-refusals-2026-12-14.md)
+    produce no accepted moves. The [Hard71 development verification](docs/history/cpu-hard71-pursuit-2026-12-14.md)
+    preserves the ordinary round in 68 of 72 pairs across all supported board
+    sizes. Keep working on pursuit losses that begin after the graph can no
+    longer find a departure. A [shorter-pulse audit](docs/history/cpu-current-mob-graph-refusals-2026-12-14.md)
     finds valid shorter movement for Seat Four in Map 29 and Seat Three in Map 31.
     Both moves admit in native replays and neither prevents the elimination.
     The [stopped-junction trial](docs/history/cpu-current-mob-graph-stop-egress-2026-12-14.md)

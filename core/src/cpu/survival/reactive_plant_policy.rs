@@ -92,3 +92,37 @@ pub fn plan_hard_opportunity_v70_with_origin(
         GoalModes::visible_yield_farm_opportunity(),
     )
 }
+
+/// Hard70 followed by a bounded, certified graph-egress preference when a
+/// visible mob is pursuing the actor into a dangling branch.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_hard_mob_egress_v71_with_origin(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+) -> Result<LairSurvivalPlan, PolicyError> {
+    plan_hard_opportunity_v70_with_origin(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        rng,
+        work,
+    )
+    .map(|plan| {
+        super::mob_graph_egress::prefer_graph_egress(
+            observation,
+            memory,
+            history,
+            settled_stop_tick,
+            origin,
+            plan,
+            work,
+        )
+    })
+}

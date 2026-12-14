@@ -72,7 +72,9 @@ pub(crate) use plant::{
 };
 pub use plant::{plan_ordinary_plant, plan_timed_weapon_plant};
 pub(crate) use plant_diagnostic::derive_lair_plant_placement;
-pub(crate) use pulse::{PulseOriginGrace, certify_escape_pulse, certify_lair_escape_pulse};
+pub(crate) use pulse::{
+    PulseOriginGrace, STOPPED_PUBLICATION_TICKS, certify_escape_pulse, certify_lair_escape_pulse,
+};
 pub use pulse::{certify_lair_pulse, certify_pulse};
 pub use punch::plan_punch;
 pub(crate) use respawn_pulse::certify_respawn_pulse;

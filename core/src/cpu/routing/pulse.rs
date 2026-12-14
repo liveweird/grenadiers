@@ -18,6 +18,7 @@ use super::validation::{self as routing_validation, Context};
 use super::{RouteAssurance, RouteFailure, RouteMode};
 
 mod validation;
+pub(crate) use validation::STOPPED_PUBLICATION_TICKS;
 use validation::{MAX_CONDITIONAL_TICKS, validate_request};
 
 #[derive(Clone, Copy)]

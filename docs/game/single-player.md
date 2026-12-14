@@ -37,6 +37,10 @@ opponent. Immediate attacks, eligible item opportunities and existing commitment
 normal treatment. This can produce an earlier useful opening bomb; it grants no new planting or
 escape capability and does not guarantee a win against a person.
 
+When a mob approaches and the usual move would enter a dead end, Hard can choose a clear
+corridor with an onward turn. Every move is checked against the current board and hazards.
+A short departure that stays in the same tile must also pass an extra stopped-safety check.
+
 ## Settings, start and rematch
 
 Configure the match before marking yourself Ready. The CPU acknowledges the current settings

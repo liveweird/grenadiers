@@ -38,8 +38,30 @@ fn runtime_with_family(family: CpuPolicyFamily) -> RosterRuntime {
         CpuPolicyFamily::OpportunityHardV70 => {
             RosterRuntime::new_spike_v21_opportunity_with_navigation
         }
+        CpuPolicyFamily::MobGraphHardV71 => RosterRuntime::new_spike_v21_mob_graph_with_navigation,
     };
     constructor(
+        tests::identity(tests::configuration_for(2, BoardSize::ThirteenByEleven)),
+        RoomSettings::DEFAULT
+            .with_enabled_items(EnabledItems::ALL)
+            .with_bomb_capacity_drop_multiplier(BombCapacityDropMultiplier::DEFAULT),
+        SpikeRuntimeEnvironment {
+            cloud: StormCloudConfig::Single,
+            lairs: RespawnLairTuning::DEFAULT,
+            spike_pits: SpikePitTuning::DEFAULT,
+            navigation: MobNavigationPolicy::TimedEscapeV3,
+        },
+        RoundSeedSource::with_entropy(|bytes| {
+            bytes.fill(65);
+            Ok(())
+        }),
+        Arc::new(|epoch| Ok(SimulationSeed::new([epoch as u8; 32]))),
+    )
+    .unwrap()
+}
+
+fn reward_runtime() -> RosterRuntime {
+    RosterRuntime::new_spike_v21_rewards_with_navigation(
         tests::identity(tests::configuration_for(2, BoardSize::ThirteenByEleven)),
         RoomSettings::DEFAULT
             .with_enabled_items(EnabledItems::ALL)
@@ -92,6 +114,7 @@ fn cpu_family_survives_settings_updates_and_simulation_resets() {
         CpuPolicyFamily::CertifiedEasyV68,
         CpuPolicyFamily::ProgressHardV69,
         CpuPolicyFamily::OpportunityHardV70,
+        CpuPolicyFamily::MobGraphHardV71,
     ] {
         assert_family_survives_settings_and_resets(family);
     }
@@ -257,6 +280,31 @@ fn opportunity_family_changes_only_the_selected_hard_planner() {
     assert_eq!(
         new.easy_cpu_profile(),
         Some(CpuProfile::CERTIFIED_CADENCE_V68_EASY)
+    );
+    tests::start(&mut old, 2);
+    tests::start(&mut new, 2);
+    let before = old.replay_inspection();
+    let after = new.replay_inspection();
+    assert_eq!(before.simulation, after.simulation);
+    assert_eq!(before.lifecycle, after.lifecycle);
+    assert_eq!(before.construction_profile, after.construction_profile);
+    assert_ne!(before.cpu_family, after.cpu_family);
+}
+
+#[test]
+fn mob_graph_family_keeps_navigation_rewards_and_selects_only_hard71() {
+    let mut old = reward_runtime();
+    let mut new = runtime_with_family(CpuPolicyFamily::MobGraphHardV71);
+    assert_eq!(new.hard_cpu_profile(), Some(CpuProfile::HARD_V71));
+    assert_eq!(old.hard_cpu_profile(), Some(CpuProfile::HARD_V70));
+    assert_eq!(
+        new.easy_cpu_profile(),
+        Some(CpuProfile::CERTIFIED_CADENCE_V68_EASY)
+    );
+    assert_eq!(new.mob_navigation, old.mob_navigation);
+    assert_eq!(
+        new.mob_reward_policy,
+        grenadiers_core::game::MobRewardPolicy::BasicUpgradeV1
     );
     tests::start(&mut old, 2);
     tests::start(&mut new, 2);

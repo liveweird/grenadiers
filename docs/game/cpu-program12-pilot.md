@@ -4,7 +4,8 @@
 
 Test whether one small policy update sequence improves completion of both owned-bomb-survival
 preludes over a fresh policy. This is a task diagnostic, not stronger arena play, learned cue use,
-general safety or permission to scale training. Keep live Hard70 and retained Search unchanged.
+general safety or permission to scale training. Keep the pilot inactive and preserve the frozen
+Hard70 and Search comparisons.
 
 Require the accepted [development controls](../history/cpu-clearance-control-2026-12-06.md),
 [first training fixture](../history/cpu-training-support-2026-12-06.md) and

@@ -1,4 +1,43 @@
 use super::*;
+use grenadiers_core::room::CpuProfile;
+
+#[test]
+fn live_registry_selects_matching_runtime_and_controller_cpu_profiles() {
+    let rooms = rooms(std::time::Instant::now());
+    for (difficulty, runtime, controller) in [
+        (
+            CpuDifficulty::Easy,
+            CpuProfile::HARD_V70,
+            CpuProfile::CERTIFIED_CADENCE_V68_EASY,
+        ),
+        (
+            CpuDifficulty::Standard,
+            CpuProfile::HARD_V70,
+            CpuProfile::RECOVERY_V62_STANDARD,
+        ),
+        (
+            CpuDifficulty::Hard,
+            CpuProfile::HARD_V71,
+            CpuProfile::HARD_V71,
+        ),
+    ] {
+        let configuration = configuration(
+            &[
+                SeatControl::Human,
+                SeatControl::Cpu,
+                SeatControl::Cpu,
+                SeatControl::Cpu,
+            ],
+            Some(difficulty),
+        );
+        assert_eq!(
+            rooms
+                .live_cpu_profiles_for_test(configuration.into())
+                .unwrap(),
+            (Some(runtime), vec![controller; 3]),
+        );
+    }
+}
 
 #[tokio::test]
 async fn all_live_cpu_tiers_publish_gameplay21_with_weighted_room_identity() {

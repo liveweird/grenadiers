@@ -12,7 +12,7 @@ scripts/measure-game.sh --cpu-live-rounds
 
 This separate release-profile matrix uses the actual four-seat roster owner with one human and
 three CPUs, all items enabled, live ×5 extra-bomb weighting, storm, lairs and spikes. It binds
-generator7, pit-layout2, gameplay21/ContactV2, Easy68, Standard62 and Hard70 through private
+generator7, pit-layout2, gameplay21/ContactV2, Easy68, Standard62 and the Hard70 reference through private
 Replay43 with `SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). The 15×13 arena, environment and initial physical state match across difficulties.
 Arena, simulation-root and CPU seeds are explicit independent inputs.
 
@@ -42,6 +42,9 @@ one cell. They do not measure complete physical stillness. Intent counts sample 
 controller summary and may persist after elimination; they are not active-goal durations.
 The [dated comparison](../history/cpu-live-evaluation-2026-11-05.md) records the observed seed
 coverage and current Easy/Standard equivalence.
+
+Use the `hard71_graph_` Rust tests for the active Hard policy. They compare the same
+queued owner inputs against Hard70 and verify Hard71 through private Replay44.
 
 ## Offline challenger reference runner
 

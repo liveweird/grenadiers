@@ -1,0 +1,59 @@
+--- a/core/src/cpu/experimental/lair_lateral_witness.rs
++++ b/core/src/cpu/experimental/lair_lateral_witness.rs
+@@ -44 +43,0 @@
+-    assert!(matches!(direction, Direction::East | Direction::West));
+@@ -46 +45 @@
+-    assert!(last.0.checked_sub(first.0).is_some_and(|span| span <= 18));
++    assert!(last.0.checked_sub(first.0).is_some_and(|span| span <= 48));
+@@ -132,2 +131,2 @@
+-    let Some(actor_x) = parts.actors.iter().find_map(|actor| match actor {
+-        ObservedActor::Visible(actor) if actor.seat == trial.seat => Some(actor.position.x),
++    let Some(actor_position) = parts.actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(actor) if actor.seat == trial.seat => Some(actor.position),
+@@ -140,3 +139,4 @@
+-        Direction::East => endpoint.min().x > actor_x,
+-        Direction::West => endpoint.max().x < actor_x,
+-        Direction::North | Direction::South => false,
++        Direction::East => endpoint.min().x > actor_position.x,
++        Direction::West => endpoint.max().x < actor_position.x,
++        Direction::North => endpoint.max().y < actor_position.y,
++        Direction::South => endpoint.min().y > actor_position.y,
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -232,0 +233,36 @@
++#[test]
++#[ignore = "opt-in Map67 branch entry alternatives through real owner admission"]
++fn selected_current_mob_branch_choice() {
++    let case = EvaluationCase {
++        label: "current-mob-branch-choice",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 67,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::BombRetreat,
++    };
++    let native = || {
++        capture(795..=1180, || {
++            run(case, FULL_ROUND_CAP).expect("fixed native round")
++        })
++    };
++    let (control, baseline) = native();
++    assert_run(&control);
++    assert_eq!(control.measurement.deterministic.running_updates, 2161);
++    assert_eq!(baseline.eliminated_at, Some(1119));
++    emit("ordinary", None, &control, &baseline, None);
++
++    for (label, direction, first, through, hold) in [
++        ("east-one", Direction::East, 822, 822, 12),
++        ("south-one", Direction::South, 822, 822, 12),
++        ("east-early-repeat", Direction::East, 807, 852, 12),
++        ("east-repeat", Direction::East, 822, 867, 12),
++        ("south-repeat", Direction::South, 822, 867, 12),
++    ] {
++        let ((trial, trace), witness) =
++            with_lair_lateral_witness(FOCAL, Tick(first), Tick(through), direction, hold, native);
++        assert_run(&trial);
++        emit(label, Some(Tick(through)), &trial, &trace, Some(&witness));
++    }
++}
++

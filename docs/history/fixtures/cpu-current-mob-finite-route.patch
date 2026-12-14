@@ -1,0 +1,1043 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/finite_route_feasibility.rs
+@@ -0,0 +1,351 @@
++use crate::cpu::forecast::{HazardForecast, TickWindow};
++use crate::cpu::lair_contact::{ContactEnvelopeError, MobContactEnvelope};
++use crate::cpu::routing::{
++    FiniteHintFailure, RouteFailure, RouteMode, RouteStep, replay_finite_hint,
++};
++use crate::cpu::{MemoryKey, MobContactLease, Observation, WorkBudget};
++use crate::game::{CellId, Direction, MovementSegment, Position, Tick};
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct FiniteRouteHint {
++    pub start_window: TickWindow,
++    pub settled_stop_tick: Tick,
++    pub mode: RouteMode,
++    pub destination: CellId,
++    pub steps: Vec<RouteStep>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FiniteRouteStage {
++    InvalidBasis,
++    RouteReplay,
++    TerminalDestination,
++    TerminalSuffix,
++    Teleporter,
++    MobContact,
++    VisibleRival,
++    SpikePitGuard,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FiniteRouteFailure {
++    pub stage: FiniteRouteStage,
++    pub route_failure: Option<RouteFailure>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FiniteRouteOutcome {
++    Feasible,
++    Infeasible(FiniteRouteFailure),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FiniteRoutePose {
++    pub first_update: Tick,
++    pub position: Position,
++    pub heading: Direction,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct FiniteRouteFeasibility {
++    pub outcome: FiniteRouteOutcome,
++    pub survive_until: Option<Tick>,
++    pub final_positions: Vec<FiniteRoutePose>,
++    pub work_spent: u32,
++}
++
++pub fn assess_finite_lair_route(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    hint: &FiniteRouteHint,
++    work: &mut WorkBudget,
++) -> FiniteRouteFeasibility {
++    let before = work.spent();
++    let parts = observation.parts();
++    let expected_key = MemoryKey {
++        world: parts.world,
++        cpu_seat: parts.recipient,
++    };
++    if forecast.key() != expected_key
++        || forecast.basis_tick() != parts.tick
++        || forecast.dimensions() != (parts.arena.width, parts.arena.height)
++    {
++        return failed(
++            before,
++            work,
++            FiniteRouteStage::InvalidBasis,
++            Some(RouteFailure::IdentityMismatch),
++            None,
++            Vec::new(),
++        );
++    }
++    let route = match replay_finite_hint(
++        observation,
++        forecast,
++        hint.start_window,
++        hint.settled_stop_tick,
++        hint.mode,
++        &hint.steps,
++        hint.destination,
++        work,
++    ) {
++        Ok(route) => route,
++        Err(FiniteHintFailure::Replay(error)) => {
++            return failed(
++                before,
++                work,
++                FiniteRouteStage::RouteReplay,
++                Some(error),
++                None,
++                Vec::new(),
++            );
++        }
++        Err(FiniteHintFailure::Destination) => {
++            return failed(
++                before,
++                work,
++                FiniteRouteStage::TerminalDestination,
++                Some(RouteFailure::NoRoute),
++                None,
++                Vec::new(),
++            );
++        }
++        Err(FiniteHintFailure::Terminal(error)) => {
++            return failed(
++                before,
++                work,
++                FiniteRouteStage::TerminalSuffix,
++                Some(error),
++                None,
++                Vec::new(),
++            );
++        }
++    };
++    let survive_until = route.survive_until();
++    let Some(lane_count) = route
++        .start_window()
++        .end
++        .0
++        .checked_sub(route.start_window().start.0)
++        .and_then(|count| u32::try_from(count).ok())
++    else {
++        return failed(
++            before,
++            work,
++            FiniteRouteStage::TerminalDestination,
++            Some(RouteFailure::Capacity),
++            Some(survive_until),
++            Vec::new(),
++        );
++    };
++    if work.try_take(lane_count).is_err() {
++        return failed(
++            before,
++            work,
++            FiniteRouteStage::TerminalDestination,
++            Some(RouteFailure::WorkExhausted),
++            Some(survive_until),
++            Vec::new(),
++        );
++    }
++    let final_positions = match final_positions(&route) {
++        Some(positions) => positions,
++        None => {
++            return failed(
++                before,
++                work,
++                FiniteRouteStage::TerminalDestination,
++                Some(RouteFailure::InvalidRequest),
++                Some(survive_until),
++                Vec::new(),
++            );
++        }
++    };
++    if let Err(error) = teleporter_clear(observation, &route, &hint.steps, work) {
++        return failed(
++            before,
++            work,
++            FiniteRouteStage::Teleporter,
++            Some(error),
++            Some(survive_until),
++            final_positions,
++        );
++    }
++    if let Err(error) = MobContactLease::certify_route(observation, &route, work) {
++        return failed(
++            before,
++            work,
++            FiniteRouteStage::MobContact,
++            Some(error),
++            Some(survive_until),
++            final_positions,
++        );
++    }
++    if let Err(error) = super::finite_route_rivals::route_is_clear(observation, &route, work) {
++        return failed(
++            before,
++            work,
++            FiniteRouteStage::VisibleRival,
++            Some(error),
++            Some(survive_until),
++            final_positions,
++        );
++    }
++    for first in route.start_window().start.0..route.start_window().end.0 {
++        let Some(lane) = route.lane(Tick(first)) else {
++            return failed(
++                before,
++                work,
++                FiniteRouteStage::SpikePitGuard,
++                Some(RouteFailure::InvalidRequest),
++                Some(survive_until),
++                final_positions,
++            );
++        };
++        match lane.spike_pits_match_at(observation, work) {
++            Ok(true) => {}
++            Ok(false) => {
++                return failed(
++                    before,
++                    work,
++                    FiniteRouteStage::SpikePitGuard,
++                    Some(RouteFailure::NoRoute),
++                    Some(survive_until),
++                    final_positions,
++                );
++            }
++            Err(error) => {
++                return failed(
++                    before,
++                    work,
++                    FiniteRouteStage::SpikePitGuard,
++                    Some(error),
++                    Some(survive_until),
++                    final_positions,
++                );
++            }
++        }
++    }
++    FiniteRouteFeasibility {
++        outcome: FiniteRouteOutcome::Feasible,
++        survive_until: Some(survive_until),
++        final_positions,
++        work_spent: work.spent().saturating_sub(before),
++    }
++}
++
++fn failed(
++    before: u32,
++    work: &WorkBudget,
++    stage: FiniteRouteStage,
++    route_failure: Option<RouteFailure>,
++    survive_until: Option<Tick>,
++    final_positions: Vec<FiniteRoutePose>,
++) -> FiniteRouteFeasibility {
++    FiniteRouteFeasibility {
++        outcome: FiniteRouteOutcome::Infeasible(FiniteRouteFailure {
++            stage,
++            route_failure,
++        }),
++        survive_until,
++        final_positions,
++        work_spent: work.spent().saturating_sub(before),
++    }
++}
++
++fn final_positions(route: &crate::cpu::routing::RouteCertificate) -> Option<Vec<FiniteRoutePose>> {
++    let last = Tick(route.survive_until().0.checked_sub(1)?);
++    (route.start_window().start.0..route.start_window().end.0)
++        .map(|first| {
++            let first_update = Tick(first);
++            let (position, heading) = route.lane(first_update)?.pose_at(last)?;
++            Some(FiniteRoutePose {
++                first_update,
++                position,
++                heading,
++            })
++        })
++        .collect()
++}
++
++fn teleporter_clear(
++    observation: &Observation,
++    route: &crate::cpu::routing::RouteCertificate,
++    steps: &[RouteStep],
++    work: &mut WorkBudget,
++) -> Result<(), RouteFailure> {
++    let envelope = MobContactEnvelope::new(observation, work).map_err(contact_failure)?;
++    let movement_updates = steps
++        .iter()
++        .filter_map(|step| match step {
++            RouteStep::Move { updates, .. } => Some(*updates),
++            RouteStep::Wait { .. } => None,
++        })
++        .try_fold(0_u8, u8::checked_add)
++        .ok_or(RouteFailure::Capacity)?;
++    if !crate::cpu::lair_contact::teleport::is_clear(
++        &envelope,
++        observation,
++        route.survive_until(),
++        movement_updates,
++        work,
++    )
++    .map_err(contact_failure)?
++    {
++        return Err(RouteFailure::NoRoute);
++    }
++    for first in route.start_window().start.0..route.start_window().end.0 {
++        let lane = route
++            .lane(Tick(first))
++            .ok_or(RouteFailure::InvalidRequest)?;
++        let mut previous = lane
++            .pose_at(route.basis_tick())
++            .ok_or(RouteFailure::InvalidRequest)?
++            .0;
++        let first_tick = route
++            .basis_tick()
++            .0
++            .checked_add(1)
++            .ok_or(RouteFailure::InvalidRequest)?;
++        for value in first_tick..route.survive_until().0 {
++            let tick = Tick(value);
++            let current = lane.pose_at(tick).ok_or(RouteFailure::InvalidRequest)?.0;
++            let end = Tick(value.checked_add(1).ok_or(RouteFailure::InvalidRequest)?);
++            let scan_units = observation
++                .parts()
++                .pickups
++                .len()
++                .checked_add(observation.parts().flames.len())
++                .and_then(|count| u32::try_from(count).ok())
++                .ok_or(RouteFailure::Capacity)?;
++            work.try_take(scan_units)
++                .map_err(|_| RouteFailure::WorkExhausted)?;
++            if !crate::cpu::lair_contact::teleport::motion_is_clear(
++                observation,
++                TickWindow { start: tick, end },
++                &[MovementSegment::new(previous, current)],
++                work,
++            )
++            .map_err(contact_failure)?
++            {
++                return Err(RouteFailure::NoRoute);
++            }
++            previous = current;
++        }
++    }
++    Ok(())
++}
++
++fn contact_failure(error: ContactEnvelopeError) -> RouteFailure {
++    match error {
++        ContactEnvelopeError::WorkExhausted => RouteFailure::WorkExhausted,
++        ContactEnvelopeError::Capacity => RouteFailure::Capacity,
++        ContactEnvelopeError::Unsupported | ContactEnvelopeError::InvalidTime => {
++            RouteFailure::InvalidRequest
++        }
++    }
++}
++
++#[cfg(test)]
++#[path = "finite_route_feasibility_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/experimental/finite_route_feasibility_tests.rs
+@@ -0,0 +1,80 @@
++use super::*;
++use crate::cpu::forecast::TickWindow;
++use crate::cpu::routing::tests::{forecast_for, observation};
++use crate::cpu::routing::{RouteFailure, RouteMode, RouteStep};
++use crate::cpu::{WorkBudget, WorldId};
++use crate::game::{CellId, Direction, Tick};
++
++fn hint(steps: Vec<RouteStep>) -> FiniteRouteHint {
++    FiniteRouteHint {
++        start_window: TickWindow {
++            start: Tick(1),
++            end: Tick(2),
++        },
++        settled_stop_tick: Tick(0),
++        mode: RouteMode::CertifiedOnly,
++        destination: CellId::new(2, 1),
++        steps,
++    }
++}
++
++#[test]
++fn mismatched_forecast_is_reported_before_route_work() {
++    let basis = observation(Vec::new(), Vec::new());
++    let forecast = forecast_for(&basis);
++    let changed = basis
++        .map_parts(|parts| {
++            parts.world = WorldId {
++                room_instance: 99,
++                physical_round: 1,
++            };
++        })
++        .unwrap();
++    let result = assess_finite_lair_route(
++        &changed,
++        &forecast,
++        &hint(vec![
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 1,
++            },
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 1,
++            },
++        ]),
++        &mut WorkBudget::new(64),
++    );
++
++    assert_eq!(result.work_spent, 0);
++    assert_eq!(
++        result.outcome,
++        FiniteRouteOutcome::Infeasible(FiniteRouteFailure {
++            stage: FiniteRouteStage::InvalidBasis,
++            route_failure: Some(RouteFailure::IdentityMismatch),
++        })
++    );
++}
++
++#[test]
++fn malformed_hint_is_distinct_from_terminal_and_contact_failure() {
++    let basis = observation(Vec::new(), Vec::new());
++    let forecast = forecast_for(&basis);
++    let result = assess_finite_lair_route(
++        &basis,
++        &forecast,
++        &hint(vec![RouteStep::Move {
++            direction: Direction::East,
++            updates: 1,
++        }]),
++        &mut WorkBudget::new(64),
++    );
++
++    assert_eq!(
++        result.outcome,
++        FiniteRouteOutcome::Infeasible(FiniteRouteFailure {
++            stage: FiniteRouteStage::RouteReplay,
++            route_failure: Some(RouteFailure::InvalidRequest),
++        })
++    );
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/finite_route_rivals.rs
+@@ -0,0 +1,138 @@
++use crate::cpu::routing::{RouteCertificate, RouteFailure};
++use crate::cpu::{Observation, ObservedActor, WorkBudget};
++use crate::game::player_collision::PlayerObstacle;
++use crate::game::{Direction, Position, Tick};
++
++pub(super) fn route_is_clear(
++    observation: &Observation,
++    route: &RouteCertificate,
++    work: &mut WorkBudget,
++) -> Result<(), RouteFailure> {
++    work.try_take(
++        u32::try_from(observation.parts().actors.len()).map_err(|_| RouteFailure::Capacity)?,
++    )
++    .map_err(|_| RouteFailure::WorkExhausted)?;
++    let obstacles = observation
++        .parts()
++        .actors
++        .iter()
++        .filter_map(|candidate| match candidate {
++            ObservedActor::Visible(rival)
++                if rival.alive && rival.seat != observation.parts().recipient =>
++            {
++                Some(PlayerObstacle::stationary(rival.seat, rival.position))
++            }
++            _ => None,
++        })
++        .collect::<Vec<_>>();
++    let lanes = route
++        .start_window()
++        .end
++        .0
++        .checked_sub(route.start_window().start.0)
++        .ok_or(RouteFailure::InvalidRequest)?;
++    let ticks = route
++        .survive_until()
++        .0
++        .checked_sub(route.basis_tick().0)
++        .ok_or(RouteFailure::InvalidRequest)?;
++    let units = usize::try_from(lanes)
++        .ok()
++        .and_then(|lanes| {
++            usize::try_from(ticks)
++                .ok()
++                .and_then(|ticks| lanes.checked_mul(ticks))
++        })
++        .and_then(|segments| segments.checked_mul(obstacles.len()))
++        .and_then(|units| u32::try_from(units).ok())
++        .ok_or(RouteFailure::Capacity)?;
++    work.try_take(units)
++        .map_err(|_| RouteFailure::WorkExhausted)?;
++    for first in route.start_window().start.0..route.start_window().end.0 {
++        let lane = route
++            .lane(Tick(first))
++            .ok_or(RouteFailure::InvalidRequest)?;
++        let mut previous = lane
++            .pose_at(route.basis_tick())
++            .ok_or(RouteFailure::InvalidRequest)?
++            .0;
++        for value in route.basis_tick().0 + 1..route.survive_until().0 {
++            let current = lane
++                .pose_at(Tick(value))
++                .ok_or(RouteFailure::InvalidRequest)?
++                .0;
++            if !segment_is_clear(observation.parts().recipient, previous, current, &obstacles) {
++                return Err(RouteFailure::NoRoute);
++            }
++            previous = current;
++        }
++    }
++    Ok(())
++}
++
++fn segment_is_clear(
++    seat: crate::game::SeatId,
++    start: Position,
++    end: Position,
++    obstacles: &[PlayerObstacle],
++) -> bool {
++    let (direction, requested) = if end.x > start.x && end.y == start.y {
++        (Direction::East, end.x - start.x)
++    } else if end.x < start.x && end.y == start.y {
++        (Direction::West, start.x - end.x)
++    } else if end.y > start.y && end.x == start.x {
++        (Direction::South, end.y - start.y)
++    } else if end.y < start.y && end.x == start.x {
++        (Direction::North, start.y - end.y)
++    } else if end.x != start.x && end.y != start.y {
++        let horizontal_first = Position {
++            x: end.x,
++            y: start.y,
++        };
++        let vertical_first = Position {
++            x: start.x,
++            y: end.y,
++        };
++        return segment_is_clear(seat, start, horizontal_first, obstacles)
++            && segment_is_clear(seat, horizontal_first, end, obstacles)
++            && segment_is_clear(seat, start, vertical_first, obstacles)
++            && segment_is_clear(seat, vertical_first, end, obstacles);
++    } else {
++        return true;
++    };
++    crate::game::player_collision::clip_player_segment(seat, start, direction, requested, obstacles)
++        .distance
++        == requested
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::game::{MovementSegment, SeatId};
++
++    #[test]
++    fn diagonal_sweep_requires_both_axis_orders_to_clear_public_rivals() {
++        let start = Position::center(crate::game::CellId::new(1, 1));
++        let end = Position::center(crate::game::CellId::new(2, 2));
++        let vertical_first = Position {
++            x: start.x,
++            y: end.y,
++        };
++        let horizontal_first = Position {
++            x: end.x,
++            y: start.y,
++        };
++        let rival = PlayerObstacle {
++            seat: SeatId::One,
++            segment: MovementSegment::new(horizontal_first, horizontal_first),
++        };
++        assert!(segment_is_clear(
++            SeatId::Two,
++            start,
++            vertical_first,
++            &[rival]
++        ));
++        assert!(segment_is_clear(SeatId::Two, vertical_first, end, &[rival]));
++        assert!(!segment_is_clear(SeatId::Two, start, end, &[rival],));
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -10,0 +11,2 @@
++mod finite_route_feasibility;
++mod finite_route_rivals;
+@@ -34,0 +37,4 @@
++};
++pub use finite_route_feasibility::{
++    FiniteRouteFailure, FiniteRouteFeasibility, FiniteRouteHint, FiniteRouteOutcome,
++    FiniteRoutePose, FiniteRouteStage, assess_finite_lair_route,
+--- /dev/null
++++ b/core/src/cpu/routing/finite_route_hint_tests.rs
+@@ -0,0 +1,96 @@
++use super::*;
++use crate::cpu::WorkBudget;
++use crate::cpu::forecast::TickWindow;
++use crate::cpu::routing::tests::{forecast_for, observation};
++use crate::cpu::routing::{RouteMode, RouteStep};
++use crate::game::{CellId, Direction, Tick};
++
++fn replay(steps: &[RouteStep], destination: CellId) -> Result<RouteCertificate, FiniteHintFailure> {
++    let observed = observation(Vec::new(), Vec::new());
++    let hazards = forecast_for(&observed);
++    replay_finite_hint(
++        &observed,
++        &hazards,
++        TickWindow {
++            start: Tick(1),
++            end: Tick(2),
++        },
++        Tick(0),
++        RouteMode::CertifiedOnly,
++        steps,
++        destination,
++        &mut WorkBudget::new(65_536),
++    )
++}
++
++#[test]
++fn explicit_hint_computes_ten_update_terminal_suffix_from_final_stop() {
++    let route = replay(
++        &[
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 1,
++            },
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 1,
++            },
++        ],
++        CellId::new(2, 1),
++    )
++    .unwrap();
++
++    assert_eq!(route.survive_until(), Tick(16));
++    assert_eq!(route.steps().len(), 2);
++}
++
++#[test]
++fn explicit_hint_rejects_wrong_destination_and_unbounded_shape() {
++    let steps = [
++        RouteStep::Move {
++            direction: Direction::East,
++            updates: 1,
++        },
++        RouteStep::Move {
++            direction: Direction::East,
++            updates: 1,
++        },
++    ];
++    assert_eq!(
++        replay(&steps, CellId::new(3, 1)),
++        Err(FiniteHintFailure::Destination)
++    );
++    assert_eq!(
++        replay(&steps[..1], CellId::new(2, 1)),
++        Err(FiniteHintFailure::Replay(RouteFailure::InvalidRequest))
++    );
++    assert_eq!(
++        replay(
++            &[
++                RouteStep::Wait { updates: 1 },
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: 1,
++                },
++            ],
++            CellId::new(2, 1),
++        ),
++        Err(FiniteHintFailure::Replay(RouteFailure::InvalidRequest))
++    );
++    assert_eq!(
++        replay(
++            &[
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: 13,
++                },
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: 1,
++                },
++            ],
++            CellId::new(2, 1),
++        ),
++        Err(FiniteHintFailure::Replay(RouteFailure::InvalidRequest))
++    );
++}
+--- a/core/src/cpu/routing/mod.rs
++++ b/core/src/cpu/routing/mod.rs
+@@ -64,0 +65,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) use route_hints::{FiniteHintFailure, replay_finite_hint};
+--- a/core/src/cpu/routing/route_hints.rs
++++ b/core/src/cpu/routing/route_hints.rs
+@@ -3 +3 @@
+-use crate::cpu::forecast::HazardForecast;
++use crate::cpu::forecast::{HazardForecast, TickWindow};
+@@ -5 +5 @@
+-use crate::game::{CellId, Direction};
++use crate::game::{CellId, Direction, Position, Tick};
+@@ -10,0 +11,140 @@
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum FiniteHintFailure {
++    Replay(RouteFailure),
++    Destination,
++    Terminal(RouteFailure),
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn replay_finite_hint(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    start_window: TickWindow,
++    settled_stop_tick: Tick,
++    mode: super::RouteMode,
++    steps: &[RouteStep],
++    destination: CellId,
++    work: &mut WorkBudget,
++) -> Result<RouteCertificate, FiniteHintFailure> {
++    if mode == super::RouteMode::ReactiveStationaryAssumptions
++        || !(2..=5).contains(&steps.len())
++        || !matches!(steps.first(), Some(RouteStep::Move { .. }))
++        || steps.iter().any(|step| match step {
++            RouteStep::Move { updates, .. } => {
++                *updates == 0 || *updates > super::CERTIFIED_MOVE_UPDATES
++            }
++            RouteStep::Wait { updates } => *updates == 0 || *updates > 96,
++        })
++        || steps
++            .iter()
++            .filter_map(|step| match step {
++                RouteStep::Move { updates, .. } => Some(u16::from(*updates)),
++                RouteStep::Wait { .. } => None,
++            })
++            .try_fold(0_u16, u16::checked_add)
++            .is_none_or(|updates| updates == 0 || updates > 96)
++    {
++        return Err(FiniteHintFailure::Replay(RouteFailure::InvalidRequest));
++    }
++    work.try_take(
++        u32::try_from(steps.len())
++            .map_err(|_| FiniteHintFailure::Replay(RouteFailure::Capacity))?,
++    )
++    .map_err(|_| FiniteHintFailure::Replay(RouteFailure::WorkExhausted))?;
++    let mut request = RouteRequest {
++        start_window,
++        settled_stop_tick,
++        survive_until: forecast.horizon_end(),
++        mode,
++        limits: super::RouteLimits {
++            max_steps: u8::try_from(steps.len()).unwrap_or(0),
++            max_expansions: 1,
++        },
++    };
++    let context = validation::validate(
++        observation,
++        forecast,
++        request.start_window,
++        request.survive_until,
++    )
++    .map_err(FiniteHintFailure::Replay)?;
++    validate_request(&context, forecast, request).map_err(FiniteHintFailure::Replay)?;
++    let (lanes, assumptions) = initial_lanes(&context, &[forecast], request, None, None, work)
++        .map_err(FiniteHintFailure::Replay)?;
++    let mut node = SearchNode {
++        steps: Vec::new(),
++        lanes,
++        assumptions,
++    };
++    for &step in steps {
++        apply_step(&context, &[forecast], request, step, &mut node, work)
++            .map_err(FiniteHintFailure::Replay)?;
++    }
++    work.try_take(
++        u32::try_from(node.lanes.len())
++            .map_err(|_| FiniteHintFailure::Replay(RouteFailure::Capacity))?,
++    )
++    .map_err(|_| FiniteHintFailure::Replay(RouteFailure::WorkExhausted))?;
++    if !node
++        .lanes
++        .iter()
++        .all(|lane| at_destination(lane.motion.position, destination, observation))
++    {
++        return Err(FiniteHintFailure::Destination);
++    }
++    let final_stop = node
++        .lanes
++        .iter()
++        .filter_map(|lane| lane.last_stop)
++        .max()
++        .ok_or(FiniteHintFailure::Replay(RouteFailure::InvalidRequest))?;
++    request.survive_until = Tick(
++        final_stop
++            .0
++            .checked_add(super::MIN_FINAL_STOP_UPDATES)
++            .ok_or(FiniteHintFailure::Replay(RouteFailure::InvalidRequest))?,
++    );
++    if request.survive_until > forecast.horizon_end() {
++        return Err(FiniteHintFailure::Terminal(RouteFailure::InvalidRequest));
++    }
++    if !terminal(&context, &[forecast], request, &mut node, work)
++        .map_err(FiniteHintFailure::Terminal)?
++    {
++        return Err(FiniteHintFailure::Terminal(RouteFailure::NoRoute));
++    }
++    let certificate =
++        finish(&context, forecast, request, node, work).map_err(FiniteHintFailure::Terminal)?;
++    let replayed_lanes = request
++        .start_window
++        .end
++        .0
++        .checked_sub(request.start_window.start.0)
++        .and_then(|count| u32::try_from(count).ok())
++        .ok_or(FiniteHintFailure::Terminal(RouteFailure::Capacity))?;
++    work.try_take(replayed_lanes)
++        .map_err(|_| FiniteHintFailure::Terminal(RouteFailure::WorkExhausted))?;
++    let last = Tick(
++        request
++            .survive_until
++            .0
++            .checked_sub(1)
++            .ok_or(FiniteHintFailure::Terminal(RouteFailure::InvalidRequest))?,
++    );
++    if (request.start_window.start.0..request.start_window.end.0).any(|first| {
++        certificate
++            .lane(Tick(first))
++            .and_then(|lane| lane.pose_at(last))
++            .is_none_or(|(position, _)| !at_destination(position, destination, observation))
++    }) {
++        return Err(FiniteHintFailure::Destination);
++    }
++    Ok(certificate)
++}
++
++fn at_destination(position: Position, destination: CellId, observation: &Observation) -> bool {
++    let center = Position::center(destination);
++    let tolerance = observation.parts().rules.settings.turn_assist_units();
++    position.x.abs_diff(center.x) <= tolerance.cast_unsigned()
++        && position.y.abs_diff(center.y) <= tolerance.cast_unsigned()
++}
+@@ -252,0 +393,4 @@
++
++#[cfg(test)]
++#[path = "finite_route_hint_tests.rs"]
++mod finite_route_hint_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_pre_turn_routes.rs
+@@ -0,0 +1,181 @@
++use grenadiers_core::{
++    cpu::{
++        ObservedActor, WorkBudget,
++        experimental::{
++            FiniteRouteFeasibility, FiniteRouteHint, FiniteRouteOutcome, LairPulseAuditOutcome,
++            assess_finite_lair_route, with_lair_survival_pulse_audit,
++        },
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{PulseRequest, RouteMode, RouteStep, certify_lair_pulse},
++        survival::WORK_ALLOWANCE,
++    },
++    game::{CellId, Direction, SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use crate::game::rooms::cpu::PlannedResultWitness;
++
++const FINITE_BASES: [u64; 4] = [837, 855, 858, 861];
++const PULSE_BASES: [u64; 3] = [837, 840, 843];
++
++pub(super) fn assess(witness: &PlannedResultWitness<'_>, arena: u8) -> Value {
++    let observation = witness.basis.observation;
++    let basis = observation.parts().tick.0;
++    if arena != 41 || (!FINITE_BASES.contains(&basis) && !PULSE_BASES.contains(&basis)) {
++        return json!({"status": "notSelectedForFiniteRouteAssessment"});
++    }
++    let actor = observation
++        .parts()
++        .actors
++        .iter()
++        .find_map(|actor| match actor {
++            ObservedActor::Visible(actor) if actor.seat == SeatId::Two => Some(actor),
++            _ => None,
++        })
++        .expect("SeatTwo is public to its own observation");
++    let start_window = TickWindow {
++        start: Tick(basis + 1),
++        end: Tick(basis + 8),
++    };
++    let candidates = FINITE_BASES.contains(&basis).then(|| {
++        [4_u8, 5, 6].into_iter().map(|last_updates| {
++            let steps = vec![
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: 12,
++                },
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: 12,
++                },
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: 12,
++                },
++                RouteStep::Move {
++                    direction: Direction::East,
++                    updates: last_updates,
++                },
++                RouteStep::Wait { updates: 1 },
++            ];
++            let hint = FiniteRouteHint {
++                start_window,
++                settled_stop_tick: witness.basis.settled_stop_tick,
++                mode: RouteMode::AllowStationaryAssumptions,
++                destination: CellId::new(11, 3),
++                steps,
++            };
++            let mut work = WorkBudget::new(WORK_ALLOWANCE);
++            let hazards = forecast(
++                observation,
++                witness.basis.hazard_memory,
++                None,
++                ForecastLimits::default(),
++                &mut work,
++            )
++            .expect("captured worker basis forecasts");
++            let forecast_work = work.spent();
++            let result = assess_finite_lair_route(observation, &hazards, &hint, &mut work);
++            json!({
++                "label": format!("east{}-east{}-east{}-east{}-wait1", 12, 12, 12, last_updates),
++                "destination": [11, 3],
++                "startWindow": {"start": start_window.start.0, "endExclusive": start_window.end.0},
++                "settledStopTick": witness.basis.settled_stop_tick.0,
++                "steps": format!("{:?}", hint.steps),
++                "forecastWork": forecast_work,
++                "forecastHorizonEnd": hazards.horizon_end().0,
++                "totalWork": work.spent(),
++                "result": result_value(&result),
++            })
++        }).collect::<Vec<_>>()
++    });
++    let pulse = PULSE_BASES.contains(&basis).then(|| pulse(witness));
++    json!({
++        "status": "assessedOfflineOnly",
++        "basisPosition": {"x": actor.position.x, "y": actor.position.y,
++            "cell": actor.position.cell().map(|cell| [cell.column, cell.row])},
++        "finiteRouteCandidates": candidates,
++        "ordinaryEastHold12Pulse": pulse,
++    })
++}
++
++fn pulse(witness: &PlannedResultWitness<'_>) -> Value {
++    let observation = witness.basis.observation;
++    let basis = observation.parts().tick.0;
++    let window = TickWindow {
++        start: Tick(basis + 1),
++        end: Tick(basis + 8),
++    };
++    let request = PulseRequest {
++        movement: grenadiers_core::cpu::MovementIntent::Direction(Direction::East),
++        hold_ticks: 12,
++        start_window: window,
++        stopped_safe_until: Tick(window.end.0 + 21),
++        mode: RouteMode::CertifiedOnly,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++    };
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let hazards = forecast(
++        observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut work,
++    )
++    .expect("captured worker basis forecasts");
++    let forecast_work = work.spent();
++    let (result, audit) = with_lair_survival_pulse_audit(|| {
++        certify_lair_pulse(observation, &hazards, request, &mut work)
++    });
++    assert_eq!(audit.dropped_attempts, 0);
++    let stage = audit
++        .attempts
++        .last()
++        .and_then(|attempt| match attempt.outcome {
++            LairPulseAuditOutcome::Rejected { stage, .. } => Some(format!("{stage:?}")),
++            LairPulseAuditOutcome::Pending | LairPulseAuditOutcome::Certified { .. } => None,
++        });
++    let (outcome, failure, endpoint) = match result {
++        Ok((lease, _)) => (
++            "certified",
++            None,
++            Some(json!({
++                "min": format!("{:?}", lease.pose_after(12).min()),
++                "max": format!("{:?}", lease.pose_after(12).max()),
++                "assurance": format!("{:?}", lease.assurance()),
++            })),
++        ),
++        Err(error) => ("rejected", Some(format!("{error:?}")), None),
++    };
++    json!({
++        "window": {"start": window.start.0, "endExclusive": window.end.0},
++        "stoppedSafeUntil": request.stopped_safe_until.0,
++        "mode": "CertifiedOnly", "outcome": outcome, "failure": failure,
++        "failureStage": stage, "endpoint": endpoint,
++        "forecastWork": forecast_work, "totalWork": work.spent(),
++    })
++}
++
++fn result_value(result: &FiniteRouteFeasibility) -> Value {
++    let (outcome, stage, failure) = match result.outcome {
++        FiniteRouteOutcome::Feasible => ("feasible", None, None),
++        FiniteRouteOutcome::Infeasible(failure) => (
++            "infeasible",
++            Some(format!("{:?}", failure.stage)),
++            failure.route_failure.map(|failure| format!("{failure:?}")),
++        ),
++    };
++    json!({
++        "outcome": outcome,
++        "failureStage": stage,
++        "routeFailure": failure,
++        "surviveUntil": result.survive_until.map(|tick| tick.0),
++        "finalPositions": result.final_positions.iter().map(|pose| json!({
++            "firstUpdate": pose.first_update.0,
++            "position": {"x": pose.position.x, "y": pose.position.y,
++                "cell": pose.position.cell().map(|cell| [cell.column, cell.row])},
++            "heading": format!("{:?}", pose.heading),
++        })).collect::<Vec<_>>(),
++        "workSpent": result.work_spent,
++    })
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_pre_turn_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_pre_turn_tests.rs
+@@ -19,0 +20,2 @@
++#[path = "current_mob_pre_turn_routes.rs"]
++mod routes;
+@@ -77,0 +80,2 @@
++    let arena = ACTIVE.with(|active| active.borrow().as_ref().unwrap().target.arena);
++    let route_assessments = routes::assess(&witness, arena);
+@@ -94,0 +99 @@
++            "offlineFiniteRouteAssessments": route_assessments,
+@@ -155 +160 @@
+-            first: 960,
++            first: 690,

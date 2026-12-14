@@ -93,9 +93,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     into wins. The
     [lost wins audit](docs/history/cpu-route-lost-wins-2026-12-14.md)
     traces two plant-first wins to the rival's own bomb and a protected
-    route win to Search's bomb. Test a shorter North move in the quiet
-    Map 29 duel against Hard70, where the 12-update forecast and the
-    three-update real command produce a North–South loop.
+    route win to Search's bomb. In the Map 29 duel against Hard70, a
+    [shorter North move](docs/history/cpu-map29-short-combat-2026-12-14.md)
+    replaces the North–South loop with an East–West loop in the same tile.
+    The [combat-turn probe](docs/history/cpu-map29-combat-turn-2026-12-14.md)
+    finds four southward turns that clear the corridor in all modeled
+    branches. Recheck the South–East route at each real command.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

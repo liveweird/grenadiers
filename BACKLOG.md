@@ -70,8 +70,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [branch-entry trace](docs/history/cpu-current-mob-branch-choice-2026-12-14.md)
     finds Map 67 enters its northern branch at basis 822. Straight East and South
     detours still die to the pursuers. Choosing South and then sustaining West
-    at the next junction wins the native round. Test whether a bounded search
-    for better exits can select that route from normal observations.
+    at the next junction wins the native round. An opt-in
+    [public corridor graph](docs/history/cpu-current-mob-graph-egress-2026-12-14.md)
+    discovers both legs, completes the same escape, and avoids a repeat detour
+    from the same branch. In 32 established soak pairs, ten further attempts
+    produce no accepted moves. Identify why the existing proofs refuse those
+    attempts, including two Seat Four cases that end in mob contact.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

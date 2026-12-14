@@ -106,9 +106,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     up to 139 updates. Wider windows still fail. Keep the route experimental
     and prioritize earlier defensive opportunities. The [Hard71 plant feasibility screen](docs/history/cpu-hard71-mob-plant-feasibility-2026-12-14.md)
     finds ordinary escape certificates for all 40 trials across three maps.
-    All fail contact authorization. On Map 67 at basis 822, the existing
-    mob reach bound covers every possible terminal refuge. Screen earlier
-    defensive windows or tighter public reachability before changing scoring.
+    All fail contact authorization. The current reach bound covers every
+    terminal refuge at all six bases with a mob in the current blast.
+    Start the earlier refuge screen on Map 67 at basis 807, where the bound
+    leaves room. Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one

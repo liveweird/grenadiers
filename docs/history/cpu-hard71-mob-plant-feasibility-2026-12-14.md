@@ -59,7 +59,7 @@ Map 67 retains the Seat Two win. Maps 41 and 29 retain their Seat Three
 wins. Each diagnostic pair preserves the complete accepted-input stream,
 final simulation, shadow and private Replay44.
 
-## Terminal bound at Map 67 basis 822
+## Terminal refuge bound
 
 The ordinary moving plant permits one movement update in the first step
 and at most seven more 12-update steps. At the observed base speed,
@@ -78,9 +78,29 @@ after expansion, and vertical distance is capped by actor movement at
 The plant detonates at 1009 and its contact proof runs through 1038.
 Mob 11's wall-agnostic travel bound at 1038 is 5,530 units. That single
 source covers every terminal position in the generous movement bound.
-Alternate refuges at this basis cannot pass the current contact model.
-Further work can measure earlier placements or tighten reachability with
-public collision geometry before changing selection.
+
+The same calculation uses both observed mob origins independently at each
+of the eight captured bases. The rightmost column is the smaller of the
+two maximum distances to contact. Every candidate has the same 5,530-unit
+mob travel bound at the last certified update.
+
+| Map | Basis | Smallest maximum distance to contact |
+| --- | ---: | ---: |
+| 67 | 792 | 7,123 |
+| 67 | 807 | 6,125 |
+| 67 | 822 | 5,127 |
+| 41 | 837 | 4,754 |
+| 41 | 846 | 4,524 |
+| 29 | 1641 | 4,456 |
+| 29 | 1644 | 4,379 |
+| 29 | 1647 | 4,302 |
+
+At all six sampled bases where a mob is in the current blast shape, one
+source covers every possible terminal refuge under this contact model.
+The two earlier Map 67 bases leave room in the bound. Basis 807 has the
+closer pursuers and gives a concrete test for an alternate refuge as a
+defensive setup. Any fixed refuge still needs the ordinary plant, motion
+and contact certificates.
 
 ## Reproduction
 

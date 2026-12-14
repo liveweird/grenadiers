@@ -170,8 +170,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [paired timing audit](docs/history/cpu-frontier-opportunity-timing-2026-12-14.md)
     shows all three changed plants follow flame expiry by at most five updates.
     The gained Reactive case continues the actor's current heading while both
-    Standard62 regressions switch axes. Check sustained heading alignment before
-    spending on another full frontier screen.
+    Standard62 regressions switch axes. The [completed-turn pilot](docs/history/cpu-frontier-completed-turn-2026-12-14.md)
+    restores one Standard62 win and keeps the Reactive gain. The other
+    Standard62 case plants 33 updates later and still draws. Keep the
+    plant-first control and close this frontier trigger.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

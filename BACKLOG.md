@@ -104,8 +104,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     control. The [attack-lane trace](docs/history/cpu-map29-attack-lane-2026-12-14.md)
     finds the early bomb screened by a wall. A West move toward a
     clear firing tile fails the ordinary Counter forecast by
-    stopping in blast overlap. Check a longer, fully modeled
-    movement through that tile.
+    stopping in blast overlap. The [longer West probe](docs/history/cpu-map29-aligned-west-2026-12-14.md)
+    clears the entire blast column in all four forecast branches.
+    Test the approach with fresh native observations and measure
+    whether it creates a real attack.
     The [Map 37 contact audit](docs/history/cpu-map37-reactive-contact-2026-12-14.md)
     locates a separate oscillation in one frontier tile after the last
     of eight bombs. The [plant probe](docs/history/cpu-map37-frontier-plant-2026-12-14.md)

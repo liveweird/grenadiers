@@ -1,0 +1,540 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_pulse_audit.rs
+@@ -0,0 +1,327 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::{ForecastFailure, ForecastLimits, ObservedHazardMemory, forecast};
++use crate::cpu::policy::ControlPlan;
++use crate::cpu::routing::{
++    PulseLease, PulseRequest, RouteAssurance, RouteFailure, RouteMode, certify_respawn_pulse,
++};
++use crate::cpu::{Intent, MovementIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Tick};
++
++const MAX_RECORDS: usize = 32;
++const PROOF_ALLOWANCE: u32 = 65_536;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct PulseAuditWork {
++    pub spent_before: u32,
++    pub spent_after: u32,
++    pub remaining_before: u32,
++    pub remaining_after: u32,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct PulseAuditLease {
++    pub basis_tick: Tick,
++    pub start: Tick,
++    pub end: Tick,
++    pub movement: MovementIntent,
++    pub hold_ticks: u8,
++    pub safe_until: Tick,
++    pub assurance: RouteAssurance,
++    pub initial_pose: crate::cpu::routing::PoseBounds,
++    pub final_pose: crate::cpu::routing::PoseBounds,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum PulseAuditOutcome {
++    Certified(PulseAuditLease),
++    Rejected(RouteFailure),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard70SteeringAudit {
++    pub observation_tick: Tick,
++    pub ordinary_intent: Intent,
++    pub ordinary_hold_ticks: u8,
++    pub refuge_target: Option<CellId>,
++    pub work: PulseAuditWork,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Hard70PulseRequestAudit {
++    pub observation_tick: Tick,
++    pub request: PulseRequest,
++    pub work: PulseAuditWork,
++    pub outcome: PulseAuditOutcome,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Hard70WestProofOutcome {
++    RequestOverflow,
++    ForecastRejected(ForecastFailure),
++    Pulse(PulseAuditOutcome),
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Hard70WestProofAudit {
++    pub observation_tick: Tick,
++    pub refuge_target: Option<CellId>,
++    pub request: PulseRequest,
++    pub allowance: u32,
++    pub work_spent: u32,
++    pub pit_clear: Option<Result<bool, RouteFailure>>,
++    pub outcome: Hard70WestProofOutcome,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Hard70PulseAudit {
++    pub steering: Vec<Hard70SteeringAudit>,
++    pub pulse_requests: Vec<Hard70PulseRequestAudit>,
++    pub west_three_proofs: Vec<Hard70WestProofAudit>,
++    pub dropped_records: u64,
++}
++
++#[derive(Clone)]
++struct PlannerContext {
++    observation: Observation,
++    history: ObservedHazardMemory,
++    target: Option<CellId>,
++    west_proved: bool,
++}
++
++struct State {
++    capture: Hard70PulseAudit,
++    context: Option<PlannerContext>,
++    proving: bool,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct ScopeGuard;
++
++impl Drop for ScopeGuard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_hard70_pulse_audit<T>(operation: impl FnOnce() -> T) -> (T, Hard70PulseAudit) {
++    STATE.with(|state| {
++        assert!(
++            state
++                .borrow_mut()
++                .replace(State {
++                    capture: Hard70PulseAudit::default(),
++                    context: None,
++                    proving: false,
++                })
++                .is_none(),
++            "Hard70 pulse audit cannot be nested"
++        );
++    });
++    let guard = ScopeGuard;
++    let result = operation();
++    let capture = STATE.with(|state| {
++        state
++            .borrow_mut()
++            .take()
++            .expect("active pulse audit")
++            .capture
++    });
++    drop(guard);
++    (result, capture)
++}
++
++pub(crate) struct PlannerGuard(bool);
++
++impl Drop for PlannerGuard {
++    fn drop(&mut self) {
++        if self.0 {
++            STATE.with(|state| {
++                if let Some(state) = state.borrow_mut().as_mut() {
++                    state.context = None;
++                }
++            });
++        }
++    }
++}
++
++pub(crate) fn planner_context(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++) -> PlannerGuard {
++    let installed = STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return false;
++        };
++        if state.context.is_some() {
++            state.capture.dropped_records = state.capture.dropped_records.saturating_add(1);
++            return false;
++        }
++        state.context = Some(PlannerContext {
++            observation: observation.clone(),
++            history: history.clone(),
++            target: None,
++            west_proved: false,
++        });
++        true
++    });
++    PlannerGuard(installed)
++}
++
++pub(crate) fn steering(
++    observation: &Observation,
++    ordinary: &ControlPlan,
++    before: WorkBudget,
++    after: WorkBudget,
++    target: Option<CellId>,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut().filter(|state| state.context.is_some()) else {
++            return;
++        };
++        if let Some(context) = state.context.as_mut() {
++            context.target = target;
++        }
++        push(
++            &mut state.capture.steering,
++            Hard70SteeringAudit {
++                observation_tick: observation.parts().tick,
++                ordinary_intent: ordinary.intent,
++                ordinary_hold_ticks: ordinary.hold_ticks,
++                refuge_target: target,
++                work: work(before, after),
++            },
++            &mut state.capture.dropped_records,
++        );
++    });
++}
++
++pub(crate) fn pulse(
++    observation: &Observation,
++    request: PulseRequest,
++    before: WorkBudget,
++    after: WorkBudget,
++    result: &Result<PulseLease, RouteFailure>,
++) {
++    let proof = STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state
++            .as_mut()
++            .filter(|state| state.context.is_some() && !state.proving)
++        else {
++            return None;
++        };
++        push(
++            &mut state.capture.pulse_requests,
++            Hard70PulseRequestAudit {
++                observation_tick: observation.parts().tick,
++                request,
++                work: work(before, after),
++                outcome: outcome(result),
++            },
++            &mut state.capture.dropped_records,
++        );
++        let context = state.context.as_mut()?;
++        let target = context.target;
++        if context.west_proved {
++            return None;
++        }
++        context.west_proved = true;
++        let proof = (context.observation.clone(), context.history.clone(), target);
++        state.proving = true;
++        Some(proof)
++    });
++    let Some((observed, history, target)) = proof else {
++        return;
++    };
++    let mut request = request;
++    request.movement = MovementIntent::Direction(Direction::West);
++    request.hold_ticks = 3;
++    request.mode = RouteMode::AllowStationaryAssumptions;
++    let mut proof_work = WorkBudget::new(PROOF_ALLOWANCE);
++    let mut pit_clear = None;
++    let proof = match request.start_window.end.0.checked_add(12) {
++        None => Hard70WestProofOutcome::RequestOverflow,
++        Some(safe_until) => {
++            request.stopped_safe_until = Tick(safe_until);
++            match forecast(
++                &observed,
++                &history,
++                None,
++                ForecastLimits::default(),
++                &mut proof_work,
++            ) {
++                Ok(forecast) => {
++                    let certified =
++                        certify_respawn_pulse(&observed, &forecast, request, &mut proof_work);
++                    if let Ok(lease) = &certified {
++                        pit_clear = Some(crate::cpu::routing::pit_clear(
++                            &observed,
++                            lease,
++                            &mut proof_work,
++                        ));
++                    }
++                    Hard70WestProofOutcome::Pulse(outcome(&certified))
++                }
++                Err(error) => Hard70WestProofOutcome::ForecastRejected(error),
++            }
++        }
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active pulse audit");
++        state.proving = false;
++        push(
++            &mut state.capture.west_three_proofs,
++            Hard70WestProofAudit {
++                observation_tick: observed.parts().tick,
++                refuge_target: target,
++                request,
++                allowance: PROOF_ALLOWANCE,
++                work_spent: proof_work.spent(),
++                pit_clear,
++                outcome: proof,
++            },
++            &mut state.capture.dropped_records,
++        );
++    });
++}
++
++fn outcome(result: &Result<PulseLease, RouteFailure>) -> PulseAuditOutcome {
++    match result {
++        Ok(lease) => PulseAuditOutcome::Certified(PulseAuditLease {
++            basis_tick: lease.basis_tick(),
++            start: lease.start_window().start,
++            end: lease.start_window().end,
++            movement: lease.movement(),
++            hold_ticks: lease.hold_ticks(),
++            safe_until: lease.safe_until(),
++            assurance: lease.assurance().clone(),
++            initial_pose: lease.pose_after(0),
++            final_pose: lease.pose_after(lease.hold_ticks()),
++        }),
++        Err(error) => PulseAuditOutcome::Rejected(*error),
++    }
++}
++
++fn work(before: WorkBudget, after: WorkBudget) -> PulseAuditWork {
++    PulseAuditWork {
++        spent_before: before.spent(),
++        spent_after: after.spent(),
++        remaining_before: before.remaining(),
++        remaining_after: after.remaining(),
++    }
++}
++
++fn push<T>(records: &mut Vec<T>, value: T, dropped: &mut u64) {
++    if records.len() < MAX_RECORDS {
++        records.push(value);
++    } else {
++        *dropped = dropped.saturating_add(1);
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -30,0 +31 @@
++pub(crate) mod hard70_pulse_audit;
+@@ -135,0 +137 @@
++pub use hard70_pulse_audit::*;
+--- a/core/src/cpu/routing/respawn_pulse.rs
++++ b/core/src/cpu/routing/respawn_pulse.rs
+@@ -6,0 +7,20 @@
++    observation: &Observation,
++    forecast: &HazardForecast,
++    request: PulseRequest,
++    work: &mut WorkBudget,
++) -> Result<super::PulseLease, RouteFailure> {
++    #[cfg(feature = "cpu-experiments")]
++    let before = *work;
++    let result = certify_respawn_pulse_inner(observation, forecast, request, work);
++    #[cfg(feature = "cpu-experiments")]
++    crate::cpu::experimental::hard70_pulse_audit::pulse(
++        observation,
++        request,
++        before,
++        *work,
++        &result,
++    );
++    result
++}
++
++fn certify_respawn_pulse_inner(
+--- a/core/src/cpu/survival/refuge_guidance_policy.rs
++++ b/core/src/cpu/survival/refuge_guidance_policy.rs
+@@ -61,0 +62,3 @@
++    #[cfg(feature = "cpu-experiments")]
++    let _pulse_audit =
++        crate::cpu::experimental::hard70_pulse_audit::planner_context(observation, history);
+--- a/core/src/cpu/survival/steering.rs
++++ b/core/src/cpu/survival/steering.rs
+@@ -56,0 +57,20 @@
++    observation: &Observation,
++    forecast: &HazardForecast,
++    ordinary: &ControlPlan,
++    guidance: RefugeGuidance,
++    work: &mut WorkBudget,
++) -> Option<CellId> {
++    #[cfg(feature = "cpu-experiments")]
++    let before = *work;
++    let result = target_inner(observation, forecast, ordinary, guidance, work);
++    #[cfg(feature = "cpu-experiments")]
++    crate::cpu::experimental::hard70_pulse_audit::steering(
++        observation,
++        ordinary,
++        before,
++        *work,
++        result,
++    );
++    result
++}
++fn target_inner(
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_pulse_audit_tests.rs
+@@ -0,0 +1,124 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent, WorkBudget,
++        experimental::{PulseAuditOutcome, with_hard70_pulse_audit},
++        routing::RouteMode,
++        survival::{WORK_ALLOWANCE, plan_hard_opportunity_v70_with_origin},
++    },
++    game::{CellId, Direction, PickupKind, Position},
++};
++use serde_json::{Value, json};
++
++use super::{CASES, FrozenCase, basis_summary, capture_frozen_basis};
++
++const CASE_LABEL: &str = "map11-hard70-pulse-audit";
++
++#[test]
++#[ignore = "opt-in read-only trace of ordinary Map11 Hard70 pulse selection"]
++fn selected_map11_hard70_pulse_audit() {
++    let rows = CASES.into_iter().map(audit_case).collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_MAP11_HARD70_PULSE_AUDIT={}",
++        json!({
++            "caseLabel": CASE_LABEL,
++            "simulationSeedLabel": 101,
++            "controls": rows,
++        })
++    );
++}
++
++fn audit_case(frozen: FrozenCase) -> Value {
++    let (report, basis) = capture_frozen_basis(frozen, CASE_LABEL);
++    let plan = || {
++        let mut rng = basis.rng.clone();
++        let mut work = WorkBudget::new(WORK_ALLOWANCE);
++        let choice = plan_hard_opportunity_v70_with_origin(
++            &basis.observation,
++            &basis.memory,
++            &basis.hazard_memory,
++            basis.settled_stop_tick,
++            basis.escape_origin.as_ref(),
++            &mut rng,
++            &mut work,
++        )
++        .expect("frozen Hard70 basis plans successfully");
++        (choice, rng.draws(), work.spent())
++    };
++    let (control, control_draws, control_work) = plan();
++    let ((observed, observed_draws, observed_work), audit) = with_hard70_pulse_audit(plan);
++    assert_eq!(control.survival, observed.survival);
++    assert_eq!(control.contact, observed.contact);
++    assert_eq!(control_draws, observed_draws);
++    assert_eq!(control_work, observed_work);
++    assert_eq!(basis.planned_intent, Some(observed.survival.control.intent));
++    assert_eq!(audit.dropped_records, 0);
++    assert_eq!(audit.steering.len(), 1);
++    assert_eq!(audit.steering[0].refuge_target, Some(CellId::new(6, 1)));
++    assert_eq!(audit.pulse_requests.len(), 10);
++    assert_eq!(audit.west_three_proofs.len(), 1);
++    let west = audit
++        .pulse_requests
++        .iter()
++        .find(|row| {
++            row.request.movement == MovementIntent::Direction(Direction::West)
++                && row.request.mode == RouteMode::AllowStationaryAssumptions
++        })
++        .unwrap();
++    let PulseAuditOutcome::Certified(lease) = &west.outcome else {
++        panic!("the ordinary worker has a certified West pulse");
++    };
++    assert_eq!(lease.hold_ticks, 3);
++    assert_eq!(lease.final_pose.min(), Position { x: 5897, y: 1536 });
++    assert_eq!(lease.final_pose.min(), lease.final_pose.max());
++    assert_eq!(
++        observed.survival.control.intent.movement,
++        MovementIntent::Direction(Direction::East)
++    );
++    let parts = basis.observation.parts();
++    assert!(
++        parts
++            .pickups
++            .iter()
++            .any(|pickup| pickup.cell == CellId::new(4, 1)
++                && pickup.kind == PickupKind::BombCapacity)
++    );
++    assert!(
++        audit
++            .steering
++            .iter()
++            .all(|row| row.observation_tick == parts.tick)
++    );
++    assert!(
++        audit
++            .pulse_requests
++            .iter()
++            .all(|row| row.observation_tick == parts.tick && row.work.spent_after <= observed_work)
++    );
++    assert!(
++        audit
++            .west_three_proofs
++            .iter()
++            .all(|row| row.observation_tick == parts.tick && row.work_spent <= row.allowance)
++    );
++
++    let mut observation = basis_summary(&basis);
++    observation["pickups"] =
++        json!(parts.pickups.iter().map(|pickup| json!({
++        "kind": format!("{:?}", pickup.kind), "cell": [pickup.cell.column, pickup.cell.row],
++    })).collect::<Vec<_>>());
++    observation["oil"] = json!(format!("{:?}", parts.oil));
++    observation["punchActivation"] = json!(format!("{:?}", parts.rules.punch_activation_policy));
++    observation["hasRespawnLairs"] = json!(basis.observation.respawn_lairs().is_some());
++    json!({
++        "referenceIdentity": report.reference_identity,
++        "physicalSubsetFingerprint": report.physical_subset_fingerprint,
++        "runningUpdates": report.running_updates,
++        "basis": observation,
++        "identicalOrdinaryWork": observed_work,
++        "identicalRngDraws": observed_draws,
++        "ordinaryPlan": format!("{:?}", observed.survival.control),
++        "steering": audit.steering.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>(),
++        "actualPulseRequests": audit.pulse_requests.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>(),
++        "independentWestThreeProofs": audit.west_three_proofs.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>(),
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_refuge_route_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_refuge_route_tests.rs
+@@ -10 +10 @@
+-use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::super::{Focal, LeagueCase, LeagueReport, ReferenceProfile};
+@@ -11,0 +12,3 @@
++
++#[path = "cpu_challenger_league_map11_pulse_audit_tests.rs"]
++mod pulse_audit_tests;
+@@ -57 +60 @@
+-fn prove_case(frozen: FrozenCase) -> Value {
++fn capture_frozen_basis(frozen: FrozenCase, label: &'static str) -> (LeagueReport, BasisCapture) {
+@@ -59 +62 @@
+-        label: CASE_LABEL,
++        label,
+@@ -69 +72 @@
+-    assert_eq!(report.case_label, CASE_LABEL);
++    assert_eq!(report.case_label, label);
+@@ -94 +97,5 @@
+-
++    (report, basis)
++}
++
++fn prove_case(frozen: FrozenCase) -> Value {
++    let (report, basis) = capture_frozen_basis(frozen, CASE_LABEL);

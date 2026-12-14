@@ -1,0 +1,492 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -21,0 +22,2 @@
++#[path = "cpu_challenger_league_map37_frontier_loss_tests.rs"]
++mod map37_frontier_loss_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_loss_evidence.rs
+@@ -0,0 +1,268 @@
++use grenadiers_core::{cpu::experimental::StallCandidateCapture, game::Direction};
++use serde_json::{Value, json};
++
++use super::Captured;
++
++pub(super) fn latest_causal_birth(captured: &Captured) -> Option<u64> {
++    let death = focal_death(captured)?;
++    captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == death)?
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref().map(|bomb| bomb.placed_at))
++        .max()
++}
++
++pub(super) fn terminal_signature(captured: &Captured) -> Value {
++    let death = focal_death(captured).expect("focal death");
++    let step = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == death)
++        .expect("death step");
++    json!({"tick": death, "actors": step.actors, "events": step.events})
++}
++
++pub(super) fn assert_terminal_cause(captured: &Captured) {
++    let death = focal_death(captured).expect("focal death");
++    assert_eq!(death, 5_005);
++    let step = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == death)
++        .unwrap();
++    let focal = step.actors[0];
++    let rival = step.actors[1];
++    assert_eq!(
++        (focal.x, focal.y, focal.cell),
++        (11_776, 6_464, Some([11, 6]))
++    );
++    assert!(!focal.alive && rival.alive);
++    let detonations = step
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect::<Vec<_>>();
++    assert_eq!(detonations.len(), 1);
++    let bomb = detonations[0];
++    assert_eq!((bomb.owner, bomb.cell, bomb.range), (rival.id, [11, 9], 3));
++    assert_eq!(bomb.placed_at, 4_825);
++    let prior = captured
++        .native
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick == death - 1)
++        .expect("prior hazard state");
++    assert!(prior.flames.is_empty());
++    let geometry = trap_geometry(captured);
++    assert_eq!(geometry["east"]["terrain"], "Wall");
++    assert_eq!(geometry["west"]["terrain"], "Wall");
++    assert_eq!(geometry["north"]["blocked"], true);
++}
++
++pub(super) fn assert_decisions(captured: &Captured) {
++    for (tick, direction) in [(4_827, "North"), (4_947, "Stop"), (4_950, "Stop")] {
++        assert!(captured.native.inputs.iter().any(|input| {
++            input.drained_at_tick == tick && input.movement.as_deref() == Some(direction)
++        }));
++    }
++    assert!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|input| input.drained_at_tick > 4_950)
++            .all(|input| input.kind != "movement" || input.movement.as_deref() == Some("Stop"))
++    );
++}
++
++pub(super) fn terminal_audit(
++    captured: &Captured,
++    candidates: Option<&StallCandidateCapture>,
++) -> Value {
++    let focal = usize::from(captured.report.focal_seat == "two");
++    let focal_id = captured
++        .native
++        .steps
++        .first()
++        .map(|step| step.actors[focal].id);
++    let death = focal_death(captured);
++    let causal_ids = death
++        .into_iter()
++        .flat_map(|tick| {
++            captured
++                .native
++                .steps
++                .iter()
++                .filter(move |step| step.tick == tick)
++                .flat_map(|step| &step.events)
++                .filter(|event| event.kind == "bombDetonated")
++                .filter_map(|event| event.bomb.as_ref().map(|bomb| bomb.id))
++        })
++        .collect::<Vec<_>>();
++    let causal_events = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| {
++            step.events.iter().any(|event| {
++                event.kind == "actorEliminated"
++                    || event.kind == "roundEnded"
++                    || event
++                        .bomb
++                        .as_ref()
++                        .is_some_and(|bomb| causal_ids.contains(&bomb.id))
++            })
++        })
++        .map(|step| event_step(captured, step))
++        .collect::<Vec<_>>();
++    let owners = death
++        .into_iter()
++        .flat_map(|tick| {
++            captured
++                .native
++                .steps
++                .iter()
++                .filter(move |step| step.tick == tick)
++        })
++        .flat_map(|step| &step.events)
++        .filter_map(|event| event.bomb.as_ref().map(|bomb| bomb.owner))
++        .collect::<Vec<_>>();
++    let sole_owner = owners
++        .first()
++        .copied()
++        .filter(|first| owners.iter().all(|owner| owner == first));
++    json!({
++        "focalId": focal_id,
++        "deathTick": death,
++        "latestCausalBirth": latest_causal_birth(captured),
++        "causalBombIds": causal_ids,
++        "detonatingOwners": owners,
++        "soleDetonatingOwner": sole_owner,
++        "causalEvents": causal_events,
++        "movementThroughDeath": death.map(|tick| movement_window(captured, tick)),
++        "priorHazards": death.map(|tick| captured.native.hazard_tail.iter()
++            .filter(|hazard| tick.saturating_sub(48) <= hazard.tick && hazard.tick <= tick)
++            .collect::<Vec<_>>()),
++        "decisionChoices": command_window(captured),
++        "lateTrapGeometry": trap_geometry(captured),
++        "branchTrace": candidates.map(branch_trace),
++        "basis": "native public events and bounded read-only branch trace; opponent future input is not controller-visible evidence",
++    })
++}
++
++fn focal_death(captured: &Captured) -> Option<u64> {
++    let focal = usize::from(captured.report.focal_seat == "two");
++    let id = captured.native.steps.first()?.actors[focal].id;
++    captured.native.steps.iter().find_map(|step| {
++        step.events
++            .iter()
++            .any(|event| event.kind == "actorEliminated" && event.actor_id == Some(id))
++            .then_some(step.tick)
++    })
++}
++
++fn movement_window(captured: &Captured, death: u64) -> Vec<Value> {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| death.saturating_sub(60) <= step.tick && step.tick <= death)
++        .map(|step| {
++            json!({
++                "tick": step.tick, "actors": step.actors, "events": step.events,
++                "inputs": captured.native.inputs.iter()
++                    .filter(|input| input.drained_at_tick == step.tick).collect::<Vec<_>>(),
++            })
++        })
++        .collect()
++}
++
++fn command_window(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            let observed = row["observedTick"].as_u64();
++            observed.is_some_and(|tick| {
++                (4_824..=4_839).contains(&tick) || (4_938..=4_965).contains(&tick)
++            }) || row["refusal"]
++                .as_str()
++                .is_some_and(|refusal| refusal.contains("Work"))
++        })
++        .map(|row| {
++            json!({"observed": row["observedTick"], "position": row["position"],
++            "heading": row["heading"], "movement": row["movement"], "manual": row["manual"],
++            "refusal": row["refusal"], "movementAccepted": row["movementAccepted"],
++            "bombAccepted": row["bombAccepted"], "selected": row["selected"],
++            "renewal": row["core"]["renewal"], "visibleBombCount": row["visibleBombs"],
++            "visibleFlames": row["visibleFlames"], "core": row["core"], "scene": row["scene"]})
++        })
++        .collect()
++}
++
++fn trap_geometry(captured: &Captured) -> Value {
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let scene = commands
++        .as_array()
++        .unwrap()
++        .iter()
++        .rev()
++        .find(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| tick <= 4_965)
++        })
++        .and_then(|row| row["scene"].as_array());
++    json!({
++        "position": [11_776, 6_464], "cell": [11, 6],
++        "east": scene.and_then(|rows| scene_cell(rows, [12, 6])),
++        "west": scene.and_then(|rows| scene_cell(rows, [10, 6])),
++        "north": scene.and_then(|rows| scene_cell(rows, [11, 5])),
++    })
++}
++
++fn scene_cell(scene: &[Value], cell: [u16; 2]) -> Option<Value> {
++    scene.iter().find(|row| row["cell"] == json!(cell)).cloned()
++}
++
++fn branch_trace(capture: &StallCandidateCapture) -> Value {
++    let south_lateral_tried = capture
++        .decisions
++        .iter()
++        .flat_map(|row| &row.programs)
++        .any(|row| {
++            row.program.root == Direction::South
++                && matches!(
++                    row.program.turn,
++                    Some(Direction::West) | Some(Direction::East)
++                )
++        });
++    let first_refusal = capture.decisions.iter().find(|row| row.proposal.is_err());
++    json!({
++        "capturedExecutions": capture.decisions.iter()
++            .map(|row| row.execution_tick.0).collect::<Vec<_>>(),
++        "southLateralTried": south_lateral_tried,
++        "firstRefusal": first_refusal.map(|row| json!({"execution": row.execution_tick.0,
++            "reason": format!("{:?}", row.proposal.as_ref().err())})),
++        "debug": format!("{capture:#?}"),
++    })
++}
++
++fn event_step(
++    captured: &Captured,
++    step: &super::super::super::super::map41_survival_capture::Map41SurvivalStep,
++) -> Value {
++    json!({"tick": step.tick, "actors": step.actors, "events": step.events,
++        "inputs": captured.native.inputs.iter()
++            .filter(|input| input.drained_at_tick.abs_diff(step.tick) <= 1).collect::<Vec<_>>()})
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_loss_tests.rs
+@@ -0,0 +1,213 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        QuietFrontierEscapeDevelopmentSummary, RivalTurnGuardSummary, StallCandidateCapture,
++        StraightPlantEscapeSummary, capture_stall_candidates_at,
++        with_early_lethal_rival_turn_plant_guard, with_no_side_exit_straight_plant_escape,
++        with_quiet_frontier_escape_development, with_quiet_frontier_escape_progress,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case};
++
++#[path = "cpu_challenger_league_map37_frontier_loss_evidence.rs"]
++mod evidence;
++
++#[derive(Clone, Copy)]
++enum Mode {
++    Control,
++    Structural,
++    Progress,
++}
++
++const TRACE_EXECUTIONS: [u64; 13] = [
++    4_825, 4_828, 4_831, 4_834, 4_837, 4_840, 4_948, 4_951, 4_954, 4_957, 4_960, 4_963, 4_966,
++];
++
++#[test]
++#[ignore = "opt-in Map37 Seat One frontier-loss terminal audit"]
++fn selected_map37_seat_one_frontier_loss_native_audit() {
++    let first = audit(101);
++    let second = audit(211);
++    assert_eq!(
++        first, second,
++        "terminal physics must be seed-label invariant"
++    );
++}
++
++fn audit(seed: u8) -> serde_json::Value {
++    let case = league_case(seed);
++    let ((control, control_escape), control_risk) = combined(case);
++    let (((structural, structural_escape), structural_risk), structural_frontier) =
++        with_quiet_frontier_escape_development(|| combined(case));
++    let (((progress, progress_escape), progress_risk), progress_frontier) =
++        with_quiet_frontier_escape_progress(|| combined(case));
++    let ((((traced, traced_escape), traced_risk), traced_frontier), candidates) =
++        capture_stall_candidates_at(&TRACE_EXECUTIONS, || {
++            with_quiet_frontier_escape_development(|| combined(case))
++        });
++    emit(
++        seed,
++        Mode::Control,
++        &control,
++        &control_escape,
++        &control_risk,
++        None,
++        None,
++    );
++    emit(
++        seed,
++        Mode::Structural,
++        &structural,
++        &structural_escape,
++        &structural_risk,
++        Some(&structural_frontier),
++        Some(&candidates),
++    );
++    emit(
++        seed,
++        Mode::Progress,
++        &progress,
++        &progress_escape,
++        &progress_risk,
++        Some(&progress_frontier),
++        None,
++    );
++    assert_frozen(Mode::Control, &control);
++    assert_frozen(Mode::Structural, &structural);
++    assert_frozen(Mode::Progress, &progress);
++    evidence::assert_terminal_cause(&structural);
++    evidence::assert_terminal_cause(&progress);
++    evidence::assert_decisions(&structural);
++    assert_eq!(
++        evidence::terminal_signature(&structural),
++        evidence::terminal_signature(&progress)
++    );
++    assert_replay_identity(&structural, &traced);
++    assert_eq!(
++        format!("{structural_escape:?}"),
++        format!("{traced_escape:?}")
++    );
++    assert_eq!(format!("{structural_risk:?}"), format!("{traced_risk:?}"));
++    assert_eq!(
++        format!("{structural_frontier:?}"),
++        format!("{traced_frontier:?}")
++    );
++    assert!(!candidates.overflowed);
++    let captured_ticks = candidates
++        .decisions
++        .iter()
++        .map(|row| row.execution_tick.0)
++        .collect::<Vec<_>>();
++    assert!(captured_ticks.windows(2).all(|pair| pair[0] < pair[1]));
++    assert!(
++        captured_ticks
++            .iter()
++            .all(|tick| TRACE_EXECUTIONS.contains(tick))
++    );
++    evidence::terminal_signature(&structural)
++}
++
++fn combined(
++    case: LeagueCase,
++) -> (
++    (Captured, StraightPlantEscapeSummary),
++    RivalTurnGuardSummary,
++) {
++    with_early_lethal_rival_turn_plant_guard(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    })
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map37-seat-one-frontier-loss-terminal-audit",
++        arena_seed: 37,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++    }
++}
++
++fn assert_frozen(mode: Mode, captured: &Captured) {
++    assert_ordinary(captured);
++    let (fingerprint, result, updates) = match mode {
++        Mode::Control => ("3aa4eb2506f02a5e", "Draw(Timeout)", 10_800),
++        Mode::Structural => ("800d781351c9fa53", "Winner(Two)", 4_825),
++        Mode::Progress => ("41d7fd9279e276be", "Winner(Two)", 4_825),
++    };
++    assert_eq!(captured.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(captured.report.round_result.as_deref(), Some(result));
++    assert_eq!(captured.report.running_updates, updates);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(captured.report.shadow_exact && captured.report.replay_exact);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++}
++
++fn assert_replay_identity(left: &Captured, right: &Captured) {
++    assert_frozen(Mode::Structural, right);
++    assert_eq!(left.native.inputs, right.native.inputs);
++    assert_eq!(left.native.steps, right.native.steps);
++    assert_eq!(
++        serde_json::to_value(&left.commands).unwrap(),
++        serde_json::to_value(&right.commands).unwrap()
++    );
++    assert_eq!(
++        left.report.sides[0].controller_work,
++        right.report.sides[0].controller_work
++    );
++}
++
++fn emit(
++    seed: u8,
++    mode: Mode,
++    captured: &Captured,
++    escape: &StraightPlantEscapeSummary,
++    risk: &RivalTurnGuardSummary,
++    frontier: Option<&QuietFrontierEscapeDevelopmentSummary>,
++    candidates: Option<&StallCandidateCapture>,
++) {
++    let label = match mode {
++        Mode::Control => "CONTROL",
++        Mode::Structural => "STRUCTURAL",
++        Mode::Progress => "PROGRESS",
++    };
++    println!(
++        "GRENADIERS_CPU_MAP37_FRONTIER_LOSS_{label}={}",
++        json!({
++            "identity": {"map": 37, "seat": "one", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "terminalAudit": evidence::terminal_audit(captured, candidates),
++            "frontier": frontier.map(|summary| format!("{summary:#?}")),
++            "escape": format!("{escape:?}"),
++            "risk": format!("{risk:?}"),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": captured.report.sides[0].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[0].finite_wait_metrics,
++        })
++    );
++}

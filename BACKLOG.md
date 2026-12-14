@@ -109,8 +109,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     clear firing tile fails the ordinary Counter forecast by
     stopping in blast overlap. The [longer West probe](docs/history/cpu-map29-aligned-west-2026-12-14.md)
     clears the entire blast column in all four forecast branches.
-    Test the approach with fresh native observations and measure
-    whether it creates a real attack.
+    The [native West rechecks](docs/history/cpu-map29-aligned-west-native-2026-12-14.md)
+    enter the firing lane before an ordinary Stop and an incoming
+    Hard70 bomb. Both runs still draw. Preserve the observed movement
+    basis across history eviction and measure the remaining exits.
     The [Map 37 contact audit](docs/history/cpu-map37-reactive-contact-2026-12-14.md)
     locates a separate oscillation in one frontier tile after the last
     of eight bombs. The [plant probe](docs/history/cpu-map37-frontier-plant-2026-12-14.md)

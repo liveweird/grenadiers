@@ -1,0 +1,732 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_early_mob_egress.rs
+@@ -0,0 +1,374 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::routing::{PulseRequest, RouteMode, certify_lair_pulse, pit_clear};
++use crate::cpu::survival::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin};
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::{CellId, Direction, Position, SeatId, Terrain, Tick};
++
++const MAX_RECORDED_ATTEMPTS: usize = 64;
++const HOLD_TICKS: u8 = 12;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Hard70EarlyMobEgressFailure {
++    Forecast,
++    Pulse,
++    Pit,
++    Rival,
++    NoProgress,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard70EarlyMobEgressAttempt {
++    pub tick: Tick,
++    pub seat: SeatId,
++    pub direction: Direction,
++    pub selected: bool,
++    pub runway_cells: u16,
++    pub failure: Option<Hard70EarlyMobEgressFailure>,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Hard70EarlyMobEgressSummary {
++    pub attempts: Vec<Hard70EarlyMobEgressAttempt>,
++    pub attempted: u64,
++    pub selected: u64,
++}
++
++#[derive(Clone, Copy)]
++struct ScopeConfig {
++    seat: Option<SeatId>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<(ScopeConfig, Hard70EarlyMobEgressSummary)>> = const {
++        RefCell::new(None)
++    };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub fn with_hard70_early_mob_egress<T>(
++    seat: Option<SeatId>,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70EarlyMobEgressSummary) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        assert!(active.is_none(), "early mob egress scope cannot be nested");
++        *active = Some((ScopeConfig { seat }, Hard70EarlyMobEgressSummary::default()));
++    });
++    let scope = Scope;
++    let value = operation();
++    let (_, summary) = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope"));
++    drop(scope);
++    (value, summary)
++}
++
++pub(crate) fn try_early_egress(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    origin: Option<&PlantEscapeOrigin>,
++    mut plan: LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    let parts = observation.parts();
++    let active = ACTIVE.with(|active| active.borrow().as_ref().map(|(scope, _)| *scope));
++    if active.is_none_or(|scope| scope.seat.is_some_and(|seat| seat != parts.recipient))
++        || parts.rules.version != 10
++        || origin.is_some()
++        || plan.survival.control.intent.movement != MovementIntent::Stop
++        || plan.survival.control.intent.manual.is_some()
++        || plan.survival.execution.is_some()
++        || plan.survival.lease.is_none()
++    {
++        return plan;
++    }
++    let Some(actor) = parts.actors.iter().find_map(|candidate| match candidate {
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++        _ => None,
++    }) else {
++        return plan;
++    };
++    if !actor.alive || actor.voluntary_actions_frozen {
++        return plan;
++    }
++    let Some((movement, runway_cells)) = candidate(observation, actor.position, work) else {
++        return plan;
++    };
++    let direction = match movement {
++        MovementIntent::Direction(direction) => direction,
++        MovementIntent::Stop => unreachable!(),
++    };
++    let mut attempt = Hard70EarlyMobEgressAttempt {
++        tick: parts.tick,
++        seat: parts.recipient,
++        direction,
++        selected: false,
++        runway_cells,
++        failure: None,
++    };
++    let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Forecast);
++    };
++    let Some(until) = end.checked_add(u64::from(HOLD_TICKS) + 9) else {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Forecast);
++    };
++    let Ok(hazards) = forecast(observation, history, None, ForecastLimits::default(), work) else {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Forecast);
++    };
++    let Ok((lease, contact)) = certify_lair_pulse(
++        observation,
++        &hazards,
++        PulseRequest {
++            movement,
++            hold_ticks: HOLD_TICKS,
++            start_window: TickWindow {
++                start: Tick(parts.tick.0 + 1),
++                end: Tick(end),
++            },
++            stopped_safe_until: Tick(until),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick,
++        },
++        work,
++    ) else {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Pulse);
++    };
++    if !pit_clear(observation, &lease, work).unwrap_or(false) {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Pit);
++    }
++    let endpoint = lease.pose_after(HOLD_TICKS);
++    let rival_scan = parts
++        .actors
++        .len()
++        .checked_mul(2)
++        .and_then(|value| u32::try_from(value).ok());
++    if rival_scan.is_none_or(|units| work.try_take(units).is_err()) {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Rival);
++    }
++    if !rivals::allow_bounds(observation, actor.position, endpoint) {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::Rival);
++    }
++    if !progresses(actor.position, endpoint, direction) {
++        return record(plan, attempt, Hard70EarlyMobEgressFailure::NoProgress);
++    }
++    attempt.selected = true;
++    plan.survival.control.intent.movement = movement;
++    plan.survival.control.hold_ticks = HOLD_TICKS;
++    plan.survival.lease = Some(lease);
++    plan.contact = Some(contact);
++    record_selected(plan, attempt)
++}
++
++fn record(
++    plan: LairSurvivalPlan,
++    mut attempt: Hard70EarlyMobEgressAttempt,
++    failure: Hard70EarlyMobEgressFailure,
++) -> LairSurvivalPlan {
++    attempt.failure = Some(failure);
++    record_attempt(attempt);
++    plan
++}
++
++fn record_selected(
++    plan: LairSurvivalPlan,
++    attempt: Hard70EarlyMobEgressAttempt,
++) -> LairSurvivalPlan {
++    record_attempt(attempt);
++    plan
++}
++
++fn record_attempt(attempt: Hard70EarlyMobEgressAttempt) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let summary = &mut active.as_mut().expect("active scope").1;
++        summary.attempted = summary.attempted.saturating_add(1);
++        if attempt.selected {
++            summary.selected = summary.selected.saturating_add(1);
++        }
++        if summary.attempts.len() < MAX_RECORDED_ATTEMPTS {
++            summary.attempts.push(attempt);
++        }
++    });
++}
++
++fn candidate(
++    observation: &Observation,
++    actor: Position,
++    work: &mut WorkBudget,
++) -> Option<(MovementIntent, u16)> {
++    let parts = observation.parts();
++    let actor_cell = actor.cell()?;
++    let lairs = observation.respawn_lairs()?;
++    work.try_take(u32::try_from(lairs.mobs().len()).ok()?)
++        .ok()?;
++    let approaching = lairs
++        .mobs()
++        .iter()
++        .filter_map(|mob| geometry::approach_mob(mob, actor).map(|distance| (distance, mob)))
++        .min_by_key(|(distance, mob)| (*distance, mob.id))?
++        .1;
++    let directions = match approaching.heading {
++        Direction::North | Direction::South => [Direction::East, Direction::West],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    };
++    let obstacles = parts
++        .arena
++        .blocks
++        .len()
++        .checked_add(parts.oil.len())?
++        .checked_add(observation.spike_pits().map_or(0, |pits| pits.pits().len()))?
++        .checked_add(match &parts.bombs {
++            BombKnowledge::Visible(bombs) => bombs.len(),
++            BombKnowledge::Unavailable => return None,
++        })?;
++    // Pay the maximum four-cell runway in both directions plus the longest
++    // possible cardinal sight line. Every cell checks terrain and each public
++    // obstacle layer, so later lookup loops consume no uncharged board facts.
++    let probed_cells =
++        8_usize.checked_add(usize::from(parts.arena.width.max(parts.arena.height)))?;
++    let charge = probed_cells.checked_mul(obstacles.checked_add(1)?)?;
++    work.try_take(u32::try_from(charge).ok()?).ok()?;
++    if !chase_line_clear(
++        observation,
++        approaching.position,
++        approaching.heading,
++        actor,
++    ) {
++        return None;
++    }
++    let forced_away = geometry::forced_away(approaching.position, approaching.heading, actor);
++    directions
++        .into_iter()
++        .filter_map(|direction| {
++            if forced_away.is_some_and(|forced| forced != direction) {
++                return None;
++            }
++            let runway = runway(observation, actor_cell, direction);
++            (runway >= 2).then_some((
++                direction,
++                runway,
++                geometry::away_bias(approaching.position, actor, direction),
++            ))
++        })
++        .max_by_key(|(direction, runway, away)| {
++            (*runway, *away, geometry::direction_rank(*direction))
++        })
++        .map(|(direction, runway, _)| (MovementIntent::Direction(direction), runway))
++}
++
++fn chase_line_clear(
++    observation: &Observation,
++    mob: Position,
++    heading: Direction,
++    actor: Position,
++) -> bool {
++    chase_line_clear_with(mob, heading, actor, |cell| publicly_open(observation, cell))
++}
++
++fn chase_line_clear_with(
++    mob: Position,
++    heading: Direction,
++    actor: Position,
++    mut open: impl FnMut(CellId) -> bool,
++) -> bool {
++    let Some(mut cell) = mob.cell() else {
++        return false;
++    };
++    let Some(actor_cell) = actor.cell() else {
++        return false;
++    };
++    let target = match heading {
++        Direction::North | Direction::South => CellId::new(cell.column, actor_cell.row),
++        Direction::East | Direction::West => CellId::new(actor_cell.column, cell.row),
++    };
++    while cell != target {
++        let Some(next) = step(cell, heading, 1) else {
++            return false;
++        };
++        cell = next;
++        if !open(cell) {
++            return false;
++        }
++    }
++    true
++}
++
++fn publicly_open(observation: &Observation, cell: CellId) -> bool {
++    let parts = observation.parts();
++    let Some(index) = parts.arena.index(cell) else {
++        return false;
++    };
++    parts.arena.terrain[index] == Terrain::Floor
++        && !parts.arena.blocks.contains(&cell)
++        && !parts.oil.iter().any(|oil| oil.cell == cell)
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if !bombs.iter().any(|bomb| bomb.cell == cell))
++}
++
++fn runway(observation: &Observation, start: CellId, direction: Direction) -> u16 {
++    let parts = observation.parts();
++    let pits = observation
++        .spike_pits()
++        .map(|pits| pits.pits())
++        .unwrap_or_default();
++    (1..=4)
++        .take_while(|offset| {
++            let Some(cell) = step(start, direction, *offset) else { return false };
++            let Some(index) = parts.arena.index(cell) else { return false };
++            parts.arena.terrain[index] == Terrain::Floor
++                && !parts.arena.blocks.contains(&cell)
++                && !parts.oil.iter().any(|oil| oil.cell == cell)
++                && !pits.iter().any(|pit| pit.cell == cell)
++                && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if !bombs.iter().any(|bomb| bomb.cell == cell))
++        })
++        .count() as u16
++}
++
++fn step(cell: CellId, direction: Direction, offset: u16) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(offset)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(offset)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(offset)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(offset)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++fn progresses(
++    start: Position,
++    bounds: crate::cpu::routing::PoseBounds,
++    direction: Direction,
++) -> bool {
++    match direction {
++        Direction::North => bounds.max().y < start.y,
++        Direction::East => bounds.min().x > start.x,
++        Direction::South => bounds.min().y > start.y,
++        Direction::West => bounds.max().x < start.x,
++    }
++}
++
++#[path = "hard70_early_mob_egress_geometry.rs"]
++mod geometry;
++#[path = "hard70_early_mob_egress_rivals.rs"]
++mod rivals;
++#[cfg(test)]
++#[path = "hard70_early_mob_egress_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_early_mob_egress_geometry.rs
+@@ -0,0 +1,61 @@
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{Direction, MobView, Position};
++
++const THREAT_REACH_UNITS: u32 = UNITS_PER_CELL as u32 + (HALF_FOOTPRINT as u32 * 2) - 1;
++
++pub(super) fn approach(mob: Position, heading: Direction, actor: Position) -> Option<u32> {
++    let (longitudinal, lateral) = match heading {
++        Direction::North if mob.y > actor.y => (mob.y - actor.y, mob.x.abs_diff(actor.x)),
++        Direction::South if mob.y < actor.y => (actor.y - mob.y, mob.x.abs_diff(actor.x)),
++        Direction::East if mob.x < actor.x => (actor.x - mob.x, mob.y.abs_diff(actor.y)),
++        Direction::West if mob.x > actor.x => (mob.x - actor.x, mob.y.abs_diff(actor.y)),
++        _ => return None,
++    };
++    let longitudinal = u32::try_from(longitudinal).ok()?;
++    (longitudinal <= THREAT_REACH_UNITS && lateral < HALF_FOOTPRINT as u32 * 2)
++        .then_some(longitudinal)
++}
++
++pub(super) fn approach_mob(mob: &MobView, actor: Position) -> Option<u32> {
++    (!mob.frozen)
++        .then(|| approach(mob.position, mob.heading, actor))
++        .flatten()
++}
++
++pub(super) fn forced_away(mob: Position, heading: Direction, actor: Position) -> Option<Direction> {
++    match heading {
++        Direction::North | Direction::South if actor.x.abs_diff(mob.x) > HALF_FOOTPRINT as u32 => {
++            Some(if actor.x > mob.x {
++                Direction::East
++            } else {
++                Direction::West
++            })
++        }
++        Direction::East | Direction::West if actor.y.abs_diff(mob.y) > HALF_FOOTPRINT as u32 => {
++            Some(if actor.y > mob.y {
++                Direction::South
++            } else {
++                Direction::North
++            })
++        }
++        _ => None,
++    }
++}
++
++pub(super) fn away_bias(mob: Position, actor: Position, direction: Direction) -> bool {
++    match direction {
++        Direction::North => actor.y <= mob.y,
++        Direction::East => actor.x >= mob.x,
++        Direction::South => actor.y >= mob.y,
++        Direction::West => actor.x <= mob.x,
++    }
++}
++
++pub(super) const fn direction_rank(direction: Direction) -> u8 {
++    match direction {
++        Direction::North => 3,
++        Direction::East => 2,
++        Direction::South => 1,
++        Direction::West => 0,
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_early_mob_egress_rivals.rs
+@@ -0,0 +1,53 @@
++use crate::cpu::{Observation, ObservedActor};
++use crate::game::{Direction, Position};
++
++pub(super) fn allow_bounds(
++    observation: &Observation,
++    start: Position,
++    bounds: crate::cpu::routing::PoseBounds,
++) -> bool {
++    allow_segment(observation, start, bounds.min())
++        && allow_segment(observation, start, bounds.max())
++}
++
++fn allow_segment(observation: &Observation, start: Position, end: Position) -> bool {
++    if start == end {
++        return true;
++    }
++    let (direction, requested) = if end.x > start.x && end.y == start.y {
++        (Direction::East, end.x - start.x)
++    } else if end.x < start.x && end.y == start.y {
++        (Direction::West, start.x - end.x)
++    } else if end.y > start.y && end.x == start.x {
++        (Direction::South, end.y - start.y)
++    } else if end.y < start.y && end.x == start.x {
++        (Direction::North, start.y - end.y)
++    } else {
++        return false;
++    };
++    let obstacles = observation
++        .parts()
++        .actors
++        .iter()
++        .filter_map(|candidate| match candidate {
++            ObservedActor::Visible(rival)
++                if rival.alive && rival.seat != observation.parts().recipient =>
++            {
++                Some(crate::game::player_collision::PlayerObstacle::stationary(
++                    rival.seat,
++                    rival.position,
++                ))
++            }
++            _ => None,
++        })
++        .collect::<Vec<_>>();
++    crate::game::player_collision::clip_player_segment(
++        observation.parts().recipient,
++        start,
++        direction,
++        requested,
++        &obstacles,
++    )
++    .distance
++        == requested
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_early_mob_egress_tests.rs
+@@ -0,0 +1,86 @@
++use super::*;
++
++#[test]
++fn approaching_geometry_keeps_a_crossing_threat_until_footprints_separate() {
++    let actor = Position { x: 9_684, y: 3_584 };
++    assert_eq!(
++        geometry::approach(Position { x: 9_728, y: 5_197 }, Direction::North, actor),
++        Some(1_613)
++    );
++    assert_eq!(
++        geometry::approach(
++            Position { x: 9_728, y: 4_813 },
++            Direction::North,
++            Position {
++                x: 10_298,
++                y: 3_584
++            }
++        ),
++        Some(1_229)
++    );
++}
++
++#[test]
++fn retreating_remote_and_frozen_mobs_are_not_approaching_candidates() {
++    let actor = Position { x: 9_684, y: 3_584 };
++    assert_eq!(
++        geometry::approach(Position { x: 9_728, y: 5_197 }, Direction::South, actor),
++        None
++    );
++    assert_eq!(
++        geometry::approach(Position { x: 7_000, y: 5_197 }, Direction::North, actor),
++        None
++    );
++    assert_eq!(
++        geometry::approach_mob(
++            &crate::game::MobView {
++                id: crate::game::EntityId(9),
++                lair: 0,
++                position: Position { x: 9_728, y: 5_197 },
++                heading: Direction::North,
++                frozen: true,
++            },
++            actor,
++        ),
++        None
++    );
++}
++
++#[test]
++fn established_lateral_separation_never_turns_back_across_the_chase_line() {
++    let mob = Position { x: 9_728, y: 4_813 };
++    assert_eq!(
++        geometry::forced_away(
++            mob,
++            Direction::North,
++            Position {
++                x: 10_298,
++                y: 3_584
++            }
++        ),
++        Some(Direction::East)
++    );
++    assert_eq!(
++        geometry::forced_away(mob, Direction::North, Position { x: 9_158, y: 3_584 }),
++        Some(Direction::West)
++    );
++    assert_eq!(
++        geometry::forced_away(mob, Direction::North, Position { x: 9_684, y: 3_584 }),
++        None
++    );
++}
++
++#[test]
++fn a_public_block_between_pursuer_and_crossing_disables_the_trigger() {
++    let mob = Position::center(crate::game::CellId::new(9, 5));
++    let actor = Position::center(crate::game::CellId::new(10, 3));
++    assert!(chase_line_clear_with(mob, Direction::North, actor, |_| {
++        true
++    }));
++    assert!(!chase_line_clear_with(
++        mob,
++        Direction::North,
++        actor,
++        |cell| { cell != crate::game::CellId::new(9, 4) }
++    ));
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -12,0 +13 @@
++mod hard70_early_mob_egress;
+@@ -35,0 +37,5 @@
++};
++pub(crate) use hard70_early_mob_egress::try_early_egress;
++pub use hard70_early_mob_egress::{
++    Hard70EarlyMobEgressAttempt, Hard70EarlyMobEgressFailure, Hard70EarlyMobEgressSummary,
++    with_hard70_early_mob_egress,
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -95,0 +96,8 @@
++        let plan = crate::cpu::experimental::try_early_egress(
++            observation,
++            history,
++            settled_stop_tick,
++            origin,
++            plan,
++            work,
++        );
+--- a/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
+@@ -72 +72 @@
+-    terminal: Vec<Value>,
++    pub(super) terminal: Vec<Value>,
+@@ -236 +236 @@
+-fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
++pub(super) fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_early_egress_tests.rs
+@@ -0,0 +1,108 @@
++use grenadiers_core::cpu::experimental::with_hard70_early_mob_egress;
++
++use super::super::current_default_terminal_tests as terminal_audit;
++use super::{
++    CpuDifficulty, Direction, EvaluationCase, FOCAL, FULL_ROUND_CAP, ReferenceScript, assert_run,
++    capture, json, run,
++};
++
++#[test]
++#[ignore = "opt-in geometry-triggered early mob egress through native owner"]
++fn selected_current_mob_early_egress_map41() {
++    let case = EvaluationCase {
++        label: "current-mob-early-egress",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 41,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::FixedIdle,
++    };
++    let native = || {
++        capture(834..=975, || {
++            run(case, FULL_ROUND_CAP).expect("fixed native round")
++        })
++    };
++    let (control, baseline) = native();
++    let ((candidate, candidate_trace), summary) = with_hard70_early_mob_egress(Some(FOCAL), native);
++    assert_run(&control);
++    assert_run(&candidate);
++    assert_eq!(baseline.eliminated_at, Some(898));
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_EARLY_EGRESS={}",
++        json!({
++            "control": control.measurement.deterministic,
++            "controlTrace": baseline,
++            "candidate": candidate.measurement.deterministic,
++            "candidateTrace": candidate_trace,
++            "summary": format!("{summary:?}"),
++        })
++    );
++    let early_east = summary.attempts.iter().find(|attempt| {
++        attempt.selected && attempt.seat == FOCAL && attempt.direction == Direction::East
++    });
++    assert!(early_east.is_some_and(|attempt| attempt.tick.0 <= 843));
++    assert!(candidate_trace.moves.iter().any(|movement| {
++        movement.accepted_at <= 843 && movement.direction.as_deref() == Some("East")
++    }));
++    assert!(
++        candidate_trace
++            .steps
++            .iter()
++            .any(|step| { step.update == 898 && step.alive && step.position[0] > 10 * 1024 })
++    );
++}
++
++#[test]
++#[ignore = "opt-in four-seat early mob egress paired development screen"]
++fn selected_current_mob_early_egress_screen() {
++    for arena_seed in [41, 53, 67, 79] {
++        for script in [ReferenceScript::FixedIdle, ReferenceScript::BombRetreat] {
++            let case = EvaluationCase {
++                label: "current-mob-early-egress-screen",
++                difficulty: CpuDifficulty::Hard,
++                arena_seed,
++                simulation_root_seed: 113,
++                cpu_seed_set: 71,
++                script,
++            };
++            let native = || {
++                terminal_audit::capture(|| {
++                    run(case, FULL_ROUND_CAP).expect("current-default paired round")
++                })
++            };
++            let (control, baseline) = native();
++            let ((candidate, candidate_trace), summary) =
++                with_hard70_early_mob_egress(None, native);
++            assert_run(&control);
++            assert_run(&candidate);
++            println!(
++                "GRENADIERS_CPU_CURRENT_MOB_EARLY_EGRESS_SCREEN={}",
++                json!({
++                    "control": control.measurement.deterministic,
++                    "candidate": candidate.measurement.deterministic,
++                    "controlTerminal": project_terminal(&baseline),
++                    "candidateTerminal": project_terminal(&candidate_trace),
++                    "summary": format!("{summary:?}"),
++                    "retainedSelected": summary.attempts.iter().filter(|attempt| attempt.selected)
++                        .map(|attempt| (attempt.tick.0, format!("{:?}", attempt.seat), format!("{:?}", attempt.direction)))
++                        .collect::<Vec<_>>(),
++                })
++            );
++        }
++    }
++}
++
++fn project_terminal(trace: &terminal_audit::Trace) -> Vec<serde_json::Value> {
++    trace
++        .terminal
++        .iter()
++        .map(|event| {
++            json!({
++                "tick": event["tick"],
++                "seat": event["eliminated"]["seat"],
++                "position": event["eliminated"]["position"],
++                "classification": event["sourceClassification"],
++            })
++        })
++        .collect()
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -15,0 +16,3 @@
++
++#[path = "current_mob_early_egress_tests.rs"]
++mod early_egress;

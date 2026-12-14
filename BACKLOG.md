@@ -62,8 +62,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     confirm the moves execute but still end in mob contact. The
     [earlier corridor trial](docs/history/cpu-current-mob-early-egress-2026-12-14.md)
     gets Seat Two out of the original Map 41 pursuit with ordinary East leases
-    starting at 837. Starting at 849 is too late. Test when public pursuit geometry
-    can select the earlier move and screen the impact on the other live cases.
+    starting at 837. Starting at 849 is too late. An
+    [automatic corridor trigger](docs/history/cpu-current-mob-early-egress-screen-2026-12-14.md)
+    reproduces the early escape. The modified round ends in a human win after all three
+    bots die. Seven other native rounds preserve their results and terminal
+    evidence. Keep this selector experimental.
     The [branch-entry trace](docs/history/cpu-current-mob-branch-choice-2026-12-14.md)
     finds Map 67 enters its northern branch at basis 822. Straight East and South
     detours still die to the pursuers. Choosing South and then sustaining West

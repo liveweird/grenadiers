@@ -19,7 +19,8 @@ ordinary renewal.
 Both replay seed labels keep the exact original loss
 `800d781351c9fa53` and ordinary controller work. The probe
 establishes a completed model route for an earlier recovery.
-Native survival with that route requires its own test.
+The [paid native follow-up](cpu-map37-future-fuse-native-2026-12-14.md)
+adopts the recovery and survives the decisive blast.
 
 ## Reproduction
 

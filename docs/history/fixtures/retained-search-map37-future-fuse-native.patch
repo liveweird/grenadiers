@@ -1,0 +1,546 @@
+--- a/core/src/cpu/experimental/junction_recovery.rs
++++ b/core/src/cpu/experimental/junction_recovery.rs
+@@ -86,0 +87,12 @@
++    let replaced = super::map37_future_fuse_native::replace(
++        observation,
++        scene,
++        active,
++        execution,
++        original,
++        work,
++        diagnostics,
++    );
++    if replaced.2 {
++        return replaced;
++    }
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_future_fuse_native.rs
+@@ -0,0 +1,287 @@
++use std::cell::{Cell, RefCell};
++
++use crate::cpu::{Intent, Observation, WorkBudget};
++use crate::game::Tick;
++
++use super::evaluation::Completed;
++use super::map37_future_fuse_probe::Map37FutureFuseOutcome;
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FutureFuseNativeOutcome {
++    Selected,
++    ExtendedRouteStillAccepted,
++    ExtendedUnsupported,
++    ExtendedWorkExhausted,
++    RecoveryNoCandidate,
++    RecoveryUnsupported,
++    RecoveryWorkExhausted,
++    InvalidCandidate,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FutureFuseNativeWitness {
++    pub execution_tick: Tick,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub old_intent: Intent,
++    pub old_retire_at: Tick,
++    pub latest_retire_at: Tick,
++    pub extended_outcome: Map37FutureFuseOutcome,
++    pub recovery_outcome: Map37FutureFuseOutcome,
++    pub candidate_intent: Option<Intent>,
++    pub candidate_selected: Option<SelectedProgramDiagnostic>,
++    pub candidate_started_at: Option<Tick>,
++    pub candidate_end_at: Option<Tick>,
++    pub candidate_retire_at: Option<Tick>,
++    pub outcome: Map37FutureFuseNativeOutcome,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Map37FutureFuseNativeSummary {
++    pub attempts: u64,
++    pub selected: u64,
++    pub work_spent: u64,
++    pub work_exhausted: u64,
++    pub first: Option<Map37FutureFuseNativeWitness>,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static SUMMARY: RefCell<Map37FutureFuseNativeSummary> =
++        RefCell::new(Map37FutureFuseNativeSummary::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++        SUMMARY.with(|summary| *summary.borrow_mut() = Map37FutureFuseNativeSummary::default());
++    }
++}
++
++pub fn with_map37_future_fuse_native<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Map37FutureFuseNativeSummary) {
++    ENABLED.with(|enabled| {
++        assert!(!enabled.replace(true), "future-fuse native arm cannot nest");
++    });
++    SUMMARY.with(|summary| *summary.borrow_mut() = Map37FutureFuseNativeSummary::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = SUMMARY.with(|summary| *summary.borrow());
++    drop(guard);
++    (result, summary)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    ordinary: (Result<Proposal, NoPlan>, EscapeContinuation, bool),
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> (Result<Proposal, NoPlan>, EscapeContinuation, bool) {
++    if !ENABLED.with(Cell::get)
++        || !super::map37_future_fuse_probe::matches_checkpoint(
++            observation,
++            scene,
++            active,
++            execution,
++            ordinary.0,
++            ordinary.2,
++        )
++    {
++        return ordinary;
++    }
++    let before = work.spent();
++    let old_intent = ordinary.0.expect("matched renewal is accepted").intent;
++    let anchor = match super::foreign_recovery::hazard_anchor(observation, scene, execution, work) {
++        Ok(anchor) => anchor,
++        Err(error) => return fallback(ordinary, witness(before, *work, old_intent, active, error)),
++    };
++    let mut extended = active;
++    extended.retire_at = anchor.retire_at;
++    let mut extended_diagnostics = Diagnostics::default();
++    let extended_result = super::recovery::prove_continuation(
++        observation,
++        scene,
++        extended,
++        execution,
++        work,
++        &mut extended_diagnostics,
++        None,
++    );
++    merge(diagnostics, extended_diagnostics);
++    if extended_result != Err(NoPlan::NoCompletedCandidate) {
++        let outcome = match extended_result {
++            Ok(_) => Map37FutureFuseNativeOutcome::ExtendedRouteStillAccepted,
++            Err(NoPlan::WorkExhausted) => Map37FutureFuseNativeOutcome::ExtendedWorkExhausted,
++            Err(_) => Map37FutureFuseNativeOutcome::ExtendedUnsupported,
++        };
++        let mut row = base_witness(before, *work, old_intent, active, anchor.retire_at);
++        row.extended_outcome = proof_outcome(&extended_result);
++        row.outcome = outcome;
++        return fallback(ordinary, row);
++    }
++    let mut recovery_diagnostics = Diagnostics::default();
++    let recovery = super::map37_future_fuse_probe::recovery(
++        observation,
++        scene,
++        execution,
++        work,
++        &mut recovery_diagnostics,
++    );
++    merge(diagnostics, recovery_diagnostics);
++    let mut row = base_witness(before, *work, old_intent, active, anchor.retire_at);
++    row.extended_outcome = Map37FutureFuseOutcome::NoCompletedCandidate;
++    row.recovery_outcome = proof_outcome(&recovery);
++    let candidate = match recovery {
++        Ok(candidate) => candidate,
++        Err(error) => {
++            row.outcome = recovery_failure(error);
++            return fallback(ordinary, row);
++        }
++    };
++    populate_candidate(&mut row, candidate);
++    let Some(continuation) = candidate.continuation else {
++        row.outcome = Map37FutureFuseNativeOutcome::InvalidCandidate;
++        return fallback(ordinary, row);
++    };
++    if candidate.proposal.intent.manual.is_some()
++        || candidate.proposal.hold_ticks != 3
++        || continuation.started_at != execution
++        || continuation.retire_at < anchor.retire_at
++        || continuation.owner != active.owner
++        || continuation.bomb_cell != active.bomb_cell
++        || continuation.bomb_range != active.bomb_range
++        || continuation.placed_at != active.placed_at
++        || continuation.observed_bomb.is_none()
++        || continuation.observed_bomb != anchor.observed_bomb
++        || active
++            .observed_bomb
++            .is_some_and(|confirmed| continuation.observed_bomb != Some(confirmed))
++    {
++        row.outcome = Map37FutureFuseNativeOutcome::InvalidCandidate;
++        return fallback(ordinary, row);
++    }
++    row.outcome = Map37FutureFuseNativeOutcome::Selected;
++    record(row, true);
++    (Ok(candidate.proposal), continuation, true)
++}
++
++fn base_witness(
++    before: u32,
++    work: WorkBudget,
++    old_intent: Intent,
++    active: EscapeContinuation,
++    latest: Tick,
++) -> Map37FutureFuseNativeWitness {
++    Map37FutureFuseNativeWitness {
++        execution_tick: Tick(4_828),
++        work_before: before,
++        work_after: work.spent(),
++        old_intent,
++        old_retire_at: active.retire_at,
++        latest_retire_at: latest,
++        extended_outcome: Map37FutureFuseOutcome::Unsupported,
++        recovery_outcome: Map37FutureFuseOutcome::Unsupported,
++        candidate_intent: None,
++        candidate_selected: None,
++        candidate_started_at: None,
++        candidate_end_at: None,
++        candidate_retire_at: None,
++        outcome: Map37FutureFuseNativeOutcome::ExtendedUnsupported,
++    }
++}
++
++fn witness(
++    before: u32,
++    work: WorkBudget,
++    old_intent: Intent,
++    active: EscapeContinuation,
++    error: NoPlan,
++) -> Map37FutureFuseNativeWitness {
++    let mut row = base_witness(before, work, old_intent, active, active.retire_at);
++    row.extended_outcome = proof_outcome::<Proposal>(&Err(error));
++    row.outcome = match error {
++        NoPlan::WorkExhausted => Map37FutureFuseNativeOutcome::ExtendedWorkExhausted,
++        _ => Map37FutureFuseNativeOutcome::ExtendedUnsupported,
++    };
++    row
++}
++
++fn populate_candidate(row: &mut Map37FutureFuseNativeWitness, candidate: Completed) {
++    row.candidate_intent = Some(candidate.proposal.intent);
++    row.candidate_selected = Some(candidate.selected);
++    if let Some(continuation) = candidate.continuation {
++        row.candidate_started_at = Some(continuation.started_at);
++        row.candidate_end_at = Some(continuation.end_at);
++        row.candidate_retire_at = Some(continuation.retire_at);
++    }
++}
++
++fn fallback(
++    ordinary: (Result<Proposal, NoPlan>, EscapeContinuation, bool),
++    row: Map37FutureFuseNativeWitness,
++) -> (Result<Proposal, NoPlan>, EscapeContinuation, bool) {
++    record(row, false);
++    ordinary
++}
++
++fn record(row: Map37FutureFuseNativeWitness, selected: bool) {
++    SUMMARY.with(|summary| {
++        let mut summary = summary.borrow_mut();
++        summary.attempts = summary.attempts.saturating_add(1);
++        summary.selected = summary.selected.saturating_add(u64::from(selected));
++        summary.work_spent = summary
++            .work_spent
++            .saturating_add(u64::from(row.work_after.saturating_sub(row.work_before)));
++        summary.work_exhausted = summary.work_exhausted.saturating_add(u64::from(matches!(
++            row.outcome,
++            Map37FutureFuseNativeOutcome::ExtendedWorkExhausted
++                | Map37FutureFuseNativeOutcome::RecoveryWorkExhausted
++        )));
++        if summary.first.is_none() {
++            summary.first = Some(row);
++        }
++    });
++}
++
++fn merge(target: &mut Diagnostics, added: Diagnostics) {
++    target.model_updates = target.model_updates.saturating_add(added.model_updates);
++    target.completed_candidates = target
++        .completed_candidates
++        .saturating_add(added.completed_candidates);
++    target.unsupported_branches = target
++        .unsupported_branches
++        .saturating_add(added.unsupported_branches);
++    target.score_exhaustions = target
++        .score_exhaustions
++        .saturating_add(added.score_exhaustions);
++}
++
++fn recovery_failure(error: NoPlan) -> Map37FutureFuseNativeOutcome {
++    match error {
++        NoPlan::NoCompletedCandidate => Map37FutureFuseNativeOutcome::RecoveryNoCandidate,
++        NoPlan::WorkExhausted => Map37FutureFuseNativeOutcome::RecoveryWorkExhausted,
++        NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop => {
++            Map37FutureFuseNativeOutcome::RecoveryUnsupported
++        }
++    }
++}
++
++fn proof_outcome<T>(result: &Result<T, NoPlan>) -> Map37FutureFuseOutcome {
++    match result {
++        Ok(_) => Map37FutureFuseOutcome::Completed,
++        Err(NoPlan::NoCompletedCandidate) => Map37FutureFuseOutcome::NoCompletedCandidate,
++        Err(NoPlan::WorkExhausted) => Map37FutureFuseOutcome::WorkExhausted,
++        Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
++            Map37FutureFuseOutcome::Unsupported
++        }
++    }
++}
+--- a/core/src/cpu/experimental/map37_future_fuse_probe.rs
++++ b/core/src/cpu/experimental/map37_future_fuse_probe.rs
+@@ -196 +196,12 @@
+-        && execution == EXECUTION
++        && matches_checkpoint(observation, scene, active, execution, ordinary, changed)
++}
++
++pub(super) fn matches_checkpoint(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    ordinary: Result<Proposal, NoPlan>,
++    changed: bool,
++) -> bool {
++    execution == EXECUTION
+@@ -246 +257 @@
+-fn recovery(
++pub(super) fn recovery(
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44,0 +45 @@
++pub mod map37_future_fuse_native;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_future_fuse_native_tests.rs
+@@ -0,0 +1,209 @@
++use grenadiers_core::{
++    cpu::{
++        Intent, MovementIntent,
++        experimental::{
++            SelectionKind,
++            map37_future_fuse_native::{
++                Map37FutureFuseNativeOutcome, Map37FutureFuseNativeSummary,
++                with_map37_future_fuse_native,
++            },
++            with_quiet_frontier_escape_development,
++        },
++    },
++    game::{CellId, Direction, EntityId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::super::{Captured, Mode, assert_frozen, combined, league_case};
++
++const START: u64 = 4_828;
++const END: u64 = 5_036;
++
++#[test]
++#[ignore = "opt-in paid Map37 future-fuse native comparison"]
++fn selected_map37_seat_one_future_fuse_native_trial() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = league_case(seed);
++    let (((control, _), _), _) = with_quiet_frontier_escape_development(|| combined(case));
++    let ((((trial, _), _), _), proof) =
++        with_map37_future_fuse_native(|| with_quiet_frontier_escape_development(|| combined(case)));
++    emit(seed, "CONTROL", &control, Value::Null);
++    emit(seed, "TRIAL", &trial, proof_json(&proof));
++    assert_frozen(Mode::Structural, &control);
++    assert_native(&trial);
++    assert_prefix(&control, &trial);
++    assert_recovery(&control, &trial, proof);
++}
++
++fn assert_recovery(control: &Captured, trial: &Captured, proof: Map37FutureFuseNativeSummary) {
++    assert_eq!(proof.attempts, 1);
++    assert_eq!(proof.selected, 1);
++    assert_eq!(proof.work_exhausted, 0);
++    assert_eq!(proof.work_spent, 34_695);
++    let first = proof.first.as_ref().unwrap();
++    assert_eq!(first.execution_tick, Tick(START));
++    assert_eq!(first.outcome, Map37FutureFuseNativeOutcome::Selected);
++    assert_eq!((first.work_before, first.work_after), (6_966, 41_661));
++    assert_eq!(
++        first.old_intent.movement,
++        MovementIntent::Direction(Direction::North)
++    );
++    assert_eq!(
++        first.candidate_intent,
++        Some(Intent {
++            movement: MovementIntent::Direction(Direction::South),
++            manual: None,
++        })
++    );
++    assert_eq!(first.candidate_retire_at, Some(Tick(5_035)));
++    let selected = first.candidate_selected.unwrap();
++    assert_eq!(selected.kind, SelectionKind::ObservedRecovery);
++    assert_eq!(selected.switch_at, Some(Tick(4_852)));
++    assert_eq!(selected.turn, Some(Direction::West));
++    let anchor = selected.bomb.unwrap();
++    assert_eq!(anchor.confirmed_id, Some(EntityId(31)));
++    assert_eq!(anchor.owner, EntityId(1));
++    assert_eq!(anchor.cell, Some(CellId::new(12, 7)));
++    assert_eq!(anchor.range, Some(3));
++    assert_eq!(anchor.placed_at, Tick(4_771));
++    assert_eq!(trial.report.physical_subset_fingerprint, "9c9da97689a0c0e2");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.report.running_updates, 10_800);
++    let first_input = trial
++        .native
++        .inputs
++        .iter()
++        .find(|input| input.drained_at_tick == START - 1)
++        .unwrap();
++    assert_eq!(first_input.movement.as_deref(), Some("South"));
++    let step_at = |captured: &Captured, tick| {
++        captured
++            .native
++            .steps
++            .iter()
++            .position(|step| step.tick == tick)
++            .unwrap()
++    };
++    for (captured, alive, cell) in [(control, false, [11, 6]), (trial, true, [8, 7])] {
++        let earlier_blast = &captured.native.steps[step_at(captured, 4_951)];
++        assert!(earlier_blast.events.iter().any(|event| {
++            event.kind == "bombDetonated" && event.bomb.as_ref().is_some_and(|bomb| bomb.id == 31)
++        }));
++        let blast = &captured.native.steps[step_at(captured, 5_005)];
++        assert_eq!(blast.actors[0].alive, alive);
++        assert_eq!(blast.actors[0].cell, Some(cell));
++        let bombs = blast
++            .events
++            .iter()
++            .filter(|event| event.kind == "bombDetonated")
++            .map(|event| event.bomb.as_ref().unwrap());
++        assert_eq!(
++            bombs
++                .map(|bomb| (bomb.id, bomb.owner, bomb.cell))
++                .collect::<Vec<_>>(),
++            vec![(32, 2, [11, 9])]
++        );
++    }
++    assert!(trial.native.steps[step_at(trial, 5_035)].actors[0].alive);
++}
++
++fn assert_native(captured: &Captured) {
++    let report = &captured.report;
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_eq!(report.queue.failed, 0);
++    assert_eq!(report.queue.dropped, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++}
++
++fn assert_prefix(control: &Captured, trial: &Captured) {
++    let inputs_before = |captured: &Captured| {
++        captured
++            .native
++            .inputs
++            .partition_point(|input| input.drained_at_tick < START - 1)
++    };
++    let steps_before = |captured: &Captured| {
++        captured
++            .native
++            .steps
++            .partition_point(|step| step.tick < START)
++    };
++    assert_eq!(
++        control.native.inputs[..inputs_before(control)],
++        trial.native.inputs[..inputs_before(trial)]
++    );
++    assert_eq!(
++        control.native.steps[..steps_before(control)],
++        trial.native.steps[..steps_before(trial)]
++    );
++}
++
++fn proof_json(proof: &Map37FutureFuseNativeSummary) -> Value {
++    json!({
++        "attempts": proof.attempts, "selected": proof.selected,
++        "work": proof.work_spent, "exhausted": proof.work_exhausted,
++        "first": proof.first.as_ref().map(|row| json!({
++            "execution": row.execution_tick.0,
++            "workBefore": row.work_before, "workAfter": row.work_after,
++            "oldIntent": format!("{:?}", row.old_intent),
++            "oldRetireAt": row.old_retire_at.0, "latestRetireAt": row.latest_retire_at.0,
++            "extendedOutcome": format!("{:?}", row.extended_outcome),
++            "recoveryOutcome": format!("{:?}", row.recovery_outcome),
++            "candidateIntent": format!("{:?}", row.candidate_intent),
++            "candidateSelected": format!("{:?}", row.candidate_selected),
++            "candidateStartedAt": row.candidate_started_at.map(|tick| tick.0),
++            "candidateEndAt": row.candidate_end_at.map(|tick| tick.0),
++            "candidateRetireAt": row.candidate_retire_at.map(|tick| tick.0),
++            "outcome": format!("{:?}", row.outcome),
++        })),
++    })
++}
++
++fn emit(seed: u8, label: &str, captured: &Captured, proof: Value) {
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let commands: Vec<_> = commands
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| (START - 1..END).contains(&tick))
++        })
++        .collect();
++    let physical: Vec<_> = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (START - 1..=END).contains(&step.tick))
++        .collect();
++    let inputs: Vec<_> = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| (START - 1..END).contains(&input.drained_at_tick))
++        .collect();
++    println!(
++        "GRENADIERS_CPU_MAP37_FUTURE_FUSE_NATIVE_{label}={}",
++        json!({
++            "identity": {"map": 37, "seat": "one", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "proof": proof,
++            "window": {"physical": physical, "commands": commands, "inputs": inputs},
++            "terminal": super::super::super::projection::terminal(captured),
++            "work": {"controller": captured.report.sides[0].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[0].finite_wait_metrics,
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_future_fuse_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_future_fuse_tests.rs
+@@ -15,0 +16,3 @@
++
++#[path = "cpu_challenger_league_map37_future_fuse_native_tests.rs"]
++mod native;

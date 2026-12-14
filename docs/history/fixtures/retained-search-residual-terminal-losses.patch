@@ -1,0 +1,429 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_residual_checkpoint_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_residual_checkpoint_development.rs
+@@ -4,0 +5,3 @@
++
++#[path = "cpu_challenger_league_residual_terminal_loss_tests.rs"]
++mod residual_terminal_loss_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_residual_terminal_loss_projection.rs
+@@ -0,0 +1,204 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::game::SeatId;
++use serde_json::{Value, json};
++
++use super::super::super::super::map41_survival_capture::{
++    Map41Event, Map41SurvivalCapture, Map41SurvivalStep,
++};
++use super::{Divergence, NativeArm};
++
++pub(super) fn divergence_projection(divergence: &Divergence<'_>) -> Value {
++    json!({
++        "inputIndex": divergence.index,
++        "tick": divergence.tick,
++        "control": divergence.control,
++        "treatment": divergence.treatment,
++    })
++}
++
++pub(super) fn arm_projection(arm: &NativeArm, divergence_tick: u64) -> Value {
++    let focal_id = actor_at_or_after(&arm.native, divergence_tick).actors[SeatId::One.index()].id;
++    let first_tactical = arm
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| {
++            event.tick >= divergence_tick
++                && event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.owner == focal_id)
++        });
++    let terminal = arm.native.steps.last().expect("terminal native step");
++    let terminal_evidence = terminal_attribution(arm, terminal);
++    let tactical_evidence = tactical_bomb_evidence(arm, divergence_tick, first_tactical, focal_id);
++    let checkpoint = arm.checkpoint.as_ref().map(|checkpoint| {
++        json!({
++            "created": checkpoint.created,
++            "advancedObservations": checkpoint.advanced_observations,
++            "invalidated": checkpoint.invalidated,
++            "recoveredTruncated": checkpoint.recovered_truncated,
++            "recoveryRefused": checkpoint.recovery_refused,
++            "firstRecoveredObservation": checkpoint.first_recovered_observation.map(|tick| tick.0),
++            "firstRecoveredResidual": checkpoint.first_recovered_residual,
++        })
++    });
++    json!({
++        "result": arm.report.round_result,
++        "runningUpdates": arm.report.running_updates,
++        "physicalSubsetFingerprint": arm.report.physical_subset_fingerprint,
++        "queue": {
++            "dequeued": arm.report.queue.dequeued,
++            "delivered": arm.report.queue.delivered,
++            "cancelled": arm.report.queue.cancelled,
++            "failed": arm.report.queue.failed,
++            "dropped": arm.report.queue.dropped,
++            "work": arm.report.queue.work,
++        },
++        "ordinaryRootSummary": &arm.ordinary,
++        "checkpoint": checkpoint,
++        "firstPostDivergenceTacticalBomb": tactical_evidence,
++        "terminal": terminal_evidence,
++        "localInputs": arm.native.inputs.iter().filter(|input| {
++            input.drained_at_tick + 9 >= divergence_tick
++                && input.drained_at_tick <= divergence_tick + 30
++        }).collect::<Vec<_>>(),
++        "localPhysicalSteps": arm.native.steps.iter().filter(|step| {
++            step.tick + 3 >= divergence_tick && step.tick <= divergence_tick + 30
++        }).collect::<Vec<_>>(),
++    })
++}
++
++fn actor_at_or_after(native: &Map41SurvivalCapture, tick: u64) -> &Map41SurvivalStep {
++    native
++        .steps
++        .iter()
++        .find(|step| step.tick >= tick)
++        .expect("divergence occurs during the physical replay")
++}
++
++fn tactical_bomb_evidence(
++    arm: &NativeArm,
++    divergence_tick: u64,
++    placement: Option<&Map41Event>,
++    focal_id: u32,
++) -> Value {
++    let Some(placement) = placement else {
++        return json!({"placement": null, "classification": "noPostDivergenceFocalPlant"});
++    };
++    let bomb = placement.bomb.as_ref().expect("bombPlaced event has bomb");
++    let detonation = arm
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| {
++            event.kind == "bombDetonated"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|candidate| candidate.id == bomb.id)
++        });
++    let birth_hazard = arm
++        .native
++        .hazard_tail
++        .iter()
++        .find(|step| step.tick == placement.tick);
++    let simultaneous = detonation
++        .map(|event| {
++            arm.native
++                .steps
++                .iter()
++                .find(|step| step.tick == event.tick)
++                .expect("detonation physical step")
++                .events
++                .iter()
++                .filter(|candidate| candidate.kind == "bombDetonated")
++                .filter_map(|candidate| candidate.bomb.as_ref())
++                .collect::<Vec<_>>()
++        })
++        .unwrap_or_default();
++    let simultaneous_focal = simultaneous
++        .iter()
++        .filter(|candidate| candidate.owner == focal_id)
++        .count();
++    json!({
++        "divergenceTick": divergence_tick,
++        "placement": placement,
++        "hazardsVisibleAtPhysicalBirth": birth_hazard,
++        "detonation": detonation,
++        "simultaneousDetonations": simultaneous,
++        "laterKnownBombsAtBirth": birth_hazard.map(|hazard| hazard.bombs.iter().filter(|candidate| candidate.id != bomb.id).collect::<Vec<_>>()),
++        "selfChainPhysicallyPresent": simultaneous_focal > 1,
++        "classification": if simultaneous_focal > 1 {
++            "postDivergenceFocalSelfChain"
++        } else if birth_hazard.is_some_and(|hazard| hazard.bombs.iter().any(|candidate| candidate.id != bomb.id)) {
++            "postDivergencePlantWithKnownHazard"
++        } else {
++            "postDivergencePlantWithoutOtherKnownBomb"
++        },
++    })
++}
++
++fn terminal_attribution(arm: &NativeArm, terminal: &Map41SurvivalStep) -> Value {
++    let elimination = terminal
++        .events
++        .iter()
++        .find(|event| event.kind == "actorEliminated")
++        .expect("terminal win has an eliminated actor");
++    let eliminated = terminal
++        .actors
++        .iter()
++        .find(|actor| Some(actor.id) == elimination.actor_id)
++        .expect("eliminated actor is in terminal state");
++    let detonated = terminal
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect::<Vec<_>>();
++    let hazard = arm
++        .native
++        .hazard_tail
++        .iter()
++        .find(|step| step.tick == terminal.tick)
++        .expect("terminal hazard step");
++    let prior = arm
++        .native
++        .hazard_tail
++        .iter()
++        .find(|step| step.tick + 1 == terminal.tick);
++    let terminal_flame = eliminated
++        .cell
++        .is_some_and(|cell| hazard.flames.iter().any(|flame| flame.cell == cell));
++    let prior_flame = eliminated.cell.is_some_and(|cell| {
++        prior.is_some_and(|step| step.flames.iter().any(|flame| flame.cell == cell))
++    });
++    let owners = detonated
++        .iter()
++        .map(|bomb| bomb.owner)
++        .collect::<BTreeSet<_>>();
++    let classification = if !terminal_flame {
++        "sourceNotEstablished"
++    } else if prior_flame || detonated.is_empty() {
++        "hazardTailAmbiguous"
++    } else if owners.len() == 1 {
++        "sameStepSoleOwner"
++    } else {
++        "sameStepMultipleDetonators"
++    };
++    json!({
++        "terminalTick": terminal.tick,
++        "eliminatedActor": eliminated,
++        "eliminationEvent": elimination,
++        "sameStepDetonatedBombs": detonated,
++        "sourceClassification": classification,
++        "soleBombOwner": (owners.len() == 1).then(|| *owners.first().unwrap()),
++        "terminalCellHasFlame": terminal_flame,
++        "priorStepSameCellHadFlame": prior_flame,
++        "avoidabilityAssessment": "notAssessed",
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_residual_terminal_loss_tests.rs
+@@ -0,0 +1,213 @@
++use grenadiers_core::{
++    cpu::experimental::{ResidualCheckpointSummary, with_residual_checkpoint},
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::super::{
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture::{self, Map41Input, Map41SurvivalCapture},
++};
++use super::{run_strongest, with_ordinary_root_development};
++
++#[path = "cpu_challenger_league_residual_terminal_loss_projection.rs"]
++mod projection;
++
++use projection::{arm_projection, divergence_projection};
++
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_RESIDUAL_TERMINAL_LOSSES=";
++const SIMULATION_SEEDS: [u8; 2] = [101, 211];
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    arena_seed: u8,
++    control_updates: u64,
++    control_fingerprint: &'static str,
++    treatment_updates: u64,
++    treatment_fingerprint: &'static str,
++}
++
++const CASES: [FrozenCase; 2] = [
++    FrozenCase {
++        arena_seed: 11,
++        control_updates: 7_198,
++        control_fingerprint: "ac607039e42aecf9",
++        treatment_updates: 7_348,
++        treatment_fingerprint: "eeb9dae9562ae049",
++    },
++    FrozenCase {
++        arena_seed: 29,
++        control_updates: 8_950,
++        control_fingerprint: "413fecd6f0132214",
++        treatment_updates: 7_201,
++        treatment_fingerprint: "d68dec1268d5741f",
++    },
++];
++
++struct NativeArm {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++    ordinary: String,
++    checkpoint: Option<ResidualCheckpointSummary>,
++}
++
++#[test]
++#[ignore = "opt-in read-only paired native terminal audit for residual-checkpoint losses"]
++fn selected_residual_checkpoint_terminal_losses() {
++    let mut rows = Vec::with_capacity(CASES.len() * SIMULATION_SEEDS.len());
++    for frozen in CASES {
++        let mut replicated = None;
++        for simulation_seed in SIMULATION_SEEDS {
++            let case = fixed_case(frozen.arena_seed, simulation_seed);
++            let control = capture_control(case);
++            let treatment = capture_treatment(case);
++            assert_arm(frozen, case, &control, false);
++            assert_arm(frozen, case, &treatment, true);
++            let divergence = first_changed_input(&control.native.inputs, &treatment.native.inputs)
++                .expect("residual checkpoint changes the native admission trace");
++            let evidence = json!({
++                "firstChangedInput": divergence_projection(&divergence),
++                "control": arm_projection(&control, divergence.tick),
++                "treatment": arm_projection(&treatment, divergence.tick),
++            });
++            if let Some(expected) = &replicated {
++                assert_eq!(expected, &evidence, "seed labels must replicate exactly");
++            } else {
++                replicated = Some(evidence.clone());
++            }
++            rows.push(json!({
++                "arenaSeed": frozen.arena_seed,
++                "simulationSeedLabel": simulation_seed,
++                "focalSeat": "one",
++                "referenceIdentity": "aggressive-reactive-v2",
++                "evidence": evidence,
++            }));
++        }
++    }
++    println!(
++        "{REPORT_PREFIX}{}",
++        json!({
++            "auditKind": "readOnlyPairedResidualCheckpointTerminalLosses",
++            "focalIdentity": "plant-first-search",
++            "simulationSeedLabels": SIMULATION_SEEDS,
++            "caseCount": CASES.len(),
++            "replayCount": rows.len() * 2,
++            "scope": "ordinary strongest control versus opt-in residual checkpoint; physical evidence does not assert avoidability",
++            "cases": rows,
++        })
++    );
++}
++
++fn fixed_case(arena_seed: u8, simulation_seed: u8) -> LeagueCase {
++    development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == arena_seed
++                && case.simulation_seed == simulation_seed
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::One
++                && case.reference == ReferenceProfile::AggressiveReactive
++        })
++        .expect("frozen residual-checkpoint regression case")
++}
++
++fn capture_control(case: LeagueCase) -> NativeArm {
++    let (((report, _lateral), ordinary), native) =
++        map41_survival_capture::capture_blocks_with_hazard_tail(
++            case.focal_seat,
++            LEAGUE_UPDATE_CAP as usize,
++            || with_ordinary_root_development(|| run_strongest(case)),
++        );
++    NativeArm {
++        report,
++        native,
++        ordinary: format!("{ordinary:?}"),
++        checkpoint: None,
++    }
++}
++
++fn capture_treatment(case: LeagueCase) -> NativeArm {
++    let ((((report, _lateral), ordinary), checkpoint), native) =
++        map41_survival_capture::capture_blocks_with_hazard_tail(
++            case.focal_seat,
++            LEAGUE_UPDATE_CAP as usize,
++            || with_residual_checkpoint(|| with_ordinary_root_development(|| run_strongest(case))),
++        );
++    NativeArm {
++        report,
++        native,
++        ordinary: format!("{ordinary:?}"),
++        checkpoint: Some(checkpoint),
++    }
++}
++
++fn assert_arm(frozen: FrozenCase, case: LeagueCase, arm: &NativeArm, treatment: bool) {
++    let report = &arm.report;
++    assert_eq!(report.arena_seed, frozen.arena_seed);
++    assert_eq!(report.simulation_seed, case.simulation_seed);
++    assert_eq!(report.focal, Focal::Search);
++    assert_eq!(report.focal_seat, "one");
++    assert_eq!(report.reference_identity, "aggressive-reactive-v2");
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert!(report.terminal && !report.censored);
++    assert_eq!(
++        (report.cpu_actions, report.pending_queue_after_drain),
++        (0, 0)
++    );
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_eq!(report.queue.failed + report.queue.dropped, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(arm.native.steps.len() as u64, report.running_updates);
++    if treatment {
++        assert_eq!(report.round_result.as_deref(), Some("Winner(Two)"));
++        assert_eq!(report.running_updates, frozen.treatment_updates);
++        assert_eq!(
++            report.physical_subset_fingerprint,
++            frozen.treatment_fingerprint
++        );
++        let checkpoint = arm
++            .checkpoint
++            .as_ref()
++            .expect("treatment checkpoint summary");
++        assert!(checkpoint.recovered_truncated > 0);
++        assert!(checkpoint.first_recovered_observation.is_some());
++    } else {
++        assert_eq!(report.round_result.as_deref(), Some("Winner(One)"));
++        assert_eq!(report.running_updates, frozen.control_updates);
++        assert_eq!(
++            report.physical_subset_fingerprint,
++            frozen.control_fingerprint
++        );
++        assert!(arm.checkpoint.is_none());
++    }
++}
++
++struct Divergence<'a> {
++    index: usize,
++    tick: u64,
++    control: Option<&'a Map41Input>,
++    treatment: Option<&'a Map41Input>,
++}
++
++fn first_changed_input<'a>(
++    control: &'a [Map41Input],
++    treatment: &'a [Map41Input],
++) -> Option<Divergence<'a>> {
++    let length = control.len().max(treatment.len());
++    (0..length).find_map(|index| {
++        let left = control.get(index);
++        let right = treatment.get(index);
++        (left != right).then(|| Divergence {
++            index,
++            tick: left
++                .map(|input| input.drained_at_tick)
++                .into_iter()
++                .chain(right.map(|input| input.drained_at_tick))
++                .min()
++                .expect("changed input exists"),
++            control: left,
++            treatment: right,
++        })
++    })
++}

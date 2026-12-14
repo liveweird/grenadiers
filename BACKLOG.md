@@ -123,8 +123,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     enter the firing lane before an ordinary Stop and an incoming
     Hard70 bomb. Both runs still draw. The [movement checkpoint](docs/history/cpu-residual-checkpoint-2026-12-14.md)
     restores exact motion at that decision and the match still draws. The
-    broad checkpoint scores 56 against plant-first's 59. Trace the new
-    Reactive losses before narrowing its use.
+    broad checkpoint scores 56 against plant-first's 59. The
+    [paired loss audit](docs/history/cpu-residual-terminal-losses-2026-12-14.md)
+    traces both new Reactive losses to later detonations after the route
+    diverges. Keep plant-first as the development control.
     The [Map 37 contact audit](docs/history/cpu-map37-reactive-contact-2026-12-14.md)
     locates a separate oscillation in one frontier tile after the last
     of eight bombs. The [plant probe](docs/history/cpu-map37-frontier-plant-2026-12-14.md)

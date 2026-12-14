@@ -49,8 +49,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     scores 60 points, up from Hard70's 58, while reducing losses from ten to four.
     The [paired outcome trace](docs/history/cpu-hard70-passive-outcome-trace-2026-12-14.md)
     finds earlier pickup traversal in Map 43, Map 37 and Map 11 even when the
-    refuge search records no pickup. Separate urgent retreat from general pickup
-    traversal and evaluate with the current default hazards.
+    refuge search records no pickup. The [four-seat default screen](docs/history/cpu-hard70-current-passive-refuge-2026-12-14.md)
+    exercises all three bot seats with items and hazards enabled. All 24 pairs
+    replay identically, with no qualifying pickup crossings. Separate urgent
+    retreat from general pickup traversal and trace the live deaths and stalls.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

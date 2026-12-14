@@ -121,8 +121,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     against Hard70, leaving the score at 57. The
     [progress check](docs/history/cpu-quiet-frontier-escape-2026-12-14.md#preserving-positive-movement-progress)
     defers Seat One's first plants and preserves the same outcomes.
-    Trace the Hard70 loss to the physical terminal bomb and the
-    decisions leading to it.
+    The [terminal audit](docs/history/cpu-map37-frontier-loss-2026-12-14.md)
+    finds a later visible Hard70 bomb whose fuse expires beyond the
+    retained escape's safety window. Test the full fuse and an
+    earlier recovery at the first public observation of that bomb.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

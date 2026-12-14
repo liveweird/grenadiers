@@ -87,6 +87,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     certifies a short East departure during visible grace. A single
     pulse still fails once its stopped suffix reaches the first unprotected
     update. Check successive departures through ordinary native admission.
+    The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
+    finds a safe East renewal before Seat Four reverses into the pursuit
+    lane. The same East pulse fails after the reversal. Compare one
+    renewal with sustained departure through normal owner dispatch.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

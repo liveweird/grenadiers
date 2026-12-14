@@ -85,8 +85,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     predicts Search's death in both movement orders when the rival turns
     into the escape lane. The [paid guard and cache trial](docs/history/cpu-map43-rival-turn-guard-2026-12-14.md)
     vetoes four plants and still loses when Hard70 reverses into the lane
-    after the next plant. Test a short reversal derived from the visible
-    junction. The [lost wins audit](docs/history/cpu-route-lost-wins-2026-12-14.md)
+    after the next plant. The [early-veto trial](docs/history/cpu-map43-early-lethal-2026-12-14.md)
+    reproduces a draw using the first lethal movement forecast when an
+    already validated move remains available. Screen that rule alongside
+    the Map 31 fix across all development maps. The
+    [lost wins audit](docs/history/cpu-route-lost-wins-2026-12-14.md)
     traces two plant-first wins to the rival's own bomb and a protected
     route win to Search's bomb. Test a shorter North move in the quiet
     Map 29 duel against Hard70, where the 12-update forecast and the

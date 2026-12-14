@@ -1,0 +1,513 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_projection.rs
+@@ -0,0 +1,152 @@
++use std::collections::VecDeque;
++
++use grenadiers_core::game::{
++    SeatId, State, StepEvent, StepEventKind, StepReport, Terrain, geometry::position_overlaps_cell,
++    types::HALF_FOOTPRINT,
++};
++use serde_json::{Value, json};
++
++use super::super::driver::Driver;
++
++pub(super) fn static_geometry(state: &State) -> Value {
++    let arena = state.world().arena();
++    let blocks = arena.blocks();
++    let lairs = state
++        .lair_statuses()
++        .into_iter()
++        .flatten()
++        .map(|lair| lair.cell)
++        .collect::<Vec<_>>();
++    let rows = (0..arena.height())
++        .map(|row| {
++            (0..arena.width())
++                .map(|column| {
++                    let cell = grenadiers_core::game::CellId::new(column, row);
++                    if lairs.contains(&cell) {
++                        'L'
++                    } else if blocks.contains(&cell) {
++                        '+'
++                    } else if arena.terrain(cell) == Some(Terrain::Wall) {
++                        '#'
++                    } else {
++                        '.'
++                    }
++                })
++                .collect::<String>()
++        })
++        .collect::<Vec<_>>();
++    json!({"legend": {"#": "hardWall", "+": "softBlock", "L": "lair",
++        ".": "passable"}, "rows": rows})
++}
++
++pub(super) fn poststep(
++    driver: &Driver,
++    state: &State,
++    report: &StepReport,
++    previous: Option<(i32, i32)>,
++) -> Value {
++    let actor = state.actor(SeatId::Four).expect("fixed focal CPU");
++    let position = actor.position();
++    let receipt = driver.current_movement_receipt_for_experiment(SeatId::Four);
++    let world = grenadiers_core::cpu::WorldId {
++        room_instance: driver.runtime.identity().registry_serial,
++        physical_round: 1,
++    };
++    let controller = driver
++        .cpus
++        .iter()
++        .find(|cpu| cpu.seat() == SeatId::Four)
++        .and_then(|cpu| cpu.intent_debug_summary_for(world));
++    let public = state.public_view();
++    let contact = i64::from(HALF_FOOTPRINT) * 2;
++    json!({
++        "tick": state.tick().0,
++        "focal": {"alive": actor.alive(), "position": point(position),
++            "heading": format!("{:?}", actor.heading()),
++            "signedDisplacement": previous.map(|(x, y)| [position.x - x, position.y - y])},
++        "publicActors": public.actors.iter().map(|actor| json!({"id": actor.id.0,
++            "seat": format!("{:?}", actor.seat), "alive": actor.alive,
++            "position": point(actor.position), "heading": format!("{:?}", actor.heading)}))
++            .collect::<Vec<_>>(),
++        "activeMovementReceipt": receipt.map(|receipt| json!({"id": receipt.id,
++            "admissionTick": receipt.admission_tick.0, "movement": format!("{:?}", receipt.movement),
++            "commandEpoch": receipt.command_epoch})),
++        "controller": controller.map(|summary| json!({"phase": format!("{:?}", summary.phase),
++            "target": format!("{:?}", summary.target), "approachCell": summary.approach_cell
++                .map(|cell| [cell.column, cell.row]), "observationTick": summary.observation_tick.0})),
++        "mobs": state.mobs().iter().map(|mob| json!({"id": mob.id.0,
++            "position": point(mob.position), "heading": format!("{:?}", mob.heading),
++            "frozen": mob.frozen})).collect::<Vec<_>>(),
++        "focalMobFootprintOverlaps": state.mobs().iter().filter_map(|mob| {
++            let dx = i64::from(mob.position.x) - i64::from(position.x);
++            let dy = i64::from(mob.position.y) - i64::from(position.y);
++            (dx.abs() < contact && dy.abs() < contact).then_some(json!({
++                "mobId": mob.id.0, "delta": [dx, dy],
++            }))
++        }).collect::<Vec<_>>(),
++        "bombs": public.bombs.iter().map(|bomb| json!({"id": bomb.id.0, "owner": bomb.owner.0,
++            "cell": [bomb.cell.column, bomb.cell.row], "range": bomb.range,
++            "trigger": format!("{:?}", bomb.trigger)})).collect::<Vec<_>>(),
++        "flames": public.flames.iter().map(|flame| json!({"cell": [flame.cell.column,
++            flame.cell.row], "expiresAt": flame.expires_at.0})).collect::<Vec<_>>(),
++        "pickups": public.pickups.iter().map(|pickup| json!({"cell": [pickup.cell.column,
++            pickup.cell.row], "kind": format!("{:?}", pickup.kind)})).collect::<Vec<_>>(),
++        "pits": state.spike_pits().unwrap_or_default().iter().map(|pit| json!({"cell":
++            [pit.cell.column, pit.cell.row], "phase": format!("{:?}", pit.phase),
++            "remainingTicks": pit.remaining_ticks})).collect::<Vec<_>>(),
++        "events": report.events.iter().map(|event| json!({"tick": event.tick.0,
++            "kind": format!("{:?}", event.kind)})).collect::<Vec<_>>(),
++        "damagePreventedEvents": report.events.iter().filter_map(|event| match event.kind {
++            StepEventKind::DamagePrevented { id, seat, source } => Some(json!({
++                "tick": event.tick.0, "id": id.0, "seat": format!("{seat:?}"),
++                "source": format!("{source:?}"),
++            })),
++            _ => None,
++        }).collect::<Vec<_>>(),
++    })
++}
++
++pub(super) fn terminal(
++    state: &State,
++    report: &StepReport,
++    event: &StepEvent,
++    history: &VecDeque<Value>,
++) -> Value {
++    let StepEventKind::ActorEliminated { id, seat } = event.kind else {
++        unreachable!()
++    };
++    let actor = state.actor(seat).unwrap();
++    let position = actor.position();
++    let public = state.public_view();
++    let flame = public
++        .flames
++        .iter()
++        .any(|flame| position_overlaps_cell(position, flame.cell));
++    let contact = i64::from(HALF_FOOTPRINT) * 2;
++    let mobs = state
++        .mobs()
++        .iter()
++        .map(|mob| {
++            let dx = i64::from(mob.position.x) - i64::from(position.x);
++            let dy = i64::from(mob.position.y) - i64::from(position.y);
++            json!({"id": mob.id.0, "position": point(mob.position), "delta": [dx, dy],
++            "footprintOverlap": dx.abs() < contact && dy.abs() < contact})
++        })
++        .collect::<Vec<_>>();
++    let source = if flame {
++        "visibleFlameAmbiguous"
++    } else if mobs.iter().any(|mob| mob["footprintOverlap"] == true) {
++        "exactMobFootprintOverlap"
++    } else {
++        "unknown"
++    };
++    json!({"tick": event.tick.0, "actor": {"id": id.0, "seat": format!("{seat:?}"),
++        "position": point(position)}, "sourceClassification": source, "mobs": mobs,
++        "events": report.events.iter().map(|event| format!("{:?}", event.kind)).collect::<Vec<_>>(),
++        "boundedPostStepHistory": history})
++}
++
++fn point(position: grenadiers_core::game::Position) -> Value {
++    json!({"x": position.x, "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row])})
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_routes.rs
+@@ -0,0 +1,103 @@
++use grenadiers_core::{
++    cpu::{
++        WorkBudget,
++        experimental::{
++            FiniteRouteFeasibility, FiniteRouteHint, FiniteRouteOutcome, assess_finite_lair_route,
++        },
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{RouteMode, RouteStep},
++        survival::WORK_ALLOWANCE,
++    },
++    game::{CellId, Direction, Tick},
++};
++use serde_json::{Value, json};
++
++use crate::game::rooms::cpu::PlannedResultWitness;
++
++const NAMED_BASES: [u64; 3] = [1_641, 1_644, 1_647];
++
++pub(super) fn assess(witness: &PlannedResultWitness<'_>, damage_grace: u8) -> Value {
++    let observation = witness.basis.observation;
++    let basis = observation.parts().tick.0;
++    let first_protected_window = (1_680..=1_692).contains(&basis) && damage_grace > 0;
++    if !NAMED_BASES.contains(&basis) && !first_protected_window {
++        return json!({"status": "notSelectedForFiniteRouteAssessment"});
++    }
++    let window = TickWindow {
++        start: Tick(basis + 1),
++        end: Tick(basis + 8),
++    };
++    let hint = FiniteRouteHint {
++        start_window: window,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++        mode: RouteMode::AllowStationaryAssumptions,
++        destination: CellId::new(11, 9),
++        steps: vec![
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 12,
++            },
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 12,
++            },
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 12,
++            },
++            RouteStep::Move {
++                direction: Direction::East,
++                updates: 9,
++            },
++            RouteStep::Wait { updates: 1 },
++        ],
++    };
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let hazards = forecast(
++        observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut work,
++    )
++    .expect("captured worker basis forecasts");
++    let forecast_work = work.spent();
++    let result = assess_finite_lair_route(observation, &hazards, &hint, &mut work);
++    json!({
++        "status": "assessedOfflineOnly",
++        "selection": if NAMED_BASES.contains(&basis) { "namedPreContact" } else {
++            "firstProtectedWindow"
++        },
++        "damageGraceRemainingTicks": damage_grace,
++        "destination": [11, 9],
++        "startWindow": {"start": window.start.0, "endExclusive": window.end.0},
++        "settledStopTick": witness.basis.settled_stop_tick.0,
++        "steps": format!("{:?}", hint.steps),
++        "forecastWork": forecast_work,
++        "forecastHorizonEnd": hazards.horizon_end().0,
++        "totalWork": work.spent(),
++        "result": result_value(&result),
++    })
++}
++
++fn result_value(result: &FiniteRouteFeasibility) -> Value {
++    let (outcome, stage, failure) = match result.outcome {
++        FiniteRouteOutcome::Feasible => ("feasible", None, None),
++        FiniteRouteOutcome::Infeasible(failure) => (
++            "infeasible",
++            Some(format!("{:?}", failure.stage)),
++            failure.route_failure.map(|failure| format!("{failure:?}")),
++        ),
++    };
++    json!({
++        "outcome": outcome, "failureStage": stage, "routeFailure": failure,
++        "surviveUntil": result.survive_until.map(|tick| tick.0),
++        "finalPositions": result.final_positions.iter().map(|pose| json!({
++            "firstUpdate": pose.first_update.0,
++            "position": {"x": pose.position.x, "y": pose.position.y,
++                "cell": pose.position.cell().map(|cell| [cell.column, cell.row])},
++            "heading": format!("{:?}", pose.heading),
++        })).collect::<Vec<_>>(),
++        "workSpent": result.work_spent,
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -0,0 +1,228 @@
++use std::{
++    cell::RefCell,
++    collections::{BTreeSet, VecDeque},
++};
++
++use grenadiers_core::{
++    game::{SeatId, State, StepEventKind, StepReport},
++    room::CpuDifficulty,
++};
++use serde_json::{Value, json};
++
++use super::{
++    current_default_terminal_tests::projection::observation_value,
++    driver::Driver,
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::{
++    cpu::{CpuPlanner, PlannedResultWitness, PumpReport},
++    roster_runtime::{RosterAction, RosterRuntime},
++};
++
++#[path = "current_mob_map29_projection.rs"]
++mod projection;
++#[path = "current_mob_map29_routes.rs"]
++mod routes;
++
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_MOB_MAP29_ROUTE=";
++const FIRST: u64 = 1_608;
++const LAST: u64 = 1_744;
++const HISTORY: usize = 12;
++
++struct Active {
++    geometry: Option<Value>,
++    plans: Vec<Value>,
++    actions: Vec<Value>,
++    steps: Vec<Value>,
++    recent: VecDeque<Value>,
++    previous: Option<(i32, i32)>,
++    terminal: Option<Value>,
++    bases: BTreeSet<u64>,
++}
++
++thread_local! { static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) }; }
++
++pub(super) fn configure_driver(driver: &mut Driver) {
++    if ACTIVE.with(|active| active.borrow().is_some()) {
++        driver.enable_wait_witnesses_for_experiment();
++    } else {
++        super::current_mob_pre_turn_tests::configure_driver(driver);
++    }
++}
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| active.borrow().is_none()) {
++        return super::current_mob_pre_turn_tests::pump(planner);
++    }
++    planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let parts = witness.basis.observation.parts();
++    if parts.recipient != SeatId::Four || !(FIRST..=LAST).contains(&parts.tick.0) {
++        return;
++    }
++    let focal = parts
++        .actors
++        .iter()
++        .find_map(|actor| match actor {
++            grenadiers_core::cpu::ObservedActor::Visible(actor) if actor.seat == SeatId::Four => {
++                Some(actor)
++            }
++            _ => None,
++        })
++        .expect("SeatFour is visible to itself");
++    let route = routes::assess(&witness, focal.damage_grace_remaining_ticks);
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let active = active.as_mut().unwrap();
++        active.bases.insert(parts.tick.0);
++        active.plans.push(json!({"observation": observation_value(witness.basis.observation),
++            "memory": format!("{:?}", witness.basis.memory),
++            "hazardMemory": format!("{:?}", witness.basis.hazard_memory),
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "escapeOriginPresent": witness.basis.escape_origin.is_some(),
++            "focalPublicState": {"equipment": format!("{:?}", focal.equipment),
++                "weapon": format!("{:?}", focal.weapon),
++                "damageGraceRemainingTicks": focal.damage_grace_remaining_ticks,
++                "effects": focal.effects.iter().map(|effect| json!({
++                    "kind": format!("{:?}", effect.kind),
++                    "remainingTicks": effect.remaining_ticks,
++                })).collect::<Vec<_>>()},
++            "intent": witness.plan.map(|plan| format!("{:?}", plan.control.intent)),
++            "holdTicks": witness.plan.map(|plan| plan.control.hold_ticks),
++            "lease": witness.plan.and_then(|plan| plan.lease.as_ref()).map(|lease| json!({
++                "movement": format!("{:?}", lease.movement()), "holdTicks": lease.hold_ticks(),
++                "startWindow": format!("{:?}", lease.start_window()),
++                "safeUntil": lease.safe_until().0, "assurance": format!("{:?}", lease.assurance())})),
++            "contact": format!("{:?}", witness.contact), "workSpent": witness.work_spent,
++            "rngDraws": {"before": witness.rng_draws_before, "after": witness.rng_draws_after},
++            "offlineFiniteEastRoute": route}));
++    });
++}
++
++pub(super) fn observe_action(runtime: &RosterRuntime, seat: SeatId, action: &RosterAction) {
++    if ACTIVE.with(|active| active.borrow().is_none()) {
++        super::current_mob_pre_turn_tests::observe_action(runtime, seat, action);
++        return;
++    }
++    let tick = runtime.lifecycle().tick().0;
++    if seat == SeatId::Four && (FIRST..=LAST).contains(&tick) {
++        ACTIVE.with(|active| {
++            active.borrow_mut().as_mut().unwrap().actions.push(json!({
++            "preOperationLifecycleTick": tick, "action": format!("{action:?}")}))
++        });
++    }
++}
++
++pub(super) fn observe_step(driver: &Driver, state: &State, report: &StepReport) {
++    if ACTIVE.with(|active| active.borrow().is_none()) {
++        super::current_mob_pre_turn_tests::observe_step(driver, state, report);
++        return;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let active = active.as_mut().unwrap();
++        let value = projection::poststep(driver, state, report, active.previous);
++        if active.recent.len() == HISTORY {
++            active.recent.pop_front();
++        }
++        active.recent.push_back(value.clone());
++        let position = state.actor(SeatId::Four).unwrap().position();
++        active.previous = Some((position.x, position.y));
++        if (FIRST..=LAST).contains(&state.tick().0) {
++            if active.geometry.is_none() {
++                active.geometry = Some(projection::static_geometry(state));
++            }
++            active.steps.push(value);
++        }
++        for event in &report.events {
++            if matches!(
++                event.kind,
++                StepEventKind::ActorEliminated {
++                    seat: SeatId::Four,
++                    ..
++                }
++            ) {
++                active.terminal = Some(projection::terminal(state, report, event, &active.recent));
++            }
++        }
++    });
++}
++
++#[test]
++#[ignore = "opt-in current-default Map29 mob approach trace"]
++fn selected_current_mob_map29_approach() {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    geometry: None,
++                    plans: Vec::new(),
++                    actions: Vec::new(),
++                    steps: Vec::new(),
++                    recent: VecDeque::new(),
++                    previous: None,
++                    terminal: None,
++                    bases: BTreeSet::new()
++                })
++                .is_none()
++        )
++    });
++    let evidence = run(
++        EvaluationCase {
++            label: "current-mob-map29-route",
++            difficulty: CpuDifficulty::Hard,
++            arena_seed: 29,
++            simulation_root_seed: 113,
++            cpu_seed_set: 71,
++            script: ReferenceScript::BombRetreat,
++        },
++        FULL_ROUND_CAP,
++    )
++    .expect("fixed native control");
++    assert_native(&evidence);
++    let active = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    assert!(
++        active.bases.len() >= 3,
++        "expected at least three distinct real worker bases, captured {:?}",
++        active.bases
++    );
++    assert_eq!(
++        active
++            .terminal
++            .as_ref()
++            .and_then(|value| value["tick"].as_u64()),
++        Some(1_744)
++    );
++    println!(
++        "{MARKER}{}",
++        json!({"case": {"arenaSeed": 29,
++        "script": ReferenceScript::BombRetreat, "simulationRootSeed": 113,
++        "cpuSeedFingerprints": [71, 72, 73]}, "fullGeometry": active.geometry,
++        "realWorkerSubmissions": active.plans, "capturedWorkerBasisTicks": active.bases,
++        "orderedAcceptedSeatFourInputs": active.actions,
++        "postStepApproach": active.steps, "terminal": active.terminal,
++        "native": evidence.measurement.deterministic,
++        "semantics": "observation only; no finite probes or command substitution"})
++    );
++}
++
++fn assert_native(evidence: &EpisodeEvidence) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.round_result.as_deref(), Some("Winner(Three)"));
++    assert_eq!(report.running_updates, 1_564);
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(
++        report.queue.outstanding + report.queue.failed + report.queue.dropped,
++        0
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -170 +170 @@
+-    super::current_mob_pre_turn_tests::configure_driver(&mut driver);
++    super::current_mob_map29_tests::configure_driver(&mut driver);
+@@ -224 +224 @@
+-        super::current_mob_pre_turn_tests::observe_step(&driver, state, report);
++        super::current_mob_map29_tests::observe_step(&driver, state, report);
+@@ -310 +310 @@
+-        return super::current_mob_pre_turn_tests::pump(planner);
++        return super::current_mob_map29_tests::pump(planner);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -133 +133 @@
+-                super::current_mob_pre_turn_tests::observe_action(shadow.runtime(), seat, &action);
++                super::current_mob_map29_tests::observe_action(shadow.runtime(), seat, &action);
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -14,0 +15,2 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod current_mob_map29_tests;

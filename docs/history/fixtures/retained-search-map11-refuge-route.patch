@@ -1,0 +1,729 @@
+--- a/core/src/cpu/routing/mod.rs
++++ b/core/src/cpu/routing/mod.rs
+@@ -27,0 +28,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) mod route_diagnostic;
+--- /dev/null
++++ b/core/src/cpu/routing/route_diagnostic.rs
+@@ -0,0 +1,77 @@
++use crate::cpu::forecast::HazardForecast;
++use crate::cpu::{Observation, WorkBudget};
++
++use super::route::{SearchNode, initial_lanes, plan_route_seeded, validate_request};
++use super::route_expand::{apply_move, finish, terminal};
++use super::{
++    CERTIFIED_MOVE_UPDATES, RouteCertificate, RouteFailure, RouteRequest, RouteStep, validation,
++};
++
++pub(crate) fn seeded(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    request: RouteRequest,
++    first_step: RouteStep,
++    work: &mut WorkBudget,
++) -> Result<RouteCertificate, RouteFailure> {
++    if !matches!(observation.parts().rules.version, 9 | 10) {
++        return Err(RouteFailure::InvalidRequest);
++    }
++    plan_route_seeded(
++        observation,
++        &[forecast],
++        request,
++        Some(first_step),
++        None,
++        None,
++        work,
++    )
++}
++
++pub(crate) fn fixed_west(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    request: RouteRequest,
++    updates: u8,
++    legs: u8,
++    work: &mut WorkBudget,
++) -> Result<RouteCertificate, RouteFailure> {
++    if observation.parts().rules.version != 10
++        || !(1..=CERTIFIED_MOVE_UPDATES).contains(&updates)
++        || !(1..=request.limits.max_steps).contains(&legs)
++    {
++        return Err(RouteFailure::InvalidRequest);
++    }
++    let forecasts = &[forecast];
++    let context = validation::validate(
++        observation,
++        forecast,
++        request.start_window,
++        request.survive_until,
++    )?;
++    validate_request(&context, forecast, request)?;
++    let (lanes, assumptions) = initial_lanes(&context, forecasts, request, None, None, work)?;
++    let mut node = SearchNode {
++        steps: Vec::new(),
++        lanes,
++        assumptions,
++    };
++    let direction = crate::game::Direction::West;
++    for _ in 0..legs {
++        apply_move(
++            &context,
++            forecasts,
++            request.mode,
++            direction,
++            updates,
++            true,
++            &mut node,
++            work,
++        )?;
++        node.steps.push(RouteStep::Move { direction, updates });
++    }
++    if !terminal(&context, forecasts, request, &mut node, work)? {
++        return Err(RouteFailure::NoRoute);
++    }
++    finish(&context, forecast, request, node, work)
++}
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -123,0 +124,5 @@
++#[cfg(feature = "cpu-experiments")]
++#[doc(hidden)]
++pub use reactive_escape::{
++    RefugeRouteAttempt, RefugeRouteDiagnostic, RefugeRouteDiagnosticFailure, diagnose_refuge_routes,
++};
+--- a/core/src/cpu/survival/reactive_escape.rs
++++ b/core/src/cpu/survival/reactive_escape.rs
+@@ -9,0 +10,216 @@
++
++#[cfg(feature = "cpu-experiments")]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RefugeRouteDiagnosticFailure {
++    BombKnowledgeUnavailable,
++    UnsupportedBombTrigger,
++    NoTimedBomb,
++    InvalidRules,
++    ClockOverflow,
++    Forecast(crate::cpu::forecast::ForecastFailure),
++}
++
++#[cfg(feature = "cpu-experiments")]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RefugeRouteAttempt {
++    pub label: &'static str,
++    pub mode: RouteMode,
++    pub first_step: Option<RouteStep>,
++    pub work_spent: u32,
++    pub result: Result<crate::cpu::routing::RouteCertificate, crate::cpu::routing::RouteFailure>,
++}
++
++#[cfg(feature = "cpu-experiments")]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RefugeRouteDiagnostic {
++    pub basis_tick: Tick,
++    pub latest_visible_detonation: Tick,
++    pub flame_ticks: u64,
++    pub latest_visible_hazard_end: Tick,
++    pub survive_until: Tick,
++    pub forecast_horizon_end: Tick,
++    pub forecast_work_spent: u32,
++    pub attempts: [RefugeRouteAttempt; 7],
++}
++
++#[cfg(feature = "cpu-experiments")]
++pub fn diagnose_refuge_routes(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++) -> Result<RefugeRouteDiagnostic, RefugeRouteDiagnosticFailure> {
++    let parts = observation.parts();
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return Err(RefugeRouteDiagnosticFailure::BombKnowledgeUnavailable);
++    };
++    let mut latest = None;
++    for bomb in bombs {
++        let ObservedBombTrigger::Timed {
++            remaining_ticks,
++            paused: false,
++        } = bomb.trigger
++        else {
++            return Err(RefugeRouteDiagnosticFailure::UnsupportedBombTrigger);
++        };
++        let detonation = Tick(
++            parts
++                .tick
++                .0
++                .checked_add(u64::from(remaining_ticks))
++                .ok_or(RefugeRouteDiagnosticFailure::ClockOverflow)?,
++        );
++        latest = Some(latest.map_or(detonation, |old: Tick| old.max(detonation)));
++    }
++    let latest_visible_detonation = latest.ok_or(RefugeRouteDiagnosticFailure::NoTimedBomb)?;
++    let flame_ticks = crate::cpu::rules_config(observation)
++        .ok_or(RefugeRouteDiagnosticFailure::InvalidRules)?
++        .flame_ticks();
++    let mut latest_visible_hazard_end = Tick(
++        latest_visible_detonation
++            .0
++            .checked_add(flame_ticks)
++            .ok_or(RefugeRouteDiagnosticFailure::ClockOverflow)?,
++    );
++    for flame in &parts.flames {
++        let expiry = Tick(
++            parts
++                .tick
++                .0
++                .checked_add(u64::from(flame.remaining_ticks))
++                .ok_or(RefugeRouteDiagnosticFailure::ClockOverflow)?,
++        );
++        latest_visible_hazard_end = latest_visible_hazard_end.max(expiry);
++    }
++    let survive_until = Tick(
++        latest_visible_hazard_end
++            .0
++            .checked_add(1)
++            .ok_or(RefugeRouteDiagnosticFailure::ClockOverflow)?,
++    );
++    let start_window = TickWindow {
++        start: Tick(
++            parts
++                .tick
++                .0
++                .checked_add(1)
++                .ok_or(RefugeRouteDiagnosticFailure::ClockOverflow)?,
++        ),
++        end: Tick(
++            parts
++                .tick
++                .0
++                .checked_add(8)
++                .ok_or(RefugeRouteDiagnosticFailure::ClockOverflow)?,
++        ),
++    };
++    let mut forecast_work = WorkBudget::new(super::WORK_ALLOWANCE);
++    let forecast = forecast(
++        observation,
++        history,
++        None,
++        ForecastLimits::default(),
++        &mut forecast_work,
++    )
++    .map_err(RefugeRouteDiagnosticFailure::Forecast)?;
++    let request = |mode| RouteRequest {
++        start_window,
++        settled_stop_tick,
++        survive_until,
++        mode,
++        limits: RouteLimits::default(),
++    };
++    let normal = |label: &'static str, mode: RouteMode| {
++        let mut work = WorkBudget::new(super::WORK_ALLOWANCE);
++        let result = plan_respawn_route(observation, &forecast, request(mode), &mut work);
++        RefugeRouteAttempt {
++            label,
++            mode,
++            first_step: None,
++            work_spent: work.spent(),
++            result,
++        }
++    };
++    let west = |label: &'static str, mode: RouteMode, updates: u8| {
++        let first_step = RouteStep::Move {
++            direction: crate::game::Direction::West,
++            updates,
++        };
++        let mut work = WorkBudget::new(super::WORK_ALLOWANCE);
++        let result = crate::cpu::routing::route_diagnostic::seeded(
++            observation,
++            &forecast,
++            request(mode),
++            first_step,
++            &mut work,
++        );
++        RefugeRouteAttempt {
++            label,
++            mode,
++            first_step: Some(first_step),
++            work_spent: work.spent(),
++            result,
++        }
++    };
++    let fixed = |label, mode, updates, legs| {
++        let first_step = RouteStep::Move {
++            direction: crate::game::Direction::West,
++            updates,
++        };
++        let mut work = WorkBudget::new(super::WORK_ALLOWANCE);
++        let result = if mode == RouteMode::ReactiveStationaryAssumptions
++            && ReactivePlantAssumptions::certify_escape(
++                observation,
++                history,
++                settled_stop_tick,
++                &mut work,
++            )
++            .is_none()
++        {
++            Err(crate::cpu::routing::RouteFailure::InvalidRequest)
++        } else {
++            crate::cpu::routing::route_diagnostic::fixed_west(
++                observation,
++                &forecast,
++                request(mode),
++                updates,
++                legs,
++                &mut work,
++            )
++        };
++        RefugeRouteAttempt {
++            label,
++            mode,
++            first_step: Some(first_step),
++            work_spent: work.spent(),
++            result,
++        }
++    };
++    Ok(RefugeRouteDiagnostic {
++        basis_tick: parts.tick,
++        latest_visible_detonation,
++        flame_ticks,
++        latest_visible_hazard_end,
++        survive_until,
++        forecast_horizon_end: forecast.horizon_end(),
++        forecast_work_spent: forecast_work.spent(),
++        attempts: [
++            normal("normalCertified", RouteMode::CertifiedOnly),
++            normal("normalConditional", RouteMode::AllowStationaryAssumptions),
++            west("westCertified12", RouteMode::CertifiedOnly, 12),
++            west("westConditional3", RouteMode::AllowStationaryAssumptions, 3),
++            fixed("fixedWestCertified12x3", RouteMode::CertifiedOnly, 12, 3),
++            fixed(
++                "fixedWestConditional3x8",
++                RouteMode::AllowStationaryAssumptions,
++                3,
++                8,
++            ),
++            fixed(
++                "fixedWestReactive12x3",
++                RouteMode::ReactiveStationaryAssumptions,
++                12,
++                3,
++            ),
++        ],
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_incoming_basis_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_incoming_basis_tests.rs
+@@ -15 +15 @@
+-    Focal, LEAGUE_UPDATE_CAP, LeagueCase, ReferenceProfile,
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, ReferenceProfile,
+@@ -21,0 +22,2 @@
++#[path = "cpu_challenger_league_map11_refuge_route_tests.rs"]
++mod refuge_route_tests;
+@@ -181,0 +184,83 @@
++    let (report, native, basis) = capture_native_basis(case, frozen.incoming_placed_at);
++
++    assert_eq!(report.case_label, CASE_LABEL);
++    assert_eq!(report.running_updates, frozen.running_updates);
++    assert_eq!(report.physical_subset_fingerprint, frozen.fingerprint);
++    assert_eq!(
++        report.controller_identities,
++        [Focal::Hard70.identity(), frozen.reference.identity()]
++    );
++    assert_eq!(report.controller_rng_fingerprints, [Some(47), Some(31)]);
++    assert!(report.terminal && !report.censored);
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert_eq!(
++        (
++            report.cpu_actions,
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0, 0)
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered
++            + report.queue.cancelled
++            + report.queue.failed
++            + report.queue.dropped
++    );
++    assert_eq!(basis.disposition, Some("delivered"));
++    assert_eq!(basis.policy, CpuPolicy::UtilityV70);
++    let tick = basis.observation.parts().tick;
++    assert_eq!(tick, Tick(frozen.incoming_placed_at + 5));
++    assert_eq!(basis.settled_stop_tick, tick);
++    assert_eq!(
++        basis.planned_intent,
++        Some(Intent {
++            movement: MovementIntent::Direction(Direction::East),
++            manual: None,
++        })
++    );
++    let admissions = admissions_after_basis(&native, tick);
++    assert_eq!(
++        admissions
++            .iter()
++            .map(|input| (input.drained_at_tick - tick.0, input.movement.as_deref()))
++            .collect::<Vec<_>>(),
++        [
++            (0, Some("East")),
++            (3, Some("Stop")),
++            (6, Some("East")),
++            (9, Some("Stop")),
++            (12, Some("East")),
++            (15, Some("Stop"))
++        ]
++    );
++    let counterfactual = counterfactual_projection(&basis);
++    assert_eq!(counterfactual["matchesActualIntent"], true);
++    assert!(counterfactual["route"].is_null());
++    assert_eq!(counterfactual["lease"]["holdTicks"], 3);
++    assert_eq!(counterfactual["lease"]["safeUntil"], tick.0 + 20);
++    assert_eq!(
++        counterfactual["lease"]["poseBounds"][3]["max"]["cell"],
++        json!([6, 1])
++    );
++
++    json!({
++        "referenceIdentity": frozen.reference.identity(),
++        "runningUpdates": report.running_updates,
++        "physicalSubsetFingerprint": report.physical_subset_fingerprint,
++        "queue": report.queue,
++        "basis": basis_projection(&basis),
++        "actualPlanner": {
++            "ordinaryIntent": basis.planned_intent.map(|intent| format!("{intent:?}")),
++            "jobDisposition": basis.disposition,
++            "boundedAdmittedInputs": admissions,
++        },
++        "ordinaryHard70Counterfactual": counterfactual,
++    })
++}
++
++fn capture_native_basis(
++    case: LeagueCase,
++    incoming_placed_at: u64,
++) -> (LeagueReport, Map41SurvivalCapture, BasisCapture) {
+@@ -186 +271 @@
+-            target_placed_at: Tick(frozen.incoming_placed_at),
++            target_placed_at: Tick(incoming_placed_at),
+@@ -203,76 +288 @@
+-
+-    assert_eq!(report.case_label, CASE_LABEL);
+-    assert_eq!(report.running_updates, frozen.running_updates);
+-    assert_eq!(report.physical_subset_fingerprint, frozen.fingerprint);
+-    assert_eq!(
+-        report.controller_identities,
+-        [Focal::Hard70.identity(), frozen.reference.identity()]
+-    );
+-    assert_eq!(report.controller_rng_fingerprints, [Some(47), Some(31)]);
+-    assert!(report.terminal && !report.censored);
+-    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
+-    assert_eq!(
+-        (
+-            report.cpu_actions,
+-            report.pending_queue_after_drain,
+-            report.outstanding_controllers
+-        ),
+-        (0, 0, 0)
+-    );
+-    assert_eq!(
+-        report.queue.dequeued,
+-        report.queue.delivered
+-            + report.queue.cancelled
+-            + report.queue.failed
+-            + report.queue.dropped
+-    );
+-    assert_eq!(basis.disposition, Some("delivered"));
+-    assert_eq!(basis.policy, CpuPolicy::UtilityV70);
+-    let tick = basis.observation.parts().tick;
+-    assert_eq!(tick, Tick(frozen.incoming_placed_at + 5));
+-    assert_eq!(basis.settled_stop_tick, tick);
+-    assert_eq!(
+-        basis.planned_intent,
+-        Some(Intent {
+-            movement: MovementIntent::Direction(Direction::East),
+-            manual: None,
+-        })
+-    );
+-    let admissions = admissions_after_basis(&native, tick);
+-    assert_eq!(
+-        admissions
+-            .iter()
+-            .map(|input| (input.drained_at_tick - tick.0, input.movement.as_deref()))
+-            .collect::<Vec<_>>(),
+-        [
+-            (0, Some("East")),
+-            (3, Some("Stop")),
+-            (6, Some("East")),
+-            (9, Some("Stop")),
+-            (12, Some("East")),
+-            (15, Some("Stop"))
+-        ]
+-    );
+-    let counterfactual = counterfactual_projection(&basis);
+-    assert_eq!(counterfactual["matchesActualIntent"], true);
+-    assert!(counterfactual["route"].is_null());
+-    assert_eq!(counterfactual["lease"]["holdTicks"], 3);
+-    assert_eq!(counterfactual["lease"]["safeUntil"], tick.0 + 20);
+-    assert_eq!(
+-        counterfactual["lease"]["poseBounds"][3]["max"]["cell"],
+-        json!([6, 1])
+-    );
+-
+-    json!({
+-        "referenceIdentity": frozen.reference.identity(),
+-        "runningUpdates": report.running_updates,
+-        "physicalSubsetFingerprint": report.physical_subset_fingerprint,
+-        "queue": report.queue,
+-        "basis": basis_projection(&basis),
+-        "actualPlanner": {
+-            "ordinaryIntent": basis.planned_intent.map(|intent| format!("{intent:?}")),
+-            "jobDisposition": basis.disposition,
+-            "boundedAdmittedInputs": admissions,
+-        },
+-        "ordinaryHard70Counterfactual": counterfactual,
+-    })
++    (report, native, basis)
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_refuge_route_tests.rs
+@@ -0,0 +1,241 @@
++use grenadiers_core::{
++    cpu::{
++        routing::{RouteCertificate, RouteStep},
++        survival::{RefugeRouteAttempt, diagnose_refuge_routes},
++    },
++    game::{Position, SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{BasisCapture, capture_native_basis};
++
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_MAP11_REFUGE_ROUTE=";
++const CASE_LABEL: &str = "map11-refuge-route-proof";
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    reference: ReferenceProfile,
++    incoming_placed_at: u64,
++    running_updates: u64,
++    fingerprint: &'static str,
++}
++
++const CASES: [FrozenCase; 2] = [
++    FrozenCase {
++        reference: ReferenceProfile::Hard70,
++        incoming_placed_at: 6_907,
++        running_updates: 6_907,
++        fingerprint: "cb23951e1fd09868",
++    },
++    FrozenCase {
++        reference: ReferenceProfile::Standard62,
++        incoming_placed_at: 5_911,
++        running_updates: 5_911,
++        fingerprint: "21264437d515b71b",
++    },
++];
++
++#[test]
++#[ignore = "opt-in read-only proof of Map11 refuge routes through both visible fuses"]
++fn selected_map11_west_refuge_route_proof() {
++    let rows = CASES.into_iter().map(prove_case).collect::<Vec<_>>();
++    assert_eq!(rows.len(), 2);
++    println!(
++        "{REPORT_PREFIX}{}",
++        json!({
++            "auditKind": "readOnlyMap11RefugeRouteProof",
++            "caseLabel": CASE_LABEL,
++            "focalIdentity": Focal::Hard70.identity(),
++            "simulationSeedLabel": 101,
++            "scope": "recipient-visible forecast and production motion/safety validators; no policy substitution or avoidability claim",
++            "controls": rows,
++        })
++    );
++}
++
++fn prove_case(frozen: FrozenCase) -> Value {
++    let case = LeagueCase {
++        label: CASE_LABEL,
++        arena_seed: 11,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Hard70,
++        focal_seat: SeatId::One,
++        reference: frozen.reference,
++    };
++    let (report, _, basis) = capture_native_basis(case, frozen.incoming_placed_at);
++    assert_eq!(report.case_label, CASE_LABEL);
++    assert_eq!(report.running_updates, frozen.running_updates);
++    assert_eq!(report.physical_subset_fingerprint, frozen.fingerprint);
++    assert_eq!(
++        report.controller_identities,
++        [Focal::Hard70.identity(), frozen.reference.identity()]
++    );
++    assert_eq!(report.controller_rng_fingerprints, [Some(47), Some(31)]);
++    assert!(report.terminal && !report.censored);
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert_eq!(
++        (
++            report.cpu_actions,
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0, 0)
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered
++            + report.queue.cancelled
++            + report.queue.failed
++            + report.queue.dropped
++    );
++
++    let diagnostic = diagnose_refuge_routes(
++        &basis.observation,
++        &basis.hazard_memory,
++        basis.settled_stop_tick,
++    )
++    .expect("frozen Map11 basis supports a recipient-visible hazard forecast");
++    let basis_tick = basis.observation.parts().tick;
++    assert_eq!(diagnostic.basis_tick, basis_tick);
++    assert_eq!(
++        diagnostic.latest_visible_detonation,
++        Tick(basis_tick.0 + 175)
++    );
++    assert_eq!(diagnostic.flame_ticks, 30);
++    assert_eq!(
++        diagnostic.latest_visible_hazard_end,
++        Tick(basis_tick.0 + 205)
++    );
++    assert_eq!(diagnostic.survive_until, Tick(basis_tick.0 + 206));
++    assert!(diagnostic.forecast_horizon_end >= diagnostic.survive_until);
++    assert_eq!(diagnostic.attempts.len(), 7);
++    assert!(
++        diagnostic
++            .attempts
++            .iter()
++            .all(|attempt| attempt.work_spent <= 65_536)
++    );
++
++    json!({
++        "referenceIdentity": frozen.reference.identity(),
++        "runningUpdates": report.running_updates,
++        "physicalSubsetFingerprint": report.physical_subset_fingerprint,
++        "queue": report.queue,
++        "basis": basis_summary(&basis),
++        "latestVisibleDetonation": diagnostic.latest_visible_detonation.0,
++        "flameTicks": diagnostic.flame_ticks,
++        "latestVisibleHazardEnd": diagnostic.latest_visible_hazard_end.0,
++        "surviveUntil": diagnostic.survive_until.0,
++        "forecastHorizonEnd": diagnostic.forecast_horizon_end.0,
++        "forecastWorkSpent": diagnostic.forecast_work_spent,
++        "attempts": diagnostic.attempts.iter().map(attempt_projection).collect::<Vec<_>>(),
++        "avoidabilityAssessment": "notAssessed",
++    })
++}
++
++fn basis_summary(basis: &BasisCapture) -> Value {
++    let parts = basis.observation.parts();
++    json!({
++        "tick": parts.tick.0,
++        "settledStopTick": basis.settled_stop_tick.0,
++        "plannedIntent": basis.planned_intent.map(|intent| format!("{intent:?}")),
++        "jobDisposition": basis.disposition,
++        "actors": parts.actors.iter().map(|actor| json!({
++            "id": actor.id().0,
++            "seat": format!("{:?}", actor.seat()),
++            "visible": format!("{actor:?}"),
++        })).collect::<Vec<_>>(),
++        "bombs": format!("{:?}", parts.bombs),
++        "flames": parts.flames.iter().map(|flame| json!({
++            "cell": [flame.cell.column, flame.cell.row],
++            "remainingTicks": flame.remaining_ticks,
++        })).collect::<Vec<_>>(),
++    })
++}
++
++fn attempt_projection(attempt: &RefugeRouteAttempt) -> Value {
++    match &attempt.result {
++        Ok(route) => json!({
++            "label": attempt.label,
++            "mode": format!("{:?}", attempt.mode),
++            "firstStep": attempt.first_step.map(|step| format!("{step:?}")),
++            "workSpent": attempt.work_spent,
++            "result": "certified",
++            "certificate": route_projection(route),
++        }),
++        Err(error) => json!({
++            "label": attempt.label,
++            "mode": format!("{:?}", attempt.mode),
++            "firstStep": attempt.first_step.map(|step| format!("{step:?}")),
++            "workSpent": attempt.work_spent,
++            "result": "failed",
++            "failure": format!("{error:?}"),
++        }),
++    }
++}
++
++fn route_projection(route: &RouteCertificate) -> Value {
++    let lanes = (route.start_window().start.0..route.start_window().end.0)
++        .map(|first_update| {
++            let first_update = Tick(first_update);
++            let lane = route
++                .lane(first_update)
++                .expect("certificate contains every start-window lane");
++            let steps = route
++                .steps()
++                .iter()
++                .enumerate()
++                .map(|(index, step)| {
++                    let start = lane.step_start(index).expect("route step start");
++                    let stop = lane.stop_update(index).expect("route step stop");
++                    let ready = lane.ready_update(index).expect("route step ready");
++                    json!({
++                        "index": index,
++                        "command": step_projection(*step),
++                        "startTick": start.0,
++                        "stopTick": stop.0,
++                        "readyTick": ready.0,
++                        "poseAtStop": lane.pose_at(stop).map(pose_projection),
++                        "poseWhenReady": lane.pose_at(ready).map(pose_projection),
++                    })
++                })
++                .collect::<Vec<_>>();
++            json!({
++                "firstUpdate": first_update.0,
++                "steps": steps,
++                "finalPose": lane
++                    .pose_at(Tick(route.survive_until().0 - 1))
++                    .map(pose_projection),
++            })
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "basisTick": route.basis_tick().0,
++        "startWindow": [route.start_window().start.0, route.start_window().end.0],
++        "surviveUntil": route.survive_until().0,
++        "assurance": format!("{:?}", route.assurance()),
++        "steps": route.steps().iter().copied().map(step_projection).collect::<Vec<_>>(),
++        "lanes": lanes,
++    })
++}
++
++fn step_projection(step: RouteStep) -> Value {
++    match step {
++        RouteStep::Move { direction, updates } => {
++            json!({"kind": "move", "direction": format!("{direction:?}"), "updates": updates})
++        }
++        RouteStep::Wait { updates } => json!({"kind": "wait", "updates": updates}),
++    }
++}
++
++fn pose_projection((position, heading): (Position, grenadiers_core::game::Direction)) -> Value {
++    json!({
++        "x": position.x,
++        "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row]),
++        "heading": format!("{heading:?}"),
++    })
++}

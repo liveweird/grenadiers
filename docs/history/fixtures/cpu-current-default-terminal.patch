@@ -1,0 +1,703 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_default_terminal_projection.rs
+@@ -0,0 +1,265 @@
++use grenadiers_core::{
++    cpu::{BombKnowledge, Observation, ObservedActor},
++    game::{
++        SeatId, SpikePitPhase, State, StepEvent, StepEventKind, StepReport,
++        geometry::position_overlaps_cell, types::HALF_FOOTPRINT,
++    },
++};
++use serde_json::{Value, json};
++
++use super::super::live_cpu_evaluation_types::EpisodeEvidence;
++use super::{Active, Span, Trace};
++
++pub(super) fn project(evidence: &EpisodeEvidence, trace: &Trace) -> Value {
++    let report = &evidence.measurement.deterministic;
++    json!({
++        "case": {
++            "label": report.label,
++            "arenaSeed": report.arena_seed,
++            "script": report.script,
++            "simulationRootSeed": report.simulation_root_seed,
++            "cpuSeedSet": report.cpu_seed_set,
++            "cpuSeedFingerprints": report.cpu_seed_fingerprints,
++            "profileVersion": report.profile_version,
++        },
++        "report": report,
++        "longestExactPositionNoProgress": trace.longest.iter().enumerate().map(|(index, span)| {
++            json!({
++                "seat": seat_name(super::CPU_SEATS[index]),
++                "span": span.as_ref().map(span_value),
++            })
++        }).collect::<Vec<_>>(),
++        "terminalWitnesses": &trace.terminal,
++        "classificationBoundary": {
++            "directionalNoProgress": "direction was effective for this physics step under the acceptedAt+1 through +15 lease and Settle ordering while exact position remained unchanged; collision is not inferred",
++            "stopped": "last accepted movement was Stop",
++            "freeze": "latest controller-visible actor facts froze voluntary actions",
++            "intentPhaseWaiting": "live debug intent phase label was Waiting; a survival wait is not inferred",
++            "terminal": "source labels describe exact contemporaneous evidence; nearby mob/spike evidence is not asserted causal",
++        },
++    })
++}
++
++fn span_value(span: &Span) -> Value {
++    json!({
++        "position": span.position,
++        "startTick": span.start + 1,
++        "endTick": span.end,
++        "updates": span.updates(),
++        "classificationUpdates": &span.classifications,
++        "lastAcceptedDirection": span.last_direction_accepted_at.map(|accepted_at| json!({
++            "acceptedAt": accepted_at,
++            "ageAtSpanEnd": span.end.saturating_sub(accepted_at),
++        })),
++        "dominantClassification": span.classifications.iter()
++            .max_by_key(|(_, count)| *count)
++            .map(|(name, _)| *name),
++    })
++}
++
++pub(super) fn observation_value(observation: &Observation) -> Value {
++    let parts = observation.parts();
++    let actors = parts
++        .actors
++        .iter()
++        .map(|actor| match actor {
++            ObservedActor::Visible(actor) => json!({
++                "visibility": "visible", "id": actor.id.0, "seat": format!("{:?}", actor.seat),
++                "position": position(actor.position.x, actor.position.y, actor.position.cell()),
++                "heading": format!("{:?}", actor.heading), "alive": actor.alive,
++                "voluntaryActionsFrozen": actor.voluntary_actions_frozen,
++            }),
++            ObservedActor::Hidden { id, seat, alive } => json!({
++                "visibility": "hidden", "id": id.0, "seat": format!("{seat:?}"), "alive": alive,
++            }),
++        })
++        .collect::<Vec<_>>();
++    let bombs = match &parts.bombs {
++        BombKnowledge::Unavailable => json!("unavailable"),
++        BombKnowledge::Visible(bombs) => json!(bombs.iter().map(|bomb| json!({
++            "id": bomb.id.0, "owner": bomb.owner.0, "cell": [bomb.cell.column, bomb.cell.row],
++            "range": bomb.range, "placedAt": bomb.placed_at.0,
++            "trigger": format!("{:?}", bomb.trigger), "blast": format!("{:?}", bomb.blast),
++        })).collect::<Vec<_>>()),
++    };
++    let mobs = observation
++        .respawn_lairs()
++        .map(|lairs| lairs.mobs())
++        .unwrap_or_default();
++    let pits = observation
++        .spike_pits()
++        .map(|pits| pits.pits())
++        .unwrap_or_default();
++    json!({
++        "tick": parts.tick.0,
++        "recipient": format!("{:?}", parts.recipient),
++        "actors": actors,
++        "bombs": bombs,
++        "flames": parts.flames.iter().map(|flame| json!({
++            "cell": [flame.cell.column, flame.cell.row], "remainingTicks": flame.remaining_ticks,
++        })).collect::<Vec<_>>(),
++        "mobs": mobs.iter().map(|mob| json!({
++            "id": mob.id.0, "position": position(mob.position.x, mob.position.y, mob.position.cell()),
++            "heading": format!("{:?}", mob.heading), "frozen": mob.frozen,
++        })).collect::<Vec<_>>(),
++        "spikePits": pits.iter().map(|pit| json!({
++            "cell": [pit.cell.column, pit.cell.row], "phase": format!("{:?}", pit.phase),
++            "remainingTicks": pit.remaining_ticks,
++        })).collect::<Vec<_>>(),
++    })
++}
++
++pub(super) fn physical_value(state: &State, report: &StepReport) -> Value {
++    let public = state.public_view();
++    json!({
++        "tick": state.tick().0,
++        "actors": public.actors.iter().map(|actor| json!({
++            "id": actor.id.0, "seat": seat_name(actor.seat), "alive": actor.alive,
++            "position": position(actor.position.x, actor.position.y, actor.position.cell()),
++        })).collect::<Vec<_>>(),
++        "bombs": public.bombs.iter().map(bomb_value).collect::<Vec<_>>(),
++        "flames": public.flames.iter().map(|flame| json!({
++            "cell": [flame.cell.column, flame.cell.row], "expiresAt": flame.expires_at.0,
++        })).collect::<Vec<_>>(),
++        "mobs": state.mobs().iter().map(|mob| json!({
++            "id": mob.id.0, "position": position(mob.position.x, mob.position.y, mob.position.cell()),
++            "heading": format!("{:?}", mob.heading), "frozen": mob.frozen,
++        })).collect::<Vec<_>>(),
++        "spikePits": state.spike_pits().unwrap_or_default().iter().map(|pit| json!({
++            "cell": [pit.cell.column, pit.cell.row], "phase": format!("{:?}", pit.phase),
++            "remainingTicks": pit.remaining_ticks,
++        })).collect::<Vec<_>>(),
++        "events": report.events.iter().map(event_value).collect::<Vec<_>>(),
++    })
++}
++
++pub(super) fn terminal_witness(
++    active: &Active,
++    state: &State,
++    report: &StepReport,
++    elimination: &StepEvent,
++    index: usize,
++) -> Value {
++    let StepEventKind::ActorEliminated { id, seat } = elimination.kind else {
++        unreachable!()
++    };
++    let actor = state
++        .actor(seat)
++        .expect("eliminated actor remains in state");
++    let position_at_elimination = actor.position();
++    let cell = position_at_elimination.cell();
++    let public = state.public_view();
++    let flame = public
++        .flames
++        .iter()
++        .any(|value| position_overlaps_cell(position_at_elimination, value.cell));
++    let prior_flame = active
++        .previous_flames
++        .iter()
++        .any(|&cell| position_overlaps_cell(position_at_elimination, cell));
++    let detonated = report
++        .events
++        .iter()
++        .filter_map(|event| match event.kind {
++            StepEventKind::BombDetonated(bomb) => Some(bomb),
++            _ => None,
++        })
++        .collect::<Vec<_>>();
++    let raised = cell.is_some_and(|cell| {
++        state
++            .spike_pits()
++            .unwrap_or_default()
++            .iter()
++            .any(|pit| pit.cell == cell && pit.phase == SpikePitPhase::Raised)
++    });
++    let mobs = state
++        .mobs()
++        .into_iter()
++        .map(|mob| {
++            let dx = i64::from(mob.position.x) - i64::from(position_at_elimination.x);
++            let dy = i64::from(mob.position.y) - i64::from(position_at_elimination.y);
++            let contact = i64::from(HALF_FOOTPRINT) * 2;
++            json!({
++                "id": mob.id.0,
++                "position": position(mob.position.x, mob.position.y, mob.position.cell()),
++                "delta": [dx, dy],
++                "sameCell": mob.position.cell() == cell,
++                "footprintOverlap": dx.abs() < contact && dy.abs() < contact,
++            })
++        })
++        .collect::<Vec<_>>();
++    let classification = if flame && !prior_flame && !detonated.is_empty() {
++        "newFlameWithSameStepDetonations"
++    } else if flame {
++        "visibleFlameTailAmbiguous"
++    } else if raised {
++        "raisedSpikeAtCellNoVisibleFlame"
++    } else if mobs.iter().any(|mob| mob["footprintOverlap"] == true) {
++        "exactMobFootprintOverlap"
++    } else {
++        "sourceUnknown"
++    };
++    json!({
++        "tick": elimination.tick.0,
++        "eliminated": {"id": id.0, "seat": seat_name(seat),
++            "position": position(actor.position().x, actor.position().y, cell)},
++        "sourceClassification": classification,
++        "visibleFlameOverlapsFootprint": flame,
++        "priorStepFlameOverlapsFootprint": prior_flame,
++        "sameStepDetonatedBombs": detonated.iter().map(bomb_value).collect::<Vec<_>>(),
++        "raisedSpikeAtCell": raised,
++        "contemporaneousMobs": mobs,
++        "recentAcceptedActions": &active.seats[index].actions,
++        "recentPublicObservations": &active.seats[index].observations,
++        "boundedPostStepPhysicalHistory": &active.physical,
++    })
++}
++
++fn event_value(event: &StepEvent) -> Value {
++    match event.kind {
++        StepEventKind::BombPlaced(bomb) => {
++            json!({"tick": event.tick.0, "kind": "bombPlaced", "bomb": bomb_value(&bomb)})
++        }
++        StepEventKind::BombDetonated(bomb) => {
++            json!({"tick": event.tick.0, "kind": "bombDetonated", "bomb": bomb_value(&bomb)})
++        }
++        StepEventKind::ActorEliminated { id, seat } => {
++            json!({"tick": event.tick.0, "kind": "actorEliminated", "id": id.0, "seat": seat_name(seat)})
++        }
++        StepEventKind::DamagePrevented { id, seat, source } => {
++            json!({"tick": event.tick.0, "kind": "damagePrevented", "id": id.0, "seat": seat_name(seat), "source": format!("{source:?}")})
++        }
++        StepEventKind::PickupCollected {
++            id,
++            seat,
++            cell,
++            kind,
++        } => {
++            json!({"tick": event.tick.0, "kind": "pickupCollected", "id": id.0, "seat": seat_name(seat), "cell": [cell.column, cell.row], "pickup": format!("{kind:?}")})
++        }
++        StepEventKind::RoundEnded(result) => {
++            json!({"tick": event.tick.0, "kind": "roundEnded", "result": format!("{result:?}")})
++        }
++    }
++}
++
++fn bomb_value(bomb: &grenadiers_core::game::BombView) -> Value {
++    json!({
++        "id": bomb.id.0, "owner": bomb.owner.0, "cell": [bomb.cell.column, bomb.cell.row],
++        "range": bomb.range, "placedAt": bomb.placed_at.0,
++        "trigger": format!("{:?}", bomb.trigger), "blast": format!("{:?}", bomb.blast),
++    })
++}
++
++fn position(x: i32, y: i32, cell: Option<grenadiers_core::game::CellId>) -> Value {
++    json!({"x": x, "y": y, "cell": cell.map(|cell| [cell.column, cell.row])})
++}
++
++const fn seat_name(seat: SeatId) -> &'static str {
++    match seat {
++        SeatId::One => "one",
++        SeatId::Two => "two",
++        SeatId::Three => "three",
++        SeatId::Four => "four",
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
+@@ -0,0 +1,389 @@
++use std::{
++    cell::RefCell,
++    collections::{BTreeMap, BTreeSet, VecDeque},
++};
++
++use grenadiers_core::{
++    cpu::{Observation, ObservedActor, WorldId},
++    game::{CellId, SeatId, State, StepEventKind, StepReport, Tick},
++    room::CpuDifficulty,
++};
++use serde_json::{Value, json};
++
++use super::{
++    super::{
++        cpu::CpuController,
++        roster_runtime::{RosterAction, RosterRuntime},
++    },
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{CPU_SEATS, EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++
++#[path = "current_default_terminal_projection.rs"]
++mod projection;
++
++use projection::{observation_value, physical_value, terminal_witness};
++
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_DEFAULT_TERMINAL=";
++const HISTORY: usize = 12;
++
++#[derive(Clone, Copy)]
++enum ActiveMovement {
++    Stop,
++    Direction { accepted_at: u64 },
++}
++
++#[derive(Default)]
++struct SeatTrace {
++    observations: VecDeque<Value>,
++    actions: VecDeque<Value>,
++    active_movement: Option<ActiveMovement>,
++    effective_movement: Option<ActiveMovement>,
++    frozen: bool,
++    phase: Option<String>,
++    span: Option<Span>,
++    longest: Option<Span>,
++}
++
++#[derive(Clone)]
++struct Span {
++    position: [i32; 2],
++    start: u64,
++    end: u64,
++    classifications: BTreeMap<&'static str, u64>,
++    last_direction_accepted_at: Option<u64>,
++}
++
++impl Span {
++    fn updates(&self) -> u64 {
++        self.end.saturating_sub(self.start)
++    }
++}
++
++struct Active {
++    seats: [SeatTrace; 3],
++    physical: VecDeque<Value>,
++    previous_flames: BTreeSet<CellId>,
++    terminal: Vec<Value>,
++}
++
++pub(super) struct Trace {
++    longest: [Option<Span>; 3],
++    terminal: Vec<Value>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub(super) fn observe_observation(observation: &Observation) {
++    let Some(index) = CPU_SEATS
++        .iter()
++        .position(|seat| *seat == observation.parts().recipient)
++    else {
++        return;
++    };
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        let own = observation
++            .parts()
++            .actors
++            .iter()
++            .find_map(|actor| match actor {
++                ObservedActor::Visible(actor) if actor.seat == observation.parts().recipient => {
++                    Some(actor)
++                }
++                _ => None,
++            });
++        active.seats[index].frozen = own.is_some_and(|actor| actor.voluntary_actions_frozen);
++        push_bounded(
++            &mut active.seats[index].observations,
++            observation_value(observation),
++        );
++    });
++}
++
++pub(super) fn observe_action(runtime: &RosterRuntime, seat: SeatId, action: &RosterAction) {
++    let Some(index) = CPU_SEATS.iter().position(|candidate| *candidate == seat) else {
++        return;
++    };
++    let tick = runtime.lifecycle().tick().0;
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        let kind = match action {
++            RosterAction::Movement(None) => {
++                active.seats[index].active_movement = Some(ActiveMovement::Stop);
++                "Stop"
++            }
++            RosterAction::Movement(Some(_)) => {
++                active.seats[index].active_movement =
++                    Some(ActiveMovement::Direction { accepted_at: tick });
++                "Direction"
++            }
++            RosterAction::Bomb(_) => "Bomb",
++            _ => "Other",
++        };
++        push_bounded(
++            &mut active.seats[index].actions,
++            json!({
++                "acceptedAt": tick,
++                "kind": kind,
++                "action": format!("{action:?}"),
++            }),
++        );
++    });
++}
++
++pub(super) fn observe_fence(runtime: &RosterRuntime, seat: SeatId) {
++    let Some(index) = CPU_SEATS.iter().position(|candidate| *candidate == seat) else {
++        return;
++    };
++    let tick = runtime.lifecycle().tick().0;
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        active.seats[index].active_movement = None;
++        push_bounded(
++            &mut active.seats[index].actions,
++            json!({
++                "acceptedAt": tick,
++                "kind": "InputFence",
++                "action": "cleared active movement",
++            }),
++        );
++    });
++}
++
++pub(super) fn observe_settle(tick: Tick) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        for seat in &mut active.seats {
++            if matches!(seat.active_movement, Some(ActiveMovement::Direction { accepted_at })
++                if tick.0 >= accepted_at.saturating_add(crate::game::rooms::input::MOVEMENT_TTL_TICKS))
++            {
++                seat.active_movement = None;
++            }
++            seat.effective_movement = seat.active_movement;
++        }
++    });
++}
++
++pub(super) fn observe_step(
++    state: &State,
++    report: &StepReport,
++    cpus: &[CpuController],
++    world: WorldId,
++) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        for (index, cpu) in cpus.iter().enumerate() {
++            active.seats[index].phase = cpu
++                .intent_debug_summary_for(world)
++                .map(|summary| format!("{:?}", summary.phase));
++        }
++        let tick = state.tick().0;
++        for (index, seat) in CPU_SEATS.into_iter().enumerate() {
++            let actor = state.actor(seat).expect("fixed default CPU seat");
++            update_span(
++                &mut active.seats[index],
++                actor.position().x,
++                actor.position().y,
++                tick,
++                actor.alive(),
++            );
++        }
++        let physical = physical_value(state, report);
++        push_bounded(&mut active.physical, physical);
++        for event in &report.events {
++            if let StepEventKind::ActorEliminated { seat, .. } = event.kind
++                && let Some(index) = CPU_SEATS.iter().position(|candidate| *candidate == seat)
++            {
++                let witness = terminal_witness(active, state, report, event, index);
++                active.terminal.push(witness);
++            }
++        }
++        active.previous_flames = state
++            .public_view()
++            .flames
++            .into_iter()
++            .map(|flame| flame.cell)
++            .collect();
++    });
++}
++
++fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    seats: std::array::from_fn(|_| SeatTrace::default()),
++                    physical: VecDeque::new(),
++                    previous_flames: BTreeSet::new(),
++                    terminal: Vec::new(),
++                })
++                .is_none(),
++            "current-default terminal capture cannot nest"
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let mut active = ACTIVE.with(|active| active.borrow_mut().take().expect("active capture"));
++    for seat in &mut active.seats {
++        finish_span(seat);
++    }
++    let trace = Trace {
++        longest: active.seats.map(|seat| seat.longest),
++        terminal: active.terminal,
++    };
++    drop(guard);
++    (result, trace)
++}
++
++macro_rules! shard {
++    ($name:ident, $maps:expr) => {
++        #[test]
++        #[ignore = "opt-in current-default native terminal diagnostic"]
++        fn $name() {
++            for arena_seed in $maps {
++                for script in [ReferenceScript::FixedIdle, ReferenceScript::BombRetreat] {
++                    run_case(arena_seed, script);
++                }
++            }
++        }
++    };
++}
++
++shard!(selected_current_default_terminal_maps_41_53, [41, 53]);
++shard!(selected_current_default_terminal_maps_67_79, [67, 79]);
++
++fn run_case(arena_seed: u8, script: ReferenceScript) {
++    let case = EvaluationCase {
++        label: "current-default-terminal",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script,
++    };
++    let ((evidence, trace), expected) = (
++        capture(|| run(case, FULL_ROUND_CAP)),
++        expected(arena_seed, script),
++    );
++    let evidence = evidence.expect("fixed current-default evaluation");
++    assert_report(&evidence, expected);
++    println!("{MARKER}{}", projection::project(&evidence, &trace));
++}
++
++fn expected(arena: u8, script: ReferenceScript) -> (&'static str, u64) {
++    match (arena, script) {
++        (41, ReferenceScript::FixedIdle) => ("Winner(Three)", 2_380),
++        (41, ReferenceScript::BombRetreat) => ("Winner(Three)", 696),
++        (53, ReferenceScript::FixedIdle) => ("Winner(Three)", 3_424),
++        (53, ReferenceScript::BombRetreat) => ("Winner(Three)", 938),
++        (67, ReferenceScript::FixedIdle) => ("Winner(Three)", 1_058),
++        (67, ReferenceScript::BombRetreat) => ("Winner(Three)", 2_161),
++        (79, ReferenceScript::FixedIdle) => ("Winner(Four)", 4_348),
++        (79, ReferenceScript::BombRetreat) => ("Winner(Four)", 2_488),
++        _ => unreachable!("fixed development matrix"),
++    }
++}
++
++fn assert_report(evidence: &EpisodeEvidence, expected: (&str, u64)) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.round_result.as_deref(), Some(expected.0));
++    assert_eq!(report.running_updates, expected.1);
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(report.queue.outstanding, 0);
++    assert_eq!(report.queue.failed + report.queue.dropped, 0);
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
++
++fn update_span(seat: &mut SeatTrace, x: i32, y: i32, tick: u64, alive: bool) {
++    if !alive {
++        finish_span(seat);
++        return;
++    }
++    let position = [x, y];
++    if seat
++        .span
++        .as_ref()
++        .is_none_or(|span| span.position != position)
++    {
++        finish_span(seat);
++        seat.span = Some(Span {
++            position,
++            start: tick,
++            end: tick,
++            classifications: BTreeMap::new(),
++            last_direction_accepted_at: None,
++        });
++        return;
++    }
++    let category = if seat.frozen {
++        "freeze"
++    } else if seat.phase.as_deref() == Some("Waiting") {
++        "intentPhaseWaiting"
++    } else if matches!(seat.effective_movement, Some(ActiveMovement::Stop)) {
++        "stopped"
++    } else if matches!(
++        seat.effective_movement,
++        Some(ActiveMovement::Direction { .. })
++    ) {
++        "directionalNoProgress"
++    } else {
++        "noAcceptedMovement"
++    };
++    let span = seat.span.as_mut().unwrap();
++    span.end = tick;
++    if let Some(ActiveMovement::Direction { accepted_at }) = seat.effective_movement {
++        span.last_direction_accepted_at = Some(accepted_at);
++    }
++    *span.classifications.entry(category).or_default() += 1;
++}
++
++fn finish_span(seat: &mut SeatTrace) {
++    let Some(span) = seat.span.take() else { return };
++    if span.updates() > 0
++        && seat
++            .longest
++            .as_ref()
++            .is_none_or(|best| span.updates() > best.updates())
++    {
++        seat.longest = Some(span);
++    }
++}
++
++fn push_bounded(queue: &mut VecDeque<Value>, value: Value) {
++    if queue.len() == HISTORY {
++        queue.pop_front();
++    }
++    queue.push_back(value);
++}
+--- a/server/src/game/rooms/roster_owner/driver_cpu_observation.rs
++++ b/server/src/game/rooms/roster_owner/driver_cpu_observation.rs
+@@ -184,0 +185,2 @@
++        #[cfg(test)]
++        super::super::super::current_default_terminal_tests::observe_observation(observation);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -200,0 +201,10 @@
++            state,
++            report,
++            &driver.cpus,
++            grenadiers_core::cpu::WorldId {
++                room_instance,
++                physical_round: 1,
++            },
++        );
++        #[cfg(test)]
++        super::current_default_terminal_tests::observe_step(
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -125,0 +126,6 @@
++                #[cfg(test)]
++                super::current_default_terminal_tests::observe_action(
++                    shadow.runtime(),
++                    seat,
++                    &action,
++                );
+@@ -133 +139,5 @@
+-            EvaluationOperation::InputFence(seat) => shadow.input_fence(seat),
++            EvaluationOperation::InputFence(seat) => {
++                #[cfg(test)]
++                super::current_default_terminal_tests::observe_fence(shadow.runtime(), seat);
++                shadow.input_fence(seat);
++            }
+@@ -137,0 +148,2 @@
++                #[cfg(test)]
++                super::current_default_terminal_tests::observe_settle(tick);
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -11,0 +12,3 @@
++#[cfg(test)]
++#[path = "current_default_terminal_tests.rs"]
++pub(super) mod current_default_terminal_tests;

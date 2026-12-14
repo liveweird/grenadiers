@@ -52,7 +52,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     refuge search records no pickup. The [four-seat default screen](docs/history/cpu-hard70-current-passive-refuge-2026-12-14.md)
     exercises all three bot seats with items and hazards enabled. All 24 pairs
     replay identically, with no qualifying pickup crossings. Separate urgent
-    retreat from general pickup traversal and trace the live deaths and stalls.
+    retreat from general pickup traversal. The [live terminal trace](docs/history/cpu-current-default-terminal-2026-12-14.md)
+    finds exact mob overlap in ten of 16 CPU eliminations. Seat Two repeatedly
+    accepts Stop while mobs close in. Trace the native worker's movement
+    certificates in Map 67 and Map 41.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

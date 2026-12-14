@@ -1,0 +1,1319 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -99,0 +100,10 @@
++        super::map37_frontier_plant_probe::observe_after_ordinary_east(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            root,
++            retreat,
++            goal,
++            *work,
++        );
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_frontier_plant_probe.rs
+@@ -0,0 +1,363 @@
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::map37_frontier_plant_probe_geometry::board_candidates;
++use super::map37_frontier_plant_probe_result::{outcome_for_error, summarize, witness};
++use super::map37_frontier_plant_probe_state as state;
++pub use super::map37_frontier_plant_probe_types::*;
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{OwnProgram, bend_program, retreat_direction};
++use super::rollout::BranchResult;
++use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan, Objective, Proposal, SelectedProgramDiagnostic};
++
++const LIMIT: u32 = 65_536;
++const OWN_CELL: CellId = CellId::new(8, 11);
++const ANCHORS: [(Tick, Position, Direction); 2] = [
++    (
++        Tick(2_260),
++        Position {
++            x: 8_704,
++            y: 11_662,
++        },
++        Direction::North,
++    ),
++    (
++        Tick(2_263),
++        Position {
++            x: 8_704,
++            y: 11_815,
++        },
++        Direction::South,
++    ),
++];
++
++pub use state::with_map37_frontier_plant_probe;
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn observe_after_ordinary_east(
++    observation: &Observation,
++    scene: &TacticalScene,
++    _ordinary_empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    root: Direction,
++    _ordinary_retreat: Direction,
++    goal: StrategicGoal,
++    ordinary_work: WorkBudget,
++) {
++    if root != Direction::East || !eligible(observation, scene, execution_tick, goal) {
++        return;
++    }
++    if state::seen(execution_tick) || state::start_isolating() {
++        return;
++    }
++    let witness = run_probe(observation, scene, execution_tick, goal, ordinary_work);
++    state::stop_isolating();
++    state::push(witness);
++}
++
++fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++) -> bool {
++    state::active()
++        && ANCHORS.contains(&(execution_tick, scene.own.position, scene.own.heading))
++        && scene.own.position.cell() == Some(OWN_CELL)
++        && goal.objective == Objective::Frontier
++        && goal.target.and_then(Position::cell) == Some(OWN_CELL)
++        && scene.own.live_bomb_count == 0
++        && !scene.observed_owned_bomb
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && observation.parts().flames.is_empty()
++}
++
++fn run_probe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++    ordinary_work: WorkBudget,
++) -> Map37FrontierPlantProbeWitness {
++    let mut work = WorkBudget::new(LIMIT);
++    let mut attempts = Vec::new();
++    let setup = setup(observation, scene, &mut work);
++    let (empty, retreat) = match setup {
++        Ok(values) => values,
++        Err(error) => {
++            return witness(
++                scene,
++                execution_tick,
++                ordinary_work,
++                work,
++                attempts,
++                outcome_for_error(error),
++            );
++        }
++    };
++    attempts.push(run_attempt(
++        Map37FrontierPlantAttemptKind::OrdinaryEastStraight,
++        OwnProgram::Plant(Direction::East),
++        observation,
++        scene,
++        &empty,
++        execution_tick,
++        retreat,
++        goal,
++        &mut work,
++    ));
++    let before_bend = work.spent();
++    match bend_program(observation, scene, Direction::East, &mut work) {
++        Ok(Some(bend)) => attempts.push(run_attempt(
++            Map37FrontierPlantAttemptKind::OrdinaryEastImmediateBend,
++            OwnProgram::BentPlant(bend),
++            observation,
++            scene,
++            &empty,
++            execution_tick,
++            retreat,
++            goal,
++            &mut work,
++        )),
++        result => attempts.push(not_generated(
++            Map37FrontierPlantAttemptKind::OrdinaryEastImmediateBend,
++            before_bend,
++            work.spent(),
++            result.err(),
++        )),
++    }
++    let candidate_start = work.spent();
++    let candidates = board_candidates(observation, scene, &mut work);
++    match candidates {
++        Ok(programs) if programs.is_empty() => attempts.push(not_generated(
++            Map37FrontierPlantAttemptKind::BoardFullFootprintEast,
++            candidate_start,
++            work.spent(),
++            None,
++        )),
++        Ok(programs) => {
++            for (kind, bend) in programs {
++                let attempt = run_attempt(
++                    kind,
++                    OwnProgram::BentPlant(bend),
++                    observation,
++                    scene,
++                    &empty,
++                    execution_tick,
++                    retreat,
++                    goal,
++                    &mut work,
++                );
++                let exhausted = attempt.outcome == Map37FrontierPlantAttemptOutcome::WorkExhausted;
++                attempts.push(attempt);
++                if exhausted {
++                    break;
++                }
++            }
++        }
++        Err(error) => attempts.push(not_generated(
++            Map37FrontierPlantAttemptKind::BoardFullFootprintEast,
++            candidate_start,
++            work.spent(),
++            Some(error),
++        )),
++    }
++    let candidate_proof_cost = work.spent().saturating_sub(candidate_start);
++    let result = summarize(&attempts);
++    let mut row = witness(scene, execution_tick, ordinary_work, work, attempts, result);
++    row.candidate_proof_cost = candidate_proof_cost;
++    row.candidate_fits_ordinary_remaining = candidate_proof_cost <= ordinary_work.remaining();
++    row
++}
++
++fn setup(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<(crate::cpu::forecast::scenario::ScenarioForecast, Direction), NoPlan> {
++    let empty = build_owned_scenario(
++        observation,
++        &[],
++        scene.origin_grace,
++        scene.observed_owned_bomb,
++        work,
++    )?;
++    let retreat = retreat_direction(observation, scene.own.position, scene.rival.position, work)?;
++    Ok((empty, retreat))
++}
++
++#[allow(clippy::too_many_arguments)]
++fn run_attempt(
++    kind: Map37FrontierPlantAttemptKind,
++    program: OwnProgram,
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    work: &mut WorkBudget,
++) -> Map37FrontierPlantAttempt {
++    let before = work.spent();
++    state::begin_attempt(Map37FrontierPlantAttempt {
++        kind,
++        program: program_witness(program),
++        work_before: before,
++        work_after: before,
++        outcome: Map37FrontierPlantAttemptOutcome::Rejected,
++        completed_branches: 0,
++        minimum_demolition: None,
++        continuation_bound: false,
++        rejection: None,
++        score: None,
++    });
++    let result = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        &mut ScenarioCache::default(),
++        &mut TerrainCache::default(),
++        work,
++        &mut Diagnostics::default(),
++    );
++    {
++        let mut attempt = state::take_attempt();
++        attempt.work_after = work.spent();
++        match result {
++            Ok(Some(completed)) => complete_attempt(&mut attempt, completed),
++            Ok(None) => {
++                attempt.outcome = Map37FrontierPlantAttemptOutcome::Rejected;
++                attempt.rejection.get_or_insert("candidate_rejected");
++            }
++            Err(error) => {
++                attempt.outcome = match error {
++                    NoPlan::WorkExhausted => Map37FrontierPlantAttemptOutcome::WorkExhausted,
++                    _ => Map37FrontierPlantAttemptOutcome::Unsupported,
++                };
++                attempt.rejection.get_or_insert(error_name(error));
++            }
++        }
++        attempt
++    }
++}
++
++fn complete_attempt(attempt: &mut Map37FrontierPlantAttempt, completed: Completed) {
++    attempt.continuation_bound = completed.continuation.is_some();
++    attempt.score = Some(score_diagnostic(completed.score));
++    if attempt.completed_branches == 4
++        && attempt
++            .minimum_demolition
++            .is_some_and(|demolition| demolition > 0)
++        && attempt.continuation_bound
++    {
++        attempt.outcome = Map37FrontierPlantAttemptOutcome::Completed;
++    } else {
++        attempt.outcome = Map37FrontierPlantAttemptOutcome::Rejected;
++        attempt.rejection = Some("incomplete_productive_bound_proof");
++    }
++}
++
++fn not_generated(
++    kind: Map37FrontierPlantAttemptKind,
++    before: u32,
++    after: u32,
++    error: Option<NoPlan>,
++) -> Map37FrontierPlantAttempt {
++    Map37FrontierPlantAttempt {
++        kind,
++        program: None,
++        work_before: before,
++        work_after: after,
++        outcome: error.map_or(Map37FrontierPlantAttemptOutcome::NotGenerated, |error| {
++            if error == NoPlan::WorkExhausted {
++                Map37FrontierPlantAttemptOutcome::WorkExhausted
++            } else {
++                Map37FrontierPlantAttemptOutcome::Unsupported
++            }
++        }),
++        completed_branches: 0,
++        minimum_demolition: None,
++        continuation_bound: false,
++        rejection: Some(error.map_or("no_board_program", error_name)),
++        score: None,
++    }
++}
++
++fn program_witness(program: OwnProgram) -> Option<Map37FrontierPlantProgram> {
++    match program {
++        OwnProgram::Plant(root) => Some(Map37FrontierPlantProgram {
++            root,
++            turn: root,
++            switch_offset: super::program::STRAIGHT_PLANT_UPDATES,
++            end_offset: super::program::STRAIGHT_PLANT_UPDATES,
++        }),
++        OwnProgram::BentPlant(bend) => Some(Map37FrontierPlantProgram {
++            root: bend.root,
++            turn: bend.turn,
++            switch_offset: bend.switch_offset,
++            end_offset: bend.end_offset,
++        }),
++        OwnProgram::Move(_) | OwnProgram::BentMove(_) => None,
++    }
++}
++
++const fn error_name(error: NoPlan) -> &'static str {
++    match error {
++        NoPlan::UnsupportedScene => "unsupported_scene",
++        NoPlan::UnconfirmedStop => "unconfirmed_stop",
++        NoPlan::NoCompletedCandidate => "no_completed_candidate",
++        NoPlan::WorkExhausted => "work_exhausted",
++    }
++}
++
++pub(super) fn isolating() -> bool {
++    state::isolating()
++}
++
++pub(super) fn reject_program(stage: &'static str) {
++    if isolating() {
++        state::with_attempt(|attempt| {
++            if attempt.rejection.is_none() {
++                attempt.rejection = Some(stage);
++            }
++        });
++    }
++}
++
++pub(super) fn reject_branch(stage: &'static str) {
++    reject_program(stage);
++}
++
++pub(super) fn finish_branch(result: &Result<Option<BranchResult>, NoPlan>) {
++    if !isolating() {
++        return;
++    }
++    state::with_attempt(|attempt| {
++        if let Ok(Some(branch)) = result {
++            attempt.completed_branches += 1;
++            attempt.minimum_demolition = Some(
++                attempt
++                    .minimum_demolition
++                    .map_or(branch.own_demolition, |current| {
++                        current.min(branch.own_demolition)
++                    }),
++            );
++        }
++    });
++}
++
++pub(super) fn finish_decision(
++    execution_tick: Tick,
++    result: Result<Proposal, NoPlan>,
++    selected: Option<SelectedProgramDiagnostic>,
++) {
++    state::finish_decision(execution_tick, result, selected);
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_frontier_plant_probe_geometry.rs
+@@ -0,0 +1,158 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{CellId, Direction, Position, Terrain};
++
++use super::NoPlan;
++use super::map37_frontier_plant_probe_types::Map37FrontierPlantAttemptKind;
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++
++pub(super) fn board_candidates(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<Vec<(Map37FrontierPlantAttemptKind, BendProgram)>, NoPlan> {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return Err(NoPlan::UnsupportedScene);
++    };
++    charge(work, observation.parts().arena.blocks.len() + bombs.len())?;
++    let blocked = observation
++        .parts()
++        .arena
++        .blocks
++        .iter()
++        .copied()
++        .chain(observation.parts().oil.iter().map(|oil| oil.cell))
++        .chain(bombs.iter().map(|bomb| bomb.cell))
++        .collect::<BTreeSet<_>>();
++    let origin = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
++    let footprint = usize::from(scene.own.bomb_range) + 1;
++    let mut programs = Vec::new();
++    let mut cell = origin;
++    for distance in 1..=footprint {
++        charge(work, 1)?;
++        let Some(next) = adjacent(cell, Direction::East) else {
++            break;
++        };
++        if !open(observation, &blocked, next) {
++            break;
++        }
++        cell = next;
++        if distance == footprint {
++            let end = east_updates(scene, Position::center(cell))?;
++            programs.push((
++                Map37FrontierPlantAttemptKind::BoardFullFootprintEast,
++                BendProgram {
++                    root: Direction::East,
++                    turn: Direction::East,
++                    switch_offset: end,
++                    end_offset: end,
++                },
++            ));
++        }
++        later_turns(observation, scene, work, &blocked, cell, &mut programs)?;
++    }
++    programs.dedup_by_key(|(_, bend)| *bend);
++    Ok(programs)
++}
++
++fn later_turns(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++    blocked: &BTreeSet<CellId>,
++    cell: CellId,
++    programs: &mut Vec<(Map37FrontierPlantAttemptKind, BendProgram)>,
++) -> Result<(), NoPlan> {
++    if programs.len() >= 4 {
++        return Ok(());
++    }
++    for turn in [Direction::North, Direction::South] {
++        charge(work, 1)?;
++        if !adjacent(cell, turn).is_some_and(|next| open(observation, blocked, next)) {
++            continue;
++        }
++        for switch in super::approach_turn::switch_timings(
++            scene,
++            Direction::East,
++            cell,
++            observation
++                .parts()
++                .rules
++                .settings
++                .turn_assist_units()
++                .unsigned_abs(),
++        )
++        .into_iter()
++        .flatten()
++        {
++            let Some(end_offset) = switch.checked_add(60).filter(|end| *end <= 180) else {
++                continue;
++            };
++            programs.push((
++                Map37FrontierPlantAttemptKind::BoardLaterTurnEast,
++                BendProgram {
++                    root: Direction::East,
++                    turn,
++                    switch_offset: switch,
++                    end_offset,
++                },
++            ));
++            break;
++        }
++    }
++    Ok(())
++}
++
++fn east_updates(scene: &TacticalScene, target: Position) -> Result<u8, NoPlan> {
++    let distance = scene.own.position.x.abs_diff(target.x);
++    let required = distance
++        .checked_mul(u32::from(TICKS_PER_SECOND))
++        .ok_or(NoPlan::UnsupportedScene)?;
++    let numerator = required.saturating_sub(u32::from(scene.residual));
++    let updates = numerator
++        .div_ceil(u32::from(scene.own.speed.units_per_second()))
++        .next_multiple_of(3);
++    u8::try_from(updates)
++        .ok()
++        .filter(|updates| (1..=180).contains(updates))
++        .ok_or(NoPlan::UnsupportedScene)
++}
++
++fn open(observation: &Observation, blocked: &BTreeSet<CellId>, cell: CellId) -> bool {
++    observation
++        .parts()
++        .arena
++        .index(cell)
++        .and_then(|index| observation.parts().arena.terrain.get(index))
++        == Some(&Terrain::Floor)
++        && !blocked.contains(&cell)
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++fn charge(work: &mut WorkBudget, units: usize) -> Result<(), NoPlan> {
++    work.try_take(u32::try_from(units).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_frontier_plant_probe_result.rs
+@@ -0,0 +1,69 @@
++use crate::cpu::WorkBudget;
++use crate::game::{CellId, Tick};
++
++use super::NoPlan;
++use super::map37_frontier_plant_probe_types::*;
++use super::scene::TacticalScene;
++
++const OWN_CELL: CellId = CellId::new(8, 11);
++
++pub(super) fn witness(
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    ordinary: WorkBudget,
++    probe: WorkBudget,
++    attempts: Vec<Map37FrontierPlantAttempt>,
++    result: Map37FrontierPlantProbeResult,
++) -> Map37FrontierPlantProbeWitness {
++    Map37FrontierPlantProbeWitness {
++        execution_tick,
++        position: scene.own.position,
++        heading: scene.own.heading,
++        objective_target: OWN_CELL,
++        own_speed: scene.own.speed,
++        bomb_range: scene.own.bomb_range,
++        bomb_capacity: scene.own.bomb_capacity,
++        live_bomb_count: scene.own.live_bomb_count,
++        ordinary_work_before: ordinary.spent(),
++        ordinary_work_remaining: ordinary.remaining(),
++        probe_work_spent: probe.spent(),
++        candidate_proof_cost: 0,
++        candidate_fits_ordinary_remaining: false,
++        result,
++        attempts,
++        ordinary_selected: None,
++        fallback: None,
++    }
++}
++
++pub(super) fn summarize(attempts: &[Map37FrontierPlantAttempt]) -> Map37FrontierPlantProbeResult {
++    if attempts.iter().any(|attempt| {
++        matches!(
++            attempt.kind,
++            Map37FrontierPlantAttemptKind::BoardFullFootprintEast
++                | Map37FrontierPlantAttemptKind::BoardLaterTurnEast
++        ) && attempt.outcome == Map37FrontierPlantAttemptOutcome::Completed
++    }) {
++        Map37FrontierPlantProbeResult::CandidateCompleted
++    } else if attempts
++        .iter()
++        .any(|attempt| attempt.outcome == Map37FrontierPlantAttemptOutcome::WorkExhausted)
++    {
++        Map37FrontierPlantProbeResult::WorkExhausted
++    } else if attempts
++        .iter()
++        .all(|attempt| attempt.outcome == Map37FrontierPlantAttemptOutcome::Unsupported)
++    {
++        Map37FrontierPlantProbeResult::Unsupported
++    } else {
++        Map37FrontierPlantProbeResult::MathematicallyRejected
++    }
++}
++
++pub(super) fn outcome_for_error(error: NoPlan) -> Map37FrontierPlantProbeResult {
++    if error == NoPlan::WorkExhausted {
++        Map37FrontierPlantProbeResult::WorkExhausted
++    } else {
++        Map37FrontierPlantProbeResult::Unsupported
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_frontier_plant_probe_state.rs
+@@ -0,0 +1,132 @@
++use std::cell::{Cell, RefCell};
++
++use crate::game::Tick;
++
++use super::map37_frontier_plant_probe_types::{
++    Map37FrontierPlantAttempt, Map37FrontierPlantProbeWitness,
++};
++use super::{NoPlan, Proposal, SelectedProgramDiagnostic};
++
++#[derive(Default)]
++struct State {
++    witnesses: Vec<Map37FrontierPlantProbeWitness>,
++    active_attempt: Option<Map37FrontierPlantAttempt>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++    static ISOLATING: Cell<bool> = const { Cell::new(false) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ISOLATING.with(|active| active.set(false));
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++pub fn with_map37_frontier_plant_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<Map37FrontierPlantProbeWitness>) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "map37 frontier plant probe cannot nest"
++        );
++        *state.borrow_mut() = Some(State::default());
++    });
++    let guard = Guard;
++    let result = operation();
++    let witnesses = STATE.with(|state| state.borrow_mut().take().expect("active probe").witnesses);
++    drop(guard);
++    (result, witnesses)
++}
++
++pub(super) fn active() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++pub(super) fn isolating() -> bool {
++    ISOLATING.with(Cell::get)
++}
++
++pub(super) fn start_isolating() -> bool {
++    ISOLATING.with(|active| active.replace(true))
++}
++
++pub(super) fn stop_isolating() {
++    ISOLATING.with(|active| active.set(false));
++}
++
++pub(super) fn seen(tick: Tick) -> bool {
++    STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_none_or(|state| state.witnesses.iter().any(|row| row.execution_tick == tick))
++    })
++}
++
++pub(super) fn push(witness: Map37FrontierPlantProbeWitness) {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            state.witnesses.push(witness);
++        }
++    });
++}
++
++pub(super) fn begin_attempt(attempt: Map37FrontierPlantAttempt) {
++    STATE.with(|state| {
++        state
++            .borrow_mut()
++            .as_mut()
++            .expect("active probe")
++            .active_attempt = Some(attempt);
++    });
++}
++
++pub(super) fn with_attempt(operation: impl FnOnce(&mut Map37FrontierPlantAttempt)) {
++    STATE.with(|state| {
++        if let Some(attempt) = state
++            .borrow_mut()
++            .as_mut()
++            .and_then(|state| state.active_attempt.as_mut())
++        {
++            operation(attempt);
++        }
++    });
++}
++
++pub(super) fn take_attempt() -> Map37FrontierPlantAttempt {
++    STATE.with(|state| {
++        state
++            .borrow_mut()
++            .as_mut()
++            .expect("active probe")
++            .active_attempt
++            .take()
++            .expect("active attempt")
++    })
++}
++
++pub(super) fn finish_decision(
++    execution_tick: Tick,
++    result: Result<Proposal, NoPlan>,
++    selected: Option<SelectedProgramDiagnostic>,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(witness) = state.as_mut().and_then(|state| {
++            state
++                .witnesses
++                .iter_mut()
++                .find(|row| row.execution_tick == execution_tick)
++        }) else {
++            return;
++        };
++        witness.ordinary_selected = selected;
++        witness.fallback = result.err();
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_frontier_plant_probe_types.rs
+@@ -0,0 +1,71 @@
++use crate::game::{CellId, Direction, Position, SpeedLevel, Tick};
++
++use super::{NoPlan, SelectedProgramDiagnostic};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FrontierPlantProgram {
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FrontierPlantAttemptKind {
++    OrdinaryEastStraight,
++    OrdinaryEastImmediateBend,
++    BoardFullFootprintEast,
++    BoardLaterTurnEast,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FrontierPlantAttemptOutcome {
++    NotGenerated,
++    Completed,
++    Rejected,
++    WorkExhausted,
++    Unsupported,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Map37FrontierPlantAttempt {
++    pub kind: Map37FrontierPlantAttemptKind,
++    pub program: Option<Map37FrontierPlantProgram>,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub outcome: Map37FrontierPlantAttemptOutcome,
++    pub completed_branches: usize,
++    pub minimum_demolition: Option<u16>,
++    pub continuation_bound: bool,
++    pub rejection: Option<&'static str>,
++    pub score: Option<[i64; 6]>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FrontierPlantProbeResult {
++    CandidateCompleted,
++    MathematicallyRejected,
++    WorkExhausted,
++    Unsupported,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Map37FrontierPlantProbeWitness {
++    pub execution_tick: Tick,
++    pub position: Position,
++    pub heading: Direction,
++    pub objective_target: CellId,
++    pub own_speed: SpeedLevel,
++    pub bomb_range: u16,
++    pub bomb_capacity: u16,
++    pub live_bomb_count: u16,
++    pub ordinary_work_before: u32,
++    pub ordinary_work_remaining: u32,
++    pub probe_work_spent: u32,
++    pub candidate_proof_cost: u32,
++    pub candidate_fits_ordinary_remaining: bool,
++    pub result: Map37FrontierPlantProbeResult,
++    pub attempts: Vec<Map37FrontierPlantAttempt>,
++    pub ordinary_selected: Option<SelectedProgramDiagnostic>,
++    pub fallback: Option<NoPlan>,
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -39,0 +40,5 @@
++mod map37_frontier_plant_probe;
++mod map37_frontier_plant_probe_geometry;
++mod map37_frontier_plant_probe_result;
++mod map37_frontier_plant_probe_state;
++mod map37_frontier_plant_probe_types;
+@@ -141,0 +147,6 @@
++#[doc(hidden)]
++pub use map37_frontier_plant_probe::{
++    Map37FrontierPlantAttempt, Map37FrontierPlantAttemptKind, Map37FrontierPlantAttemptOutcome,
++    Map37FrontierPlantProbeResult, Map37FrontierPlantProbeWitness, Map37FrontierPlantProgram,
++    with_map37_frontier_plant_probe,
++};
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -28 +28 @@
+-    super::stall_candidates::finish_decision(result.0, result.2, work.spent());
++    super::stall_candidates::finish_decision(execution_tick, result.0, result.2, work.spent());
+--- a/core/src/cpu/experimental/stall_candidate_types.rs
++++ b/core/src/cpu/experimental/stall_candidate_types.rs
+@@ -75,0 +76,63 @@
++
++impl From<super::program::OwnProgram> for StallProgram {
++    fn from(program: super::program::OwnProgram) -> Self {
++        use super::program::OwnProgram;
++        match program {
++            OwnProgram::Move(root) => Self::straight("move", root),
++            OwnProgram::Plant(root) => Self::straight("plant", root),
++            OwnProgram::BentMove(bend) => Self::bent("bentMove", bend),
++            OwnProgram::BentPlant(bend) => Self::bent("bentPlant", bend),
++        }
++    }
++}
++
++impl StallProgram {
++    const fn straight(kind: &'static str, root: Direction) -> Self {
++        Self {
++            kind,
++            root,
++            turn: None,
++            switch_offset: None,
++            end_offset: None,
++        }
++    }
++
++    const fn bent(kind: &'static str, bend: super::program::BendProgram) -> Self {
++        Self {
++            kind,
++            root: bend.root,
++            turn: Some(bend.turn),
++            switch_offset: Some(bend.switch_offset),
++            end_offset: Some(bend.end_offset),
++        }
++    }
++}
++
++impl From<crate::cpu::forecast::HypotheticalPlacement> for StallBombWitness {
++    fn from(value: crate::cpu::forecast::HypotheticalPlacement) -> Self {
++        Self {
++            owner: value.owner,
++            cell: value.cell,
++            range: value.range,
++            placed_at: value.placed_at,
++            detonates_at: value.detonates_at,
++        }
++    }
++}
++
++pub(super) const fn rival_name(value: super::program::RivalProgram) -> &'static str {
++    use super::program::RivalProgram;
++    match value {
++        RivalProgram::Continue => "continue",
++        RivalProgram::Counter => "counter",
++        RivalProgram::Stationary => "stationary",
++        RivalProgram::Bend(_) => "bend",
++    }
++}
++
++pub(super) const fn order_name(value: super::pair::MovementOrder) -> &'static str {
++    match value {
++        super::pair::MovementOrder::OwnFirst => "ownFirst",
++        super::pair::MovementOrder::RivalFirst => "rivalFirst",
++    }
++}
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -4 +4 @@
+-use crate::game::{Direction, Position, Tick};
++use crate::game::{Position, Tick};
+@@ -139,0 +140 @@
++    execution_tick: Tick,
+@@ -143,0 +145,5 @@
++    super::map37_frontier_plant_probe::finish_decision(
++        execution_tick,
++        proposal,
++        diagnostics.selected,
++    );
+@@ -183,0 +190 @@
++    super::map37_frontier_plant_probe::reject_program(stage);
+@@ -271,0 +279 @@
++    super::map37_frontier_plant_probe::reject_branch(stage);
+@@ -289,0 +298 @@
++    super::map37_frontier_plant_probe::finish_branch(result);
+@@ -330,0 +340,3 @@
++    if super::map37_frontier_plant_probe::isolating() {
++        return;
++    }
+@@ -338,60 +349,0 @@
+-impl From<OwnProgram> for StallProgram {
+-    fn from(program: OwnProgram) -> Self {
+-        match program {
+-            OwnProgram::Move(root) => Self::straight("move", root),
+-            OwnProgram::Plant(root) => Self::straight("plant", root),
+-            OwnProgram::BentMove(bend) => Self::bent("bentMove", bend),
+-            OwnProgram::BentPlant(bend) => Self::bent("bentPlant", bend),
+-        }
+-    }
+-}
+-
+-impl StallProgram {
+-    const fn straight(kind: &'static str, root: Direction) -> Self {
+-        Self {
+-            kind,
+-            root,
+-            turn: None,
+-            switch_offset: None,
+-            end_offset: None,
+-        }
+-    }
+-
+-    const fn bent(kind: &'static str, bend: super::program::BendProgram) -> Self {
+-        Self {
+-            kind,
+-            root: bend.root,
+-            turn: Some(bend.turn),
+-            switch_offset: Some(bend.switch_offset),
+-            end_offset: Some(bend.end_offset),
+-        }
+-    }
+-}
+-
+-impl From<HypotheticalPlacement> for StallBombWitness {
+-    fn from(value: HypotheticalPlacement) -> Self {
+-        Self {
+-            owner: value.owner,
+-            cell: value.cell,
+-            range: value.range,
+-            placed_at: value.placed_at,
+-            detonates_at: value.detonates_at,
+-        }
+-    }
+-}
+-
+-const fn rival_name(value: RivalProgram) -> &'static str {
+-    match value {
+-        RivalProgram::Continue => "continue",
+-        RivalProgram::Counter => "counter",
+-        RivalProgram::Stationary => "stationary",
+-        RivalProgram::Bend(_) => "bend",
+-    }
+-}
+-
+-const fn order_name(value: MovementOrder) -> &'static str {
+-    match value {
+-        MovementOrder::OwnFirst => "ownFirst",
+-        MovementOrder::RivalFirst => "rivalFirst",
+-    }
+-}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -27,0 +28,2 @@
++#[path = "cpu_challenger_league_map37_frontier_plant_tests.rs"]
++mod map37_frontier_plant_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_plant_evidence.rs
+@@ -0,0 +1,58 @@
++use serde_json::{Value, json};
++
++use super::Captured;
++
++const EXECUTIONS: [u64; 2] = [2_260, 2_263];
++
++pub(super) fn phases(captured: &Captured) -> Vec<Value> {
++    let commands = command_values(captured);
++    EXECUTIONS
++        .into_iter()
++        .map(|execution| {
++            let observed = execution - 1;
++            let command = commands
++                .iter()
++                .find(|row| row["observedTick"].as_u64() == Some(observed));
++            json!({
++                "observed": observed,
++                "execution": execution,
++                "command": command.map(compact_command),
++                "physical": captured.native.steps.iter()
++                    .filter(|step| execution.saturating_sub(1) <= step.tick
++                        && step.tick <= execution + 2)
++                    .map(|step| json!({"tick": step.tick, "actors": step.actors,
++                        "events": step.events})).collect::<Vec<_>>(),
++                "inputs": captured.native.inputs.iter()
++                    .filter(|input| input.drained_at_tick.abs_diff(execution) <= 2)
++                    .collect::<Vec<_>>(),
++            })
++        })
++        .collect()
++}
++
++fn compact_command(row: &Value) -> Value {
++    json!({
++        "observed": row["observedTick"],
++        "position": row["position"],
++        "heading": row["heading"],
++        "movement": row["movement"],
++        "manual": row["manual"],
++        "refusal": row["refusal"],
++        "holdUpdates": row["holdUpdates"],
++        "movementAccepted": row["movementAccepted"],
++        "bombAccepted": row["bombAccepted"],
++        "visibleBombs": row["visibleBombs"],
++        "visibleFlames": row["visibleFlames"],
++        "selected": row["selected"],
++        "core": row["core"],
++        "localGeometry": row["scene"],
++    })
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .expect("command serialization")
++        .as_array()
++        .expect("command rows")
++        .clone()
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_plant_tests.rs
+@@ -0,0 +1,259 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Map37FrontierPlantAttemptKind, Map37FrontierPlantAttemptOutcome,
++        Map37FrontierPlantProbeResult, Map37FrontierPlantProbeWitness, RivalTurnGuardSummary,
++        StraightPlantEscapeSummary, with_early_lethal_rival_turn_plant_guard,
++        with_map37_frontier_plant_probe, with_no_side_exit_straight_plant_escape,
++    },
++    game::{Direction, SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_map37_frontier_plant_evidence.rs"]
++mod evidence;
++
++const FINGERPRINT: &str = "339a128376c058e0";
++const UPDATES: u64 = 10_800;
++
++#[test]
++#[ignore = "opt-in read-only Map37 standing-frontier plant probe"]
++fn selected_map37_seat_two_reactive_frontier_plant_native() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let case = league_case(simulation_seed);
++    let ((control, control_escape), control_risk) = combined(case);
++    let (((trial, trial_escape), trial_risk), witnesses) =
++        with_map37_frontier_plant_probe(|| combined(case));
++    emit(
++        simulation_seed,
++        "CONTROL",
++        &control,
++        &control_escape,
++        &control_risk,
++        &[],
++    );
++    emit(
++        simulation_seed,
++        "PROBE",
++        &trial,
++        &trial_escape,
++        &trial_risk,
++        &witnesses,
++    );
++    assert_frozen(&control);
++    assert_frozen(&trial);
++    assert_read_only(
++        &control,
++        &trial,
++        &control_escape,
++        &trial_escape,
++        &control_risk,
++        &trial_risk,
++    );
++    assert_proofs(&witnesses);
++}
++
++fn assert_proofs(witnesses: &[Map37FrontierPlantProbeWitness]) {
++    use Direction::{East, North, South};
++    use Map37FrontierPlantAttemptKind as Kind;
++    use Map37FrontierPlantAttemptOutcome as Outcome;
++
++    assert_eq!(witnesses.len(), 2);
++    for (proof, (execution, heading, ordinary, before, charged, candidate_cost, turn)) in
++        witnesses.iter().zip([
++            (2_260, North, South, 27_653, 28_287, 25_418, 60),
++            (2_263, South, North, 27_679, 28_097, 25_228, 57),
++        ])
++    {
++        assert_eq!(proof.execution_tick, Tick(execution));
++        assert_eq!(proof.heading, heading);
++        assert_eq!(proof.ordinary_selected.unwrap().root, Some(ordinary));
++        assert_eq!(
++            (proof.bomb_range, proof.bomb_capacity, proof.live_bomb_count),
++            (3, 2, 0)
++        );
++        assert_eq!(
++            proof.result,
++            Map37FrontierPlantProbeResult::CandidateCompleted
++        );
++        assert_eq!(proof.ordinary_work_before, before);
++        assert_eq!(proof.ordinary_work_remaining, 65_536 - before);
++        assert_eq!(proof.probe_work_spent, charged);
++        assert_eq!(proof.candidate_proof_cost, candidate_cost);
++        assert!(proof.candidate_fits_ordinary_remaining);
++        assert_eq!(proof.attempts.len(), 4);
++        let attempts = &proof.attempts;
++        assert_eq!(attempts[0].kind, Kind::OrdinaryEastStraight);
++        assert_eq!(attempts[0].rejection, Some("modeled_damage"));
++        assert_eq!(attempts[1].kind, Kind::OrdinaryEastImmediateBend);
++        assert_eq!(attempts[1].outcome, Outcome::NotGenerated);
++        for (attempt, (kind, direction, switch, end)) in attempts[2..].iter().zip([
++            (Kind::BoardLaterTurnEast, North, turn, turn + 60),
++            (Kind::BoardFullFootprintEast, East, 81, 81),
++        ]) {
++            assert_eq!(attempt.kind, kind);
++            assert_eq!(attempt.outcome, Outcome::Completed);
++            assert_eq!(attempt.completed_branches, 4);
++            assert_eq!(attempt.minimum_demolition, Some(1));
++            assert!(attempt.continuation_bound);
++            let program = attempt.program.unwrap();
++            assert_eq!(
++                (
++                    program.root,
++                    program.turn,
++                    program.switch_offset,
++                    program.end_offset
++                ),
++                (East, direction, switch, end)
++            );
++        }
++    }
++}
++
++fn combined(
++    case: LeagueCase,
++) -> (
++    (Captured, StraightPlantEscapeSummary),
++    RivalTurnGuardSummary,
++) {
++    with_early_lethal_rival_turn_plant_guard(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    })
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map37-seat-two-reactive-frontier-plant",
++        arena_seed: 37,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++    }
++}
++
++fn assert_frozen(captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.physical_subset_fingerprint, FINGERPRINT);
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(captured.report.running_updates, UPDATES);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(|command| command.admission_recorded())
++    );
++}
++
++fn assert_read_only(
++    control: &Captured,
++    trial: &Captured,
++    control_escape: &StraightPlantEscapeSummary,
++    trial_escape: &StraightPlantEscapeSummary,
++    control_risk: &RivalTurnGuardSummary,
++    trial_risk: &RivalTurnGuardSummary,
++) {
++    assert_eq!(trial.native.inputs, control.native.inputs);
++    assert_eq!(trial.native.steps, control.native.steps);
++    assert_eq!(
++        serde_json::to_value(&trial.commands).unwrap(),
++        serde_json::to_value(&control.commands).unwrap()
++    );
++    assert_eq!(controller_work(trial), controller_work(control));
++    assert_eq!(format!("{trial_escape:?}"), format!("{control_escape:?}"));
++    assert_eq!(format!("{trial_risk:?}"), format!("{control_risk:?}"));
++    assert_eq!(
++        trial.breach.as_ref().map(projection::breach),
++        control.breach.as_ref().map(projection::breach)
++    );
++    assert_eq!(
++        format!("{:?}", trial.junction),
++        format!("{:?}", control.junction)
++    );
++}
++
++fn emit(
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    escape: &StraightPlantEscapeSummary,
++    risk: &RivalTurnGuardSummary,
++    witnesses: &[Map37FrontierPlantProbeWitness],
++) {
++    println!(
++        "GRENADIERS_CPU_MAP37_FRONTIER_PLANT_{label}={}",
++        json!({
++            "identity": {"map": 37, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "witnesses": witnesses.iter().map(witness).collect::<Vec<_>>(),
++            "phases": evidence::phases(captured),
++            "escape": format!("{escape:?}"),
++            "risk": format!("{risk:?}"),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": controller_work(captured),
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[1].finite_wait_metrics,
++        })
++    );
++}
++
++fn witness(value: &Map37FrontierPlantProbeWitness) -> Value {
++    json!({
++        "execution": value.execution_tick.0,
++        "position": [value.position.x, value.position.y],
++        "heading": format!("{:?}", value.heading),
++        "objectiveTarget": [value.objective_target.column, value.objective_target.row],
++        "ownSpeed": format!("{:?}", value.own_speed),
++        "bombRange": value.bomb_range,
++        "bombCapacity": value.bomb_capacity,
++        "liveBombCount": value.live_bomb_count,
++        "ordinaryWorkBefore": value.ordinary_work_before,
++        "ordinaryWorkRemaining": value.ordinary_work_remaining,
++        "probeWorkSpent": value.probe_work_spent,
++        "candidateProofCost": value.candidate_proof_cost,
++        "candidateFitsOrdinaryRemaining": value.candidate_fits_ordinary_remaining,
++        "result": format!("{:?}", value.result),
++        "ordinarySelected": value.ordinary_selected.map(|selected| format!("{selected:?}")),
++        "attempts": format!("{:#?}", value.attempts),
++        "fallback": format!("{:?}", value.fallback),
++        "debug": format!("{value:#?}"),
++    })
++}
++
++fn controller_work(captured: &Captured) -> u64 {
++    captured.report.sides[1]
++        .controller_work
++        .expect("Seat Two Search controller work")
++}

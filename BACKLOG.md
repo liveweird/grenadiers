@@ -40,8 +40,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     five distinct development losses. The [Map 11 planning basis](docs/history/cpu-map11-hard70-incoming-basis-2026-12-14.md)
     shows both Hard70 losses start with a short East lease into the incoming blast
     column. The [full-fuse route probe](docs/history/cpu-map11-hard70-refuge-route-2026-12-14.md)
-    finds no completed route within the tested assumptions and limits. Inspect the
-    ordinary steering target and short West pulse before changing Hard70's choices.
+    finds no completed route within the tested assumptions and limits. The
+    [pulse audit](docs/history/cpu-map11-hard70-pulse-audit-2026-12-14.md)
+    confirms West is already certified. A Bomb Capacity pickup blocks the western
+    refuge in ordinary steering. Check passive-upgrade traversal through native
+    pulse admission.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

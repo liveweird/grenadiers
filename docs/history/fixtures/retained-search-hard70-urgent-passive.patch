@@ -1,0 +1,943 @@
+--- a/core/src/cpu/experimental/hard70_passive_pickup_refuge.rs
++++ b/core/src/cpu/experimental/hard70_passive_pickup_refuge.rs
+@@ -21,0 +22 @@
++    pub selected_urgent_refuges: u64,
+@@ -22,0 +24,7 @@
++    pub first_selected_urgent_cell: Option<CellId>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ScopeMode {
++    Broad,
++    Urgent,
+@@ -26,0 +35 @@
++    mode: ScopeMode,
+@@ -27,0 +37 @@
++    urgent_cell: Option<CellId>,
+@@ -47 +57 @@
+-    with_scope(focal_seat, None, operation)
++    with_scope(focal_seat, ScopeMode::Broad, None, operation)
+@@ -55 +65,26 @@
+-    with_scope(focal_seat, Some(observed_cutoff), operation)
++    with_scope(
++        focal_seat,
++        ScopeMode::Broad,
++        Some(observed_cutoff),
++        operation,
++    )
++}
++
++pub fn with_hard70_urgent_passive_pickup_refuge<T>(
++    focal_seat: SeatId,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70PassivePickupRefugeSummary) {
++    with_scope(focal_seat, ScopeMode::Urgent, None, operation)
++}
++
++pub fn with_hard70_urgent_passive_pickup_refuge_from_tick<T>(
++    focal_seat: SeatId,
++    observed_cutoff: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70PassivePickupRefugeSummary) {
++    with_scope(
++        focal_seat,
++        ScopeMode::Urgent,
++        Some(observed_cutoff),
++        operation,
++    )
+@@ -59,0 +95 @@
++    mode: ScopeMode,
+@@ -68,0 +105 @@
++                    mode,
+@@ -69,0 +107 @@
++                    urgent_cell: None,
+@@ -157 +195,13 @@
+-pub(crate) fn allows_pulse(observation: &Observation, request: PulseRequest) -> bool {
++pub(crate) fn reset_urgent_refuge(observation: &Observation) {
++    STATE.with(|state| {
++        if let Some(state) = state
++            .borrow_mut()
++            .as_mut()
++            .filter(|state| state.active && observation.parts().recipient == state.focal_seat)
++        {
++            state.urgent_cell = None;
++        }
++    });
++}
++
++pub(crate) fn select_urgent_refuge(observation: &Observation, cell: Option<CellId>) {
+@@ -164 +214,24 @@
+-            return false;
++            return;
++        };
++        if state.mode == ScopeMode::Urgent {
++            state.urgent_cell = cell;
++            if let Some(cell) = cell {
++                state.summary.selected_urgent_refuges =
++                    state.summary.selected_urgent_refuges.saturating_add(1);
++                state.summary.first_selected_urgent_cell.get_or_insert(cell);
++            }
++        }
++    });
++}
++
++pub(crate) fn pulse_pickup_cell(
++    observation: &Observation,
++    request: PulseRequest,
++) -> Option<Option<CellId>> {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state
++            .as_mut()
++            .filter(|state| state.active && observation.parts().recipient == state.focal_seat)
++        else {
++            return None;
+@@ -168 +241,8 @@
+-        if allowed {
++        if !allowed {
++            return None;
++        }
++        let allowance = match state.mode {
++            ScopeMode::Broad => Some(None),
++            ScopeMode::Urgent => state.urgent_cell.map(Some),
++        };
++        if allowance.is_some() {
+@@ -171 +251 @@
+-        allowed
++        allowance
+@@ -172,0 +253,4 @@
++}
++
++pub(crate) fn allows_pulse(observation: &Observation, request: PulseRequest) -> bool {
++    pulse_pickup_cell(observation, request).is_some()
+@@ -180,86 +264,2 @@
+-mod tests {
+-    use super::*;
+-    use crate::cpu::{ObservedEnvironment, ObservedPickup};
+-    use crate::game::{Direction, StormCloudConfig};
+-
+-    fn observation(kind: PickupKind) -> Observation {
+-        let mut parts = crate::cpu::routing::tests::observation(
+-            Vec::new(),
+-            vec![ObservedPickup {
+-                cell: CellId::new(3, 1),
+-                kind,
+-            }],
+-        )
+-        .into_parts();
+-        parts.rules.version = 10;
+-        let environment = ObservedEnvironment::new(
+-            StormCloudConfig::Disabled,
+-            None,
+-            vec![Some(0); parts.actors.len()],
+-        );
+-        Observation::new_rules_v10(parts, environment, None, None).unwrap()
+-    }
+-
+-    #[test]
+-    fn only_passive_basic_upgrades_are_admitted_in_an_eligible_context() {
+-        for (kind, expected) in [
+-            (PickupKind::BombCapacity, true),
+-            (PickupKind::BlastRange, true),
+-            (PickupKind::MovementSpeed, false),
+-            (PickupKind::ReverseControls, false),
+-        ] {
+-            let observed = observation(kind);
+-            let ((allowed, pulse), summary) =
+-                with_hard70_passive_pickup_refuge(SeatId::Two, || {
+-                    let _guard = planner_context(&observed, false);
+-                    let allowed = allows_refuge_pickup(&observed, CellId::new(3, 1), kind);
+-                    let mut request = crate::cpu::routing::tests::request(
+-                        crate::cpu::MovementIntent::Direction(Direction::West),
+-                        3,
+-                    );
+-                    request.mode = RouteMode::AllowStationaryAssumptions;
+-                    (allowed, allows_pulse(&observed, request))
+-                });
+-            assert_eq!(allowed, expected, "{kind:?}");
+-            assert!(pulse);
+-            assert_eq!(summary.eligible_planners, 1);
+-        }
+-    }
+-
+-    #[test]
+-    fn default_wrong_seat_origin_cutoff_and_nonconditional_pulses_decline() {
+-        let observed = observation(PickupKind::BombCapacity);
+-        assert!(!allows_refuge_pickup(
+-            &observed,
+-            CellId::new(3, 1),
+-            PickupKind::BombCapacity
+-        ));
+-        for (seat, origin, cutoff) in [
+-            (SeatId::One, false, Tick(0)),
+-            (SeatId::Two, true, Tick(0)),
+-            (SeatId::Two, false, Tick(1)),
+-        ] {
+-            let (_, summary) = with_hard70_passive_pickup_refuge_from_tick(seat, cutoff, || {
+-                let _guard = planner_context(&observed, origin);
+-                assert!(!allows_refuge_pickup(
+-                    &observed,
+-                    CellId::new(3, 1),
+-                    PickupKind::BombCapacity
+-                ));
+-            });
+-            assert_eq!(summary.eligible_planners, 0);
+-        }
+-        let (_, _) = with_hard70_passive_pickup_refuge(SeatId::Two, || {
+-            let _guard = planner_context(&observed, false);
+-            let certified = crate::cpu::routing::tests::request(
+-                crate::cpu::MovementIntent::Direction(Direction::West),
+-                3,
+-            );
+-            assert!(!allows_pulse(&observed, certified));
+-            let mut too_long = certified;
+-            too_long.mode = RouteMode::AllowStationaryAssumptions;
+-            too_long.hold_ticks = 4;
+-            assert!(!allows_pulse(&observed, too_long));
+-        });
+-    }
+-}
++#[path = "hard70_passive_pickup_refuge_tests.rs"]
++mod tests;
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_passive_pickup_refuge_tests.rs
+@@ -0,0 +1,96 @@
++use super::*;
++use crate::cpu::{MovementIntent, ObservedEnvironment, ObservedPickup};
++use crate::game::{Direction, StormCloudConfig};
++
++fn observation(kind: PickupKind) -> Observation {
++    let mut parts = crate::cpu::routing::tests::observation(
++        Vec::new(),
++        vec![ObservedPickup {
++            cell: CellId::new(3, 1),
++            kind,
++        }],
++    )
++    .into_parts();
++    parts.rules.version = 10;
++    let environment = ObservedEnvironment::new(
++        StormCloudConfig::Disabled,
++        None,
++        vec![Some(0); parts.actors.len()],
++    );
++    Observation::new_rules_v10(parts, environment, None, None).unwrap()
++}
++
++fn request() -> PulseRequest {
++    let mut request =
++        crate::cpu::routing::tests::request(MovementIntent::Direction(Direction::West), 3);
++    request.mode = RouteMode::AllowStationaryAssumptions;
++    request
++}
++
++#[test]
++fn broad_scope_still_allows_passive_basic_pickups() {
++    for (kind, expected) in [
++        (PickupKind::BombCapacity, true),
++        (PickupKind::BlastRange, true),
++        (PickupKind::MovementSpeed, false),
++        (PickupKind::ReverseControls, false),
++    ] {
++        let observed = observation(kind);
++        let ((allowed, pulse), summary) = with_hard70_passive_pickup_refuge(SeatId::Two, || {
++            let _guard = planner_context(&observed, false);
++            let allowed = allows_refuge_pickup(&observed, CellId::new(3, 1), kind);
++            (allowed, pulse_pickup_cell(&observed, request()))
++        });
++        assert_eq!(allowed, expected, "{kind:?}");
++        assert_eq!(pulse, Some(None));
++        assert_eq!(summary.eligible_planners, 1);
++    }
++}
++
++#[test]
++fn urgent_scope_requires_a_selected_refuge_cell() {
++    let observed = observation(PickupKind::BombCapacity);
++    let ((before, selected, reset), summary) =
++        with_hard70_urgent_passive_pickup_refuge(SeatId::Two, || {
++            let _guard = planner_context(&observed, false);
++            let before = pulse_pickup_cell(&observed, request());
++            select_urgent_refuge(&observed, Some(CellId::new(3, 1)));
++            let selected = pulse_pickup_cell(&observed, request());
++            reset_urgent_refuge(&observed);
++            let reset = pulse_pickup_cell(&observed, request());
++            (before, selected, reset)
++        });
++    assert_eq!(before, None);
++    assert_eq!(selected, Some(Some(CellId::new(3, 1))));
++    assert_eq!(reset, None);
++    assert_eq!(summary.selected_urgent_refuges, 1);
++    assert_eq!(summary.relaxed_pulses, 1);
++}
++
++#[test]
++fn wrong_seat_origin_cutoff_and_nonconditional_pulses_decline() {
++    let observed = observation(PickupKind::BombCapacity);
++    for (seat, origin, cutoff) in [
++        (SeatId::One, false, Tick(0)),
++        (SeatId::Two, true, Tick(0)),
++        (SeatId::Two, false, Tick(1)),
++    ] {
++        let (_, summary) = with_hard70_urgent_passive_pickup_refuge_from_tick(seat, cutoff, || {
++            let _guard = planner_context(&observed, origin);
++            select_urgent_refuge(&observed, Some(CellId::new(3, 1)));
++            assert_eq!(pulse_pickup_cell(&observed, request()), None);
++        });
++        assert_eq!(summary.eligible_planners, 0);
++        assert_eq!(summary.relaxed_pulses, 0);
++    }
++    let (_, _) = with_hard70_urgent_passive_pickup_refuge(SeatId::Two, || {
++        let _guard = planner_context(&observed, false);
++        select_urgent_refuge(&observed, Some(CellId::new(3, 1)));
++        let certified =
++            crate::cpu::routing::tests::request(MovementIntent::Direction(Direction::West), 3);
++        assert_eq!(pulse_pickup_cell(&observed, certified), None);
++        let mut too_long = request();
++        too_long.hold_ticks = 4;
++        assert_eq!(pulse_pickup_cell(&observed, too_long), None);
++    });
++}
+--- a/core/src/cpu/routing/pickup_pulse.rs
++++ b/core/src/cpu/routing/pickup_pulse.rs
+@@ -2,0 +3,2 @@
++#[cfg(feature = "cpu-experiments")]
++use crate::game::CellId;
+@@ -9,0 +12 @@
++    #[cfg(feature = "cpu-experiments")]
+@@ -10,0 +14,2 @@
++    #[cfg(feature = "cpu-experiments")]
++    AllowPassiveBasicAt(CellId),
+--- a/core/src/cpu/routing/pulse.rs
++++ b/core/src/cpu/routing/pulse.rs
+@@ -215,0 +216 @@
++                #[cfg(feature = "cpu-experiments")]
+@@ -217 +218,13 @@
+-                    super::pulse_support::reject_non_passive_basic_pickups(observation, &segments)?
++                    super::pulse_support::reject_non_passive_basic_pickups(
++                        observation,
++                        &segments,
++                        None,
++                    )?
++                }
++                #[cfg(feature = "cpu-experiments")]
++                PickupSafety::AllowPassiveBasicAt(cell) => {
++                    super::pulse_support::reject_non_passive_basic_pickups(
++                        observation,
++                        &segments,
++                        Some(cell),
++                    )?
+--- a/core/src/cpu/routing/pulse_support.rs
++++ b/core/src/cpu/routing/pulse_support.rs
+@@ -65,0 +66 @@
++        #[cfg(feature = "cpu-experiments")]
+@@ -67 +68,5 @@
+-            reject_non_passive_basic_pickups(context.observation, &segment)?
++            reject_non_passive_basic_pickups(context.observation, &segment, None)?
++        }
++        #[cfg(feature = "cpu-experiments")]
++        PickupSafety::AllowPassiveBasicAt(cell) => {
++            reject_non_passive_basic_pickups(context.observation, &segment, Some(cell))?
+@@ -127,3 +132,4 @@
+-) -> Result<(), RouteFailure> {
+-    if observation.parts().pickups.iter().any(|pickup| {
+-        !matches!(
++    allowed_cell: Option<crate::game::CellId>,
++) -> Result<(), RouteFailure> {
++    if observation.parts().pickups.iter().any(|pickup| {
++        let allowed = matches!(
+@@ -132,3 +138,5 @@
+-        ) && segments
+-            .iter()
+-            .any(|segment| segment.overlaps_cell(pickup.cell))
++        ) && allowed_cell.is_none_or(|cell| pickup.cell == cell);
++        !allowed
++            && segments
++                .iter()
++                .any(|segment| segment.overlaps_cell(pickup.cell))
+--- a/core/src/cpu/routing/respawn_pulse.rs
++++ b/core/src/cpu/routing/respawn_pulse.rs
+@@ -37 +37 @@
+-        if crate::cpu::experimental::hard70_passive_pickup_refuge::allows_pulse(
++        match crate::cpu::experimental::hard70_passive_pickup_refuge::pulse_pickup_cell(
+@@ -41,3 +41,3 @@
+-            super::pickup_pulse::PickupSafety::AllowPassiveBasic
+-        } else {
+-            super::pickup_pulse::PickupSafety::Reject
++            Some(None) => super::pickup_pulse::PickupSafety::AllowPassiveBasic,
++            Some(Some(cell)) => super::pickup_pulse::PickupSafety::AllowPassiveBasicAt(cell),
++            None => super::pickup_pulse::PickupSafety::Reject,
+@@ -116,0 +117,33 @@
++    fn certify_urgent(
++        kind: PickupKind,
++        selected: CellId,
++    ) -> Result<super::super::PulseLease, RouteFailure> {
++        let observed = observed(kind);
++        let key = crate::cpu::MemoryKey {
++            world: observed.parts().world,
++            cpu_seat: observed.parts().recipient,
++        };
++        let forecast = forecast(
++            &observed,
++            &ObservedHazardMemory::new(key),
++            None,
++            ForecastLimits::default(),
++            &mut WorkBudget::new(65_536),
++        )
++        .unwrap();
++        crate::cpu::experimental::with_hard70_urgent_passive_pickup_refuge(SeatId::Two, || {
++            let _guard = crate::cpu::experimental::hard70_passive_pickup_refuge::planner_context(
++                &observed, false,
++            );
++            crate::cpu::experimental::hard70_passive_pickup_refuge::select_urgent_refuge(
++                &observed,
++                Some(selected),
++            );
++            let mut request =
++                crate::cpu::routing::tests::request(MovementIntent::Direction(Direction::East), 3);
++            request.mode = super::super::RouteMode::AllowStationaryAssumptions;
++            certify_respawn_pulse(&observed, &forecast, request, &mut WorkBudget::new(65_536))
++        })
++        .0
++    }
++
+@@ -128,0 +162,13 @@
++
++    #[test]
++    fn urgent_refuge_relaxes_only_the_selected_passive_cell() {
++        assert!(certify_urgent(PickupKind::BombCapacity, CellId::new(3, 1)).is_ok());
++        assert_eq!(
++            certify_urgent(PickupKind::BombCapacity, CellId::new(4, 1)),
++            Err(RouteFailure::Unsupported)
++        );
++        assert_eq!(
++            certify_urgent(PickupKind::MovementSpeed, CellId::new(3, 1)),
++            Err(RouteFailure::Unsupported)
++        );
++    }
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -64,0 +65,3 @@
++mod steering_refuge;
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod steering_urgent_passive_tests;
+--- a/core/src/cpu/survival/passive_pickup_refuge.rs
++++ b/core/src/cpu/survival/passive_pickup_refuge.rs
+@@ -3,8 +2,0 @@
+-
+-pub(super) fn blocked(observation: &Observation, cell: CellId) -> bool {
+-    observation
+-        .parts()
+-        .pickups
+-        .iter()
+-        .any(|pickup| pickup.cell == cell && !allowed(observation, cell, pickup.kind))
+-}
+--- a/core/src/cpu/survival/steering.rs
++++ b/core/src/cpu/survival/steering.rs
+@@ -1 +1 @@
+-use std::collections::{BTreeSet, VecDeque};
++use std::collections::BTreeSet;
+@@ -7 +7 @@
+-use crate::game::{CellId, Direction, Position, Terrain};
++use crate::game::{CellId, Direction, Position};
+@@ -63,0 +64,2 @@
++    crate::cpu::experimental::hard70_passive_pickup_refuge::reset_urgent_refuge(observation);
++    #[cfg(feature = "cpu-experiments")]
+@@ -130 +132 @@
+-    if centered_root_safe && traversable(observation, current) {
++    if centered_root_safe && super::steering_refuge::traversable(observation, current).is_some() {
+@@ -142 +144 @@
+-    refuge_step(observation, forecast, current, &occupied, work)
++    super::steering_refuge::refuge_step(observation, forecast, current, &occupied, true, work)
+@@ -168,55 +170 @@
+-    refuge_step(observation, forecast, origin, &occupied, work)
+-}
+-
+-fn refuge_step(
+-    observation: &Observation,
+-    forecast: &HazardForecast,
+-    root: CellId,
+-    occupied: &BTreeSet<CellId>,
+-    work: &mut WorkBudget,
+-) -> Option<CellId> {
+-    let mut queue = VecDeque::from([(root, root)]);
+-    let mut visited = BTreeSet::from([root]);
+-    while let Some((cell, first)) = queue.pop_front() {
+-        work.try_take(1).ok()?;
+-        let reached = cell != root && forecast.cell(cell)?.lethal.is_empty();
+-        if reached {
+-            return Some(first);
+-        }
+-        for next in adjacent(cell) {
+-            work.try_take(1).ok()?;
+-            if visited.insert(next) && !occupied.contains(&next) && traversable(observation, next) {
+-                queue.push_back((next, if cell == root { next } else { first }));
+-            }
+-        }
+-    }
+-    None
+-}
+-
+-fn adjacent(cell: CellId) -> impl Iterator<Item = CellId> {
+-    [(0, -1), (1, 0), (0, 1), (-1, 0)]
+-        .into_iter()
+-        .filter_map(move |(dc, dr)| {
+-            Some(CellId::new(
+-                u16::try_from(i32::from(cell.column) + dc).ok()?,
+-                u16::try_from(i32::from(cell.row) + dr).ok()?,
+-            ))
+-        })
+-}
+-
+-fn traversable(observation: &Observation, cell: CellId) -> bool {
+-    let parts = observation.parts();
+-    if cell.column >= parts.arena.width || cell.row >= parts.arena.height {
+-        return false;
+-    }
+-    let index = usize::from(cell.row) * usize::from(parts.arena.width) + usize::from(cell.column);
+-    parts.arena.terrain.get(index) == Some(&Terrain::Floor)
+-        && (crate::cpu::capabilities::can_pass_known_soft_blocks(observation)
+-            || !parts.arena.blocks.contains(&cell))
+-        && !parts.oil.iter().any(|oil| oil.cell == cell)
+-        && !super::passive_pickup_refuge::blocked(observation, cell)
+-        && !observation.spike_pits().is_some_and(|pits| {
+-            pits.pits()
+-                .iter()
+-                .any(|pit| pit.cell == cell && pit.phase != crate::game::SpikePitPhase::Idle)
+-        })
++    super::steering_refuge::refuge_step(observation, forecast, origin, &occupied, false, work)
+--- /dev/null
++++ b/core/src/cpu/survival/steering_refuge.rs
+@@ -0,0 +1,86 @@
++use std::collections::{BTreeSet, VecDeque};
++
++use crate::cpu::forecast::HazardForecast;
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{CellId, Terrain};
++
++pub(super) fn refuge_step(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    root: CellId,
++    occupied: &BTreeSet<CellId>,
++    arm_urgent: bool,
++    work: &mut WorkBudget,
++) -> Option<CellId> {
++    let mut queue = VecDeque::from([(root, root, None)]);
++    let mut visited = BTreeSet::from([root]);
++    while let Some((cell, first, first_passive)) = queue.pop_front() {
++        work.try_take(1).ok()?;
++        let reached = cell != root && forecast.cell(cell)?.lethal.is_empty();
++        if reached {
++            #[cfg(feature = "cpu-experiments")]
++            if arm_urgent {
++                crate::cpu::experimental::hard70_passive_pickup_refuge::select_urgent_refuge(
++                    observation,
++                    first_passive,
++                );
++            }
++            #[cfg(not(feature = "cpu-experiments"))]
++            let _ = arm_urgent;
++            return Some(first);
++        }
++        for next in adjacent(cell) {
++            work.try_take(1).ok()?;
++            if visited.insert(next)
++                && !occupied.contains(&next)
++                && let Some(passive) = traversable(observation, next)
++            {
++                queue.push_back((
++                    next,
++                    if cell == root { next } else { first },
++                    first_passive.or(passive),
++                ));
++            }
++        }
++    }
++    None
++}
++
++fn adjacent(cell: CellId) -> impl Iterator<Item = CellId> {
++    [(0, -1), (1, 0), (0, 1), (-1, 0)]
++        .into_iter()
++        .filter_map(move |(dc, dr)| {
++            Some(CellId::new(
++                u16::try_from(i32::from(cell.column) + dc).ok()?,
++                u16::try_from(i32::from(cell.row) + dr).ok()?,
++            ))
++        })
++}
++
++pub(super) fn traversable(observation: &Observation, cell: CellId) -> Option<Option<CellId>> {
++    let parts = observation.parts();
++    if cell.column >= parts.arena.width || cell.row >= parts.arena.height {
++        return None;
++    }
++    let index = usize::from(cell.row) * usize::from(parts.arena.width) + usize::from(cell.column);
++    let static_clear = parts.arena.terrain.get(index) == Some(&Terrain::Floor)
++        && (crate::cpu::capabilities::can_pass_known_soft_blocks(observation)
++            || !parts.arena.blocks.contains(&cell))
++        && !parts.oil.iter().any(|oil| oil.cell == cell)
++        && !observation.spike_pits().is_some_and(|pits| {
++            pits.pits()
++                .iter()
++                .any(|pit| pit.cell == cell && pit.phase != crate::game::SpikePitPhase::Idle)
++        });
++    if !static_clear {
++        return None;
++    }
++    let mut passive = None;
++    for pickup in parts.pickups.iter().filter(|pickup| pickup.cell == cell) {
++        if !super::passive_pickup_refuge::allowed(observation, cell, pickup.kind) {
++            return None;
++        }
++        passive = Some(cell);
++    }
++    Some(passive)
++}
+--- /dev/null
++++ b/core/src/cpu/survival/steering_urgent_passive_tests.rs
+@@ -0,0 +1,141 @@
++use crate::cpu::experimental::hard70_passive_pickup_refuge::{
++    planner_context, pulse_pickup_cell, with_hard70_urgent_passive_pickup_refuge,
++};
++use crate::cpu::policy::{ControlPlan, UtilityMemory};
++use crate::cpu::{
++    MovementIntent, Observation, ObservedEnvironment, ObservedFlame, ObservedPickup, WorkBudget,
++};
++use crate::game::{CellId, Direction, PickupKind, SeatId, StormCloudConfig};
++
++use super::steering::{RefugeGuidance, origin_target, target};
++
++const PICKUP: CellId = CellId::new(3, 1);
++
++fn observation(threatened: bool) -> Observation {
++    let flames = threatened.then_some(ObservedFlame {
++        cell: CellId::new(2, 1),
++        remaining_ticks: 20,
++    });
++    let mut parts = crate::cpu::routing::tests::observation(
++        flames.into_iter().collect(),
++        vec![ObservedPickup {
++            cell: PICKUP,
++            kind: PickupKind::BombCapacity,
++        }],
++    )
++    .into_parts();
++    parts.rules.version = 10;
++    let actors = parts.actors.len();
++    Observation::new_rules_v10(
++        parts,
++        ObservedEnvironment::new(StormCloudConfig::Disabled, None, vec![Some(0); actors]),
++        None,
++        None,
++    )
++    .unwrap()
++}
++
++fn request() -> crate::cpu::routing::PulseRequest {
++    let mut request =
++        crate::cpu::routing::tests::request(MovementIntent::Direction(Direction::East), 3);
++    request.mode = crate::cpu::routing::RouteMode::AllowStationaryAssumptions;
++    request
++}
++
++#[test]
++fn threatened_selected_refuge_arms_only_its_passive_cell() {
++    let observed = observation(true);
++    let forecast = crate::cpu::routing::tests::forecast_for(&observed);
++    let key = crate::cpu::routing::tests::key();
++    let ordinary = ControlPlan::stop(UtilityMemory::new(key));
++    let ((selected, allowance), summary) =
++        with_hard70_urgent_passive_pickup_refuge(SeatId::Two, || {
++            let _context = planner_context(&observed, false);
++            let selected = target(
++                &observed,
++                &forecast,
++                &ordinary,
++                RefugeGuidance::default(),
++                &mut WorkBudget::new(65_536),
++            );
++            (selected, pulse_pickup_cell(&observed, request()))
++        });
++    assert_eq!(selected, Some(PICKUP));
++    assert_eq!(allowance, Some(Some(PICKUP)));
++    assert_eq!(summary.first_selected_urgent_cell, Some(PICKUP));
++}
++
++#[test]
++fn quiet_and_origin_guidance_leave_urgent_pulse_unarmed() {
++    for (observed, origin) in [(observation(false), false), (observation(true), true)] {
++        let forecast = crate::cpu::routing::tests::forecast_for(&observed);
++        let ordinary = ControlPlan::stop(UtilityMemory::new(crate::cpu::routing::tests::key()));
++        let (allowance, summary) = with_hard70_urgent_passive_pickup_refuge(SeatId::Two, || {
++            let _context = planner_context(&observed, false);
++            if origin {
++                let _ = origin_target(
++                    &observed,
++                    &forecast,
++                    CellId::new(2, 1),
++                    &mut WorkBudget::new(65_536),
++                );
++            } else {
++                let _ = target(
++                    &observed,
++                    &forecast,
++                    &ordinary,
++                    RefugeGuidance::default(),
++                    &mut WorkBudget::new(65_536),
++                );
++            }
++            pulse_pickup_cell(&observed, request())
++        });
++        assert_eq!(allowance, None);
++        assert_eq!(summary.selected_urgent_refuges, 0);
++        assert_eq!(summary.relaxed_pulses, 0);
++    }
++}
++
++#[test]
++fn later_target_call_and_work_exhaustion_clear_the_selected_cell() {
++    let threatened = observation(true);
++    let quiet = observation(false);
++    let threatened_forecast = crate::cpu::routing::tests::forecast_for(&threatened);
++    let quiet_forecast = crate::cpu::routing::tests::forecast_for(&quiet);
++    let ordinary = ControlPlan::stop(UtilityMemory::new(crate::cpu::routing::tests::key()));
++    let (_, summary) = with_hard70_urgent_passive_pickup_refuge(SeatId::Two, || {
++        let _context = planner_context(&threatened, false);
++        assert_eq!(
++            target(
++                &threatened,
++                &threatened_forecast,
++                &ordinary,
++                RefugeGuidance::default(),
++                &mut WorkBudget::new(65_536),
++            ),
++            Some(PICKUP)
++        );
++        assert!(pulse_pickup_cell(&threatened, request()).is_some());
++        let _ = target(
++            &quiet,
++            &quiet_forecast,
++            &ordinary,
++            RefugeGuidance::default(),
++            &mut WorkBudget::new(65_536),
++        );
++        assert_eq!(pulse_pickup_cell(&quiet, request()), None);
++        assert_eq!(
++            target(
++                &threatened,
++                &threatened_forecast,
++                &ordinary,
++                RefugeGuidance::default(),
++                &mut WorkBudget::new(0),
++            ),
++            None
++        );
++        assert_eq!(pulse_pickup_cell(&threatened, request()), None);
++    });
++    assert_eq!(summary.selected_urgent_refuges, 1);
++    assert_eq!(summary.relaxed_pulses, 1);
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_refuge_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_refuge_development.rs
+@@ -2,0 +3 @@
++    with_hard70_urgent_passive_pickup_refuge,
+@@ -10 +11 @@
+-    ($(($name:ident, $seed:literal)),+ $(,)?) => {$ (
++    ($run:ident; $(($name:ident, $seed:literal)),+ $(,)?) => {$ (
+@@ -14 +15 @@
+-            move_progress_development_tests::run_map($seed, run_case);
++            move_progress_development_tests::run_map($seed, $run);
+@@ -19,0 +21 @@
++    run_case;
+@@ -29,0 +32,12 @@
++passive_refuge_map_test!(
++    run_urgent_case;
++    (selected_hard70_urgent_passive_development_map_11, 11),
++    (selected_hard70_urgent_passive_development_map_17, 17),
++    (selected_hard70_urgent_passive_development_map_23, 23),
++    (selected_hard70_urgent_passive_development_map_29, 29),
++    (selected_hard70_urgent_passive_development_map_31, 31),
++    (selected_hard70_urgent_passive_development_map_37, 37),
++    (selected_hard70_urgent_passive_development_map_41, 41),
++    (selected_hard70_urgent_passive_development_map_43, 43),
++);
++
+@@ -34,0 +49,16 @@
++    emit(report, scope, "broad");
++}
++
++fn run_urgent_case(source: LeagueCase) {
++    let case = authentic_hard70_case(source);
++    let (report, scope) = with_hard70_urgent_passive_pickup_refuge(case.focal_seat, || {
++        run(case, LEAGUE_UPDATE_CAP).expect("fixed authentic Hard70 urgent passive-refuge case")
++    });
++    assert_eq!(
++        scope.first_selected_urgent_cell.is_some(),
++        scope.selected_urgent_refuges > 0
++    );
++    emit(report, scope, "urgent");
++}
++
++fn emit(report: LeagueReport, scope: Hard70PassivePickupRefugeSummary, arm: &str) {
+@@ -40,0 +71 @@
++            "arm": arm,
+@@ -73,0 +105,2 @@
++                "selectedUrgentRefuges": scope.selected_urgent_refuges,
++                "firstSelectedUrgentCell": scope.first_selected_urgent_cell.map(|cell| [cell.column, cell.row]),
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_urgent_passive_tests.rs
+@@ -0,0 +1,125 @@
++use grenadiers_core::cpu::experimental::{
++    with_hard70_urgent_passive_pickup_refuge, with_hard70_urgent_passive_pickup_refuge_from_tick,
++};
++
++use super::{
++    CASES, CellId, Focal, LEAGUE_UPDATE_CAP, LeagueCase, ReferenceProfile, SeatId, assert_native,
++    assert_prefix, assert_saved, capture_native_basis, json, map41_survival_capture, project, run,
++};
++
++#[test]
++#[ignore = "opt-in narrow passive upgrade refuge through authentic Hard70 decisions"]
++fn selected_hard70_urgent_passive_map11_trial() {
++    for frozen in CASES {
++        let case = LeagueCase {
++            label: "map11-hard70-urgent-passive-refuge",
++            arena_seed: 11,
++            simulation_seed: 101,
++            focal_seed: 47,
++            reference_seed: 31,
++            focal: Focal::Hard70,
++            focal_seat: SeatId::One,
++            reference: frozen.reference,
++        };
++        let (control, baseline, basis) = capture_native_basis(case, frozen.incoming_placed_at);
++        let observed = basis.observation.parts().tick;
++        assert_native(&control);
++        assert_eq!(control.physical_subset_fingerprint, frozen.fingerprint);
++        assert_eq!(control.running_updates, frozen.running_updates);
++
++        for cutoff in [None, Some(observed)] {
++            let capture = || {
++                map41_survival_capture::capture_blocks(case.focal_seat, || {
++                    run(case, LEAGUE_UPDATE_CAP)
++                })
++            };
++            let ((trial, native), scope) = match cutoff {
++                Some(cutoff) => with_hard70_urgent_passive_pickup_refuge_from_tick(
++                    case.focal_seat,
++                    cutoff,
++                    capture,
++                ),
++                None => with_hard70_urgent_passive_pickup_refuge(case.focal_seat, capture),
++            };
++            let trial = trial.expect("narrow trial through authentic Hard70 owner");
++            println!(
++                "GRENADIERS_CPU_HARD70_URGENT_PASSIVE_MAP11={}",
++                json!({
++                    "opponent": trial.reference_identity,
++                    "cutoff": cutoff.map(|tick| tick.0),
++                    "observed": observed.0,
++                    "trial": project(&trial, &native, observed.0, Some(scope)),
++                }),
++            );
++            assert_native(&trial);
++            assert_prefix(&baseline, &native, observed.0);
++            assert_eq!(scope.first_selected_urgent_cell, Some(CellId::new(4, 1)));
++            assert_saved(&trial, &native, &basis, Some(frozen.reference));
++        }
++    }
++}
++
++#[test]
++#[ignore = "opt-in controls for ordinary pickup moves outside threatened refuge"]
++fn selected_hard70_urgent_passive_quiet_controls() {
++    for (arena, focal, reference, through, expected) in [
++        (
++            43,
++            SeatId::One,
++            ReferenceProfile::AggressiveReactive,
++            4917,
++            "2069609997676ea1",
++        ),
++        (
++            37,
++            SeatId::Two,
++            ReferenceProfile::Hard70,
++            5463,
++            "0dfbe884d06e94ee",
++        ),
++        (
++            11,
++            SeatId::Two,
++            ReferenceProfile::AggressiveReactive,
++            3354,
++            "b226b0a7f83665f0",
++        ),
++    ] {
++        let case = LeagueCase {
++            label: "hard70-urgent-passive-quiet-control",
++            arena_seed: arena,
++            simulation_seed: 101,
++            focal_seed: 47,
++            reference_seed: 31,
++            focal: Focal::Hard70,
++            focal_seat: focal,
++            reference,
++        };
++        let capture =
++            || map41_survival_capture::capture_blocks(focal, || run(case, LEAGUE_UPDATE_CAP));
++        let (control, baseline) = capture();
++        let ((trial, native), scope) = with_hard70_urgent_passive_pickup_refuge(focal, capture);
++        let control = control.expect("native control");
++        let trial = trial.expect("native narrow arm");
++        println!(
++            "GRENADIERS_CPU_HARD70_URGENT_PASSIVE_QUIET={}",
++            json!({
++                "arena": arena,
++                "seat": format!("{focal:?}"),
++                "reference": trial.reference_identity,
++                "through": through,
++                "control": control.physical_subset_fingerprint,
++                "trial": trial.physical_subset_fingerprint,
++                "controlResult": control.round_result,
++                "result": trial.round_result,
++                "scope": format!("{scope:?}"),
++            }),
++        );
++        assert_native(&control);
++        assert_native(&trial);
++        assert_eq!(control.physical_subset_fingerprint, expected);
++        assert_prefix(&baseline, &native, through + 1);
++        assert_eq!(trial.physical_subset_fingerprint, expected);
++        assert_eq!(trial.round_result, control.round_result);
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_passive_refuge_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_passive_refuge_tests.rs
+@@ -21,0 +22,3 @@
++
++#[path = "cpu_challenger_league_hard70_urgent_passive_tests.rs"]
++mod urgent_passive_tests;
+@@ -70 +73 @@
+-        assert_saved(report, native, &basis, frozen.reference);
++        assert_saved(report, native, &basis, Some(frozen.reference));
+@@ -87 +90 @@
+-    reference: ReferenceProfile,
++    pinned_reference: Option<ReferenceProfile>,
+@@ -89,6 +92,8 @@
+-    let expected = match reference {
+-        ReferenceProfile::Hard70 => "97f4eb4123afef81",
+-        ReferenceProfile::Standard62 => "04fe9f463680b3ac",
+-        _ => unreachable!("frozen cases use native references"),
+-    };
+-    assert_eq!(report.physical_subset_fingerprint, expected);
++    if let Some(reference) = pinned_reference {
++        let expected = match reference {
++            ReferenceProfile::Hard70 => "97f4eb4123afef81",
++            ReferenceProfile::Standard62 => "04fe9f463680b3ac",
++            _ => unreachable!("frozen cases use native references"),
++        };
++        assert_eq!(report.physical_subset_fingerprint, expected);
++    }

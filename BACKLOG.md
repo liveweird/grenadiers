@@ -53,6 +53,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     exercises all three bot seats with items and hazards enabled. All 24 pairs
     replay identically, with no qualifying pickup crossings. Separate urgent
     retreat from general pickup traversal and trace the live deaths and stalls.
+    The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
+    saves both Map 11 matchups and preserves every other Hard70 trajectory in the
+    96-case screen. Keep it experimental while testing the current default hazards.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

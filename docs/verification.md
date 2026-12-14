@@ -15,9 +15,26 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The canonical release record is [v1.3.82](releases.md#v1382--2026-12-12). The
-[pilot runner record](history/cpu-program12-runner-2026-12-12.md) contains fixture and preview
-evidence. The [v1.3.81 native integration record](history/cpu-native-integration-2026-12-12.md) retains the frozen
+The [v1.3.83 source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.83)
+tags `853b392064d35f2440724d2c1627642ecfbc3dba`. Its Git tree matches the tested
+candidate `de0cdfbf04bd4496fef82fbe4d0e42c8744b844e`. The promoted local Linux arm64
+image is `grenadiers-app:v1.3.83` with image ID
+`sha256:12bf87e72b0909862034a166ec4529846db705ef38f9c00e9888373daefb6d28`.
+
+- `scripts/gates.sh server-parallel` passed the 4,194,304 item configurations
+  in 32 partitions per profile in debug, release and instrumented coverage.
+  The configured 90% line floor passed. The separate [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49220508807/job/151420812316)
+  passed its debug and release unit tests and doctests.
+- The repository, web, static E2E, dependency security and strict Kubernetes schema
+  checks passed. The image passed the configured Trivy gate with zero fixable
+  HIGH or CRITICAL findings.
+- Isolated Compose passed all 28 real browser scenarios. Isolated OrbStack
+  Kubernetes passed both browser smokes. Both ran the same tested image and
+  passed health, readiness and a WebSocket upgrade.
+
+The [v1.3.82 pilot runner record](history/cpu-program12-runner-2026-12-12.md)
+contains fixture and preview evidence. The
+[v1.3.81 native integration record](history/cpu-native-integration-2026-12-12.md) retains the frozen
 scripted run and Linux preview acceptance. The [v1.3.80 builder refresh](history/rust-builder-refresh-2026-12-12.md)
 contains the builder and linkage evidence. The [v1.3.79 dependency refresh](history/dependency-refresh-2026-12-12.md)
 retains the full frontend and Rust checks. The earlier

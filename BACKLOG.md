@@ -37,7 +37,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     safe draws into wins, especially the six distinct Reactive matchups that Hard70 wins.
     The [authentic Hard70 terminal audit](docs/history/cpu-hard70-terminal-losses-2026-12-14.md)
     finds that one rival bomb detonates on the elimination update in four of its
-    five distinct development losses. Check the first visible fuse for viable exits.
+    five distinct development losses. The [Map 11 planning basis](docs/history/cpu-map11-hard70-incoming-basis-2026-12-14.md)
+    shows both Hard70 losses start with a short East lease into the incoming blast
+    column. Check a West route through both visible fuses.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

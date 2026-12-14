@@ -1,0 +1,486 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league.rs
+@@ -88,0 +89,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_league_map11_incoming_basis_tests.rs"]
++mod map11_incoming_basis_tests;
+@@ -145 +147,0 @@
+-
+@@ -147 +148,0 @@
+-
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_fixture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_fixture.rs
+@@ -174,0 +175 @@
++            super::super::map11_incoming_basis_tests::observe_planning_basis(basis);
+@@ -175,0 +177 @@
++        super::super::map11_incoming_basis_tests::observe_planned_job(&next);
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_incoming_basis_projection.rs
+@@ -0,0 +1,173 @@
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, ObservedActor, WorkBudget,
++        survival::{WORK_ALLOWANCE, plan_hard_opportunity_v70_with_origin},
++    },
++    game::{Position, Tick},
++};
++use serde_json::{Value, json};
++
++use super::BasisCapture;
++
++pub(super) fn basis_projection(capture: &BasisCapture) -> Value {
++    let parts = capture.observation.parts();
++    let actors = parts
++        .actors
++        .iter()
++        .map(|actor| match actor {
++            ObservedActor::Visible(actor) => json!({
++                "visibility": "visible",
++                "id": actor.id.0,
++                "seat": format!("{:?}", actor.seat),
++                "position": position(actor.position),
++                "heading": format!("{:?}", actor.heading),
++                "alive": actor.alive,
++                "bombCapacity": actor.bomb_capacity,
++                "bombRange": actor.bomb_range,
++                "liveBombCount": actor.live_bomb_count,
++                "voluntaryActionsFrozen": actor.voluntary_actions_frozen,
++            }),
++            ObservedActor::Hidden { id, seat, alive } => json!({
++                "visibility": "hidden",
++                "id": id.0,
++                "seat": format!("{seat:?}"),
++                "alive": alive,
++            }),
++        })
++        .collect::<Vec<_>>();
++    let bombs = match &parts.bombs {
++        BombKnowledge::Unavailable => json!("unavailable"),
++        BombKnowledge::Visible(bombs) => Value::Array(
++            bombs
++                .iter()
++                .map(|bomb| {
++                    json!({
++                        "id": bomb.id.0,
++                        "owner": bomb.owner.0,
++                        "placedAt": bomb.placed_at.0,
++                        "cell": [bomb.cell.column, bomb.cell.row],
++                        "range": bomb.range,
++                        "trigger": format!("{:?}", bomb.trigger),
++                        "blast": format!("{:?}", bomb.blast),
++                    })
++                })
++                .collect(),
++        ),
++    };
++    json!({
++        "tick": parts.tick.0,
++        "recipient": format!("{:?}", parts.recipient),
++        "rulesVersion": parts.rules.version,
++        "policy": format!("{:?}", capture.policy),
++        "settledStopTick": capture.settled_stop_tick.0,
++        "rngDraws": capture.rng.draws(),
++        "memory": format!("{:?}", capture.memory),
++        "hazardMemory": format!("{:?}", capture.hazard_memory),
++        "escapeOriginPresent": capture.escape_origin.is_some(),
++        "arena": {
++            "width": parts.arena.width,
++            "height": parts.arena.height,
++            "terrain": parts.arena.terrain.iter().map(|value| format!("{value:?}")).collect::<Vec<_>>(),
++            "blocks": parts.arena.blocks.iter().map(|cell| [cell.column, cell.row]).collect::<Vec<_>>(),
++        },
++        "actors": actors,
++        "bombs": bombs,
++        "flames": parts.flames.iter().map(|flame| json!({
++            "cell": [flame.cell.column, flame.cell.row],
++            "remainingTicks": flame.remaining_ticks,
++        })).collect::<Vec<_>>(),
++    })
++}
++
++pub(super) fn counterfactual_projection(capture: &BasisCapture) -> Value {
++    let original_rng_draws = capture.rng.draws();
++    let mut rng = capture.rng.clone();
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let planned = plan_hard_opportunity_v70_with_origin(
++        &capture.observation,
++        &capture.memory,
++        &capture.hazard_memory,
++        capture.settled_stop_tick,
++        capture.escape_origin.as_ref(),
++        &mut rng,
++        &mut work,
++    )
++    .expect("captured authentic Hard70 basis is accepted by the ordinary Hard70 planner");
++    assert_eq!(
++        capture.rng.draws(),
++        original_rng_draws,
++        "counterfactual mutates only cloned RNG state"
++    );
++    let route = planned.survival.execution.as_ref().map(|execution| {
++        let route = execution.route();
++        let lanes = (route.start_window().start.0..route.start_window().end.0)
++            .map(|first_update| {
++                let first_update = Tick(first_update);
++                let lane = route
++                    .lane(first_update)
++                    .expect("certificate covers its start window");
++                let poses = (route.basis_tick().0..route.survive_until().0)
++                    .filter_map(|tick| {
++                        lane.pose_at(Tick(tick)).map(|(value, heading)| {
++                            json!({
++                                "tick": tick,
++                                "position": position(value),
++                                "heading": format!("{heading:?}"),
++                            })
++                        })
++                    })
++                    .collect::<Vec<_>>();
++                json!({"firstUpdate": first_update.0, "poses": poses})
++            })
++            .collect::<Vec<_>>();
++        json!({
++            "basisTick": route.basis_tick().0,
++            "startWindow": [route.start_window().start.0, route.start_window().end.0],
++            "surviveUntil": route.survive_until().0,
++            "assurance": format!("{:?}", route.assurance()),
++            "steps": route.steps().iter().map(|step| format!("{step:?}")).collect::<Vec<_>>(),
++            "lanes": lanes,
++        })
++    });
++    let lease = planned.survival.lease.as_ref().map(|lease| {
++        let poses = (0..=lease.hold_ticks())
++            .map(|completed| {
++                let bounds = lease.pose_after(completed);
++                json!({
++                    "completedUpdates": completed,
++                    "min": position(bounds.min()),
++                    "max": position(bounds.max()),
++                    "headingMask": bounds.heading_mask(),
++                })
++            })
++            .collect::<Vec<_>>();
++        json!({
++            "basisTick": lease.basis_tick().0,
++            "startWindow": [lease.start_window().start.0, lease.start_window().end.0],
++            "movement": format!("{:?}", lease.movement()),
++            "holdTicks": lease.hold_ticks(),
++            "safeUntil": lease.safe_until().0,
++            "assurance": format!("{:?}", lease.assurance()),
++            "poseBounds": poses,
++        })
++    });
++    json!({
++        "interpretation": "bounded observed-safe ordinary Hard70 route; no avoidability claim",
++        "intent": format!("{:?}", planned.survival.control.intent),
++        "holdTicks": planned.survival.control.hold_ticks,
++        "matchesActualIntent": capture.planned_intent == Some(planned.survival.control.intent),
++        "workSpent": work.spent(),
++        "rngDrawsBefore": original_rng_draws,
++        "rngDrawsAfter": rng.draws(),
++        "route": route,
++        "lease": lease,
++    })
++}
++
++fn position(value: Position) -> Value {
++    json!({
++        "x": value.x,
++        "y": value.y,
++        "cell": value.cell().map(|cell| [cell.column, cell.row]),
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map11_incoming_basis_tests.rs
+@@ -0,0 +1,291 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, CpuRng, Intent, MovementIntent, Observation, ObservedActor,
++        forecast::ObservedHazardMemory, policy::UtilityMemory, survival::PlantEscapeOrigin,
++    },
++    game::{Direction, SeatId, Tick},
++    room::CpuPolicy,
++};
++use serde_json::{Value, json};
++
++use super::super::super::super::cpu::{PlanningBasis, PumpReport};
++use super::{
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, ReferenceProfile,
++    map41_survival_capture::{self, Map41Input, Map41SurvivalCapture},
++    run,
++};
++
++#[path = "cpu_challenger_league_map11_incoming_basis_projection.rs"]
++mod projection;
++
++use projection::{basis_projection, counterfactual_projection};
++
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_MAP11_HARD70_INCOMING_BASIS=";
++const CASE_LABEL: &str = "map11-hard70-incoming-basis";
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    reference: ReferenceProfile,
++    incoming_placed_at: u64,
++    running_updates: u64,
++    fingerprint: &'static str,
++}
++
++const CASES: [FrozenCase; 2] = [
++    FrozenCase {
++        reference: ReferenceProfile::Hard70,
++        incoming_placed_at: 6_907,
++        running_updates: 6_907,
++        fingerprint: "cb23951e1fd09868",
++    },
++    FrozenCase {
++        reference: ReferenceProfile::Standard62,
++        incoming_placed_at: 5_911,
++        running_updates: 5_911,
++        fingerprint: "21264437d515b71b",
++    },
++];
++
++#[derive(Clone)]
++struct BasisCapture {
++    policy: CpuPolicy,
++    observation: Observation,
++    memory: UtilityMemory,
++    hazard_memory: ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    rng: CpuRng,
++    escape_origin: Option<PlantEscapeOrigin>,
++    planned_intent: Option<Intent>,
++    disposition: Option<&'static str>,
++}
++
++struct ActiveCapture {
++    target_placed_at: Tick,
++    captured: Option<BasisCapture>,
++    selected_current_job: bool,
++}
++
++thread_local! {
++    static CAPTURE: RefCell<Option<ActiveCapture>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CAPTURE.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub(super) fn observe_planning_basis(basis: PlanningBasis<'_>) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(active) = capture.as_mut() else {
++            return;
++        };
++        active.selected_current_job = false;
++        if active.captured.is_some() || basis.observation.parts().recipient != SeatId::One {
++            return;
++        }
++        let parts = basis.observation.parts();
++        let focal_actor = parts
++            .actors
++            .iter()
++            .find(|actor| actor.seat() == SeatId::One)
++            .map(ObservedActor::id)
++            .expect("focal actor is public to its controller");
++        let BombKnowledge::Visible(bombs) = &parts.bombs else {
++            return;
++        };
++        if !bombs.iter().any(|bomb| {
++            bomb.placed_at == active.target_placed_at
++                && bomb.cell.column == 7
++                && bomb.cell.row == 1
++                && bomb.range == 2
++                && bomb.owner != focal_actor
++        }) {
++            return;
++        }
++        active.captured = Some(BasisCapture {
++            policy: *basis.policy,
++            observation: basis.observation.clone(),
++            memory: *basis.memory,
++            hazard_memory: basis.hazard_memory.clone(),
++            settled_stop_tick: basis.settled_stop_tick,
++            rng: basis.rng.clone(),
++            escape_origin: basis.escape_origin.cloned(),
++            planned_intent: None,
++            disposition: None,
++        });
++        active.selected_current_job = true;
++    });
++}
++
++pub(super) fn observe_planned_job(report: &PumpReport) {
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(active) = capture.as_mut() else {
++            return;
++        };
++        if !active.selected_current_job {
++            return;
++        }
++        active.selected_current_job = false;
++        assert_eq!(report.dequeued, 1);
++        let captured = active.captured.as_mut().expect("selected planning basis");
++        captured.planned_intent = report.planned_intents_by_job[0];
++        captured.disposition = Some(if report.delivered == 1 {
++            "delivered"
++        } else if report.cancelled == 1 {
++            "cancelled"
++        } else if report.failed == 1 {
++            "failed"
++        } else if report.dropped == 1 {
++            "dropped"
++        } else {
++            panic!("selected job has no disposition")
++        });
++    });
++}
++
++#[test]
++#[ignore = "opt-in read-only capture of the archived Map11 Hard70 incoming-bomb basis"]
++fn selected_map11_hard70_first_visible_incoming_bomb_basis() {
++    let rows = CASES.into_iter().map(capture_case).collect::<Vec<_>>();
++    assert_eq!(rows.len(), 2);
++    println!(
++        "{REPORT_PREFIX}{}",
++        json!({
++            "auditKind": "readOnlyNativeFirstVisibleIncomingBombBasis",
++            "caseLabel": CASE_LABEL,
++            "focalIdentity": Focal::Hard70.identity(),
++            "simulationSeedLabel": 101,
++            "scope": "controller-visible facts only; counterfactual does not assess avoidability",
++            "controls": rows,
++        })
++    );
++}
++
++fn capture_case(frozen: FrozenCase) -> Value {
++    let case = LeagueCase {
++        label: CASE_LABEL,
++        arena_seed: 11,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Hard70,
++        focal_seat: SeatId::One,
++        reference: frozen.reference,
++    };
++    CAPTURE.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        assert!(capture.is_none(), "incoming-basis capture cannot be nested");
++        *capture = Some(ActiveCapture {
++            target_placed_at: Tick(frozen.incoming_placed_at),
++            captured: None,
++            selected_current_job: false,
++        });
++    });
++    let guard = Guard;
++    let (report, native) =
++        map41_survival_capture::capture_blocks(SeatId::One, || run(case, LEAGUE_UPDATE_CAP));
++    let report = report.expect("archived Map11 Hard70 replay");
++    let basis = CAPTURE.with(|capture| {
++        capture
++            .borrow_mut()
++            .as_mut()
++            .and_then(|active| active.captured.take())
++            .expect("first focal basis that sees the archived incoming bomb")
++    });
++    drop(guard);
++
++    assert_eq!(report.case_label, CASE_LABEL);
++    assert_eq!(report.running_updates, frozen.running_updates);
++    assert_eq!(report.physical_subset_fingerprint, frozen.fingerprint);
++    assert_eq!(
++        report.controller_identities,
++        [Focal::Hard70.identity(), frozen.reference.identity()]
++    );
++    assert_eq!(report.controller_rng_fingerprints, [Some(47), Some(31)]);
++    assert!(report.terminal && !report.censored);
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert_eq!(
++        (
++            report.cpu_actions,
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0, 0)
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered
++            + report.queue.cancelled
++            + report.queue.failed
++            + report.queue.dropped
++    );
++    assert_eq!(basis.disposition, Some("delivered"));
++    assert_eq!(basis.policy, CpuPolicy::UtilityV70);
++    let tick = basis.observation.parts().tick;
++    assert_eq!(tick, Tick(frozen.incoming_placed_at + 5));
++    assert_eq!(basis.settled_stop_tick, tick);
++    assert_eq!(
++        basis.planned_intent,
++        Some(Intent {
++            movement: MovementIntent::Direction(Direction::East),
++            manual: None,
++        })
++    );
++    let admissions = admissions_after_basis(&native, tick);
++    assert_eq!(
++        admissions
++            .iter()
++            .map(|input| (input.drained_at_tick - tick.0, input.movement.as_deref()))
++            .collect::<Vec<_>>(),
++        [
++            (0, Some("East")),
++            (3, Some("Stop")),
++            (6, Some("East")),
++            (9, Some("Stop")),
++            (12, Some("East")),
++            (15, Some("Stop"))
++        ]
++    );
++    let counterfactual = counterfactual_projection(&basis);
++    assert_eq!(counterfactual["matchesActualIntent"], true);
++    assert!(counterfactual["route"].is_null());
++    assert_eq!(counterfactual["lease"]["holdTicks"], 3);
++    assert_eq!(counterfactual["lease"]["safeUntil"], tick.0 + 20);
++    assert_eq!(
++        counterfactual["lease"]["poseBounds"][3]["max"]["cell"],
++        json!([6, 1])
++    );
++
++    json!({
++        "referenceIdentity": frozen.reference.identity(),
++        "runningUpdates": report.running_updates,
++        "physicalSubsetFingerprint": report.physical_subset_fingerprint,
++        "queue": report.queue,
++        "basis": basis_projection(&basis),
++        "actualPlanner": {
++            "ordinaryIntent": basis.planned_intent.map(|intent| format!("{intent:?}")),
++            "jobDisposition": basis.disposition,
++            "boundedAdmittedInputs": admissions,
++        },
++        "ordinaryHard70Counterfactual": counterfactual,
++    })
++}
++
++fn admissions_after_basis(native: &Map41SurvivalCapture, basis_tick: Tick) -> Vec<&Map41Input> {
++    native
++        .inputs
++        .iter()
++        .filter(|input| {
++            (basis_tick.0..=basis_tick.0 + 16).contains(&input.drained_at_tick)
++                && matches!(input.kind, "movement" | "bomb")
++        })
++        .take(8)
++        .collect()
++}

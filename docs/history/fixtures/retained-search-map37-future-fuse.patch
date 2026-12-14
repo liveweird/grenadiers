@@ -1,0 +1,433 @@
+--- a/core/src/cpu/experimental/junction_recovery.rs
++++ b/core/src/cpu/experimental/junction_recovery.rs
+@@ -77,0 +78,9 @@
++    super::map37_future_fuse_probe::observe(
++        observation,
++        scene,
++        active,
++        execution,
++        original.0,
++        original.2,
++        *work,
++    );
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_future_fuse_probe.rs
+@@ -0,0 +1,299 @@
++use std::cell::RefCell;
++
++use crate::cpu::{
++    BombKnowledge, Intent, MovementIntent, Observation, ObservedBombTrigger, WorkBudget,
++};
++use crate::game::{BlastKind, CellId, Direction, Position, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::StrategicGoal;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
++
++const EXECUTION: Tick = Tick(4_828);
++const OBSERVED: Tick = Tick(4_827);
++const POSITION: Position = Position {
++    x: 11_776,
++    y: 6_464,
++};
++const OWN_BOMB: CellId = CellId::new(12, 7);
++const FOREIGN_BOMB: CellId = CellId::new(11, 9);
++const LIMIT: u32 = 65_536;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FutureFuseOutcome {
++    Completed,
++    NoCompletedCandidate,
++    WorkExhausted,
++    Unsupported,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FutureFuseProofWitness {
++    pub outcome: Map37FutureFuseOutcome,
++    pub work_spent: u32,
++    pub model_updates: u32,
++    pub completed_candidates: u16,
++    pub unsupported_branches: u16,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FutureFuseCandidateWitness {
++    pub intent: Intent,
++    pub score: [i64; 6],
++    pub selected: SelectedProgramDiagnostic,
++    pub root: Option<Direction>,
++    pub turn: Option<Direction>,
++    pub switch_at: Option<Tick>,
++    pub end_at: Option<Tick>,
++    pub retire_at: Option<Tick>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FutureFuseWitness {
++    pub execution_tick: Tick,
++    pub observed_tick: Tick,
++    pub own_position: Position,
++    pub own_cell: CellId,
++    pub own_bomb_cell: CellId,
++    pub foreign_bomb_cell: CellId,
++    pub initial_intent: MovementIntent,
++    pub old_retire_at: Tick,
++    pub extended_retire_at: Tick,
++    pub ordinary_work_before: u32,
++    pub ordinary_work_remaining: u32,
++    pub standalone_work_spent: u32,
++    pub standalone_fits_ordinary_remaining: bool,
++    pub available_bomb_capacity: u16,
++    pub extended: Map37FutureFuseProofWitness,
++    pub recovery: Map37FutureFuseProofWitness,
++    pub candidate: Option<Map37FutureFuseCandidateWitness>,
++    pub ordinary_unchanged: bool,
++}
++
++thread_local! {
++    static WITNESS: RefCell<Option<Option<Map37FutureFuseWitness>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        WITNESS.with(|witness| *witness.borrow_mut() = None);
++    }
++}
++
++pub fn with_map37_future_fuse_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<Map37FutureFuseWitness>) {
++    WITNESS.with(|witness| {
++        assert!(witness.borrow().is_none(), "future-fuse probe cannot nest");
++        *witness.borrow_mut() = Some(None);
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = WITNESS.with(|witness| witness.borrow_mut().take().expect("active probe"));
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn observe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    ordinary: Result<Proposal, NoPlan>,
++    changed: bool,
++    ordinary_work: WorkBudget,
++) {
++    if !eligible(observation, scene, active, execution, ordinary, changed)
++        || WITNESS.with(|witness| witness.borrow().as_ref().is_none_or(Option::is_some))
++    {
++        return;
++    }
++    let mut work = WorkBudget::new(LIMIT);
++    let Ok(anchor) =
++        super::foreign_recovery::hazard_anchor(observation, scene, execution, &mut work)
++    else {
++        return;
++    };
++    let mut extended = active;
++    extended.retire_at = anchor.retire_at;
++    let before_extended = work.spent();
++    let mut extended_diagnostics = Diagnostics::default();
++    let extended_result = super::recovery::prove_continuation(
++        observation,
++        scene,
++        extended,
++        execution,
++        &mut work,
++        &mut extended_diagnostics,
++        None,
++    );
++    let extended_witness = proof(
++        &extended_result,
++        work.spent().saturating_sub(before_extended),
++        extended_diagnostics,
++    );
++    let before_recovery = work.spent();
++    let mut recovery_diagnostics = Diagnostics::default();
++    let recovery_result = recovery(
++        observation,
++        scene,
++        execution,
++        &mut work,
++        &mut recovery_diagnostics,
++    );
++    let recovery_witness = proof(
++        &recovery_result,
++        work.spent().saturating_sub(before_recovery),
++        recovery_diagnostics,
++    );
++    let spent = work.spent();
++    let witness = Map37FutureFuseWitness {
++        execution_tick: execution,
++        observed_tick: observation.parts().tick,
++        own_position: scene.own.position,
++        own_cell: scene
++            .own
++            .position
++            .cell()
++            .expect("matched position has a cell"),
++        own_bomb_cell: OWN_BOMB,
++        foreign_bomb_cell: FOREIGN_BOMB,
++        initial_intent: ordinary
++            .expect("matched renewal is accepted")
++            .intent
++            .movement,
++        old_retire_at: active.retire_at,
++        extended_retire_at: extended.retire_at,
++        ordinary_work_before: ordinary_work.spent(),
++        ordinary_work_remaining: ordinary_work.remaining(),
++        standalone_work_spent: spent,
++        standalone_fits_ordinary_remaining: spent <= ordinary_work.remaining(),
++        available_bomb_capacity: scene
++            .own
++            .bomb_capacity
++            .saturating_sub(scene.own.live_bomb_count),
++        extended: extended_witness,
++        recovery: recovery_witness,
++        candidate: recovery_result.ok().map(candidate),
++        ordinary_unchanged: true,
++    };
++    WITNESS.with(|slot| *slot.borrow_mut() = Some(Some(witness)));
++}
++
++fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    active: EscapeContinuation,
++    execution: Tick,
++    ordinary: Result<Proposal, NoPlan>,
++    changed: bool,
++) -> bool {
++    WITNESS.with(|witness| witness.borrow().is_some())
++        && execution == EXECUTION
++        && observation.parts().tick == OBSERVED
++        && scene.own.position == POSITION
++        && scene.own.position.cell() == Some(CellId::new(11, 6))
++        && !changed
++        && ordinary.is_ok_and(|proposal| proposal.intent == Intent::moving(Direction::North))
++        && active.owner == scene.own.id
++        && active.bomb_cell == OWN_BOMB
++        && active.bomb_range == 3
++        && active.placed_at == Tick(4_771)
++        && active.end_at == Tick(4_831)
++        && active.retire_at == Tick(4_993)
++        && active
++            .expected_detonation
++            .is_none_or(|detonation| detonation == Tick(4_951))
++        && exact_bombs(observation, scene)
++}
++
++fn exact_bombs(observation: &Observation, scene: &TacticalScene) -> bool {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return false;
++    };
++    bombs.len() == 2
++        && bombs.iter().any(|bomb| {
++            bomb.owner == scene.own.id
++                && bomb.cell == OWN_BOMB
++                && bomb.range == 3
++                && bomb.placed_at == Tick(4_771)
++                && bomb.blast == BlastKind::Standard
++                && bomb.trigger
++                    == (ObservedBombTrigger::Timed {
++                        remaining_ticks: 124,
++                        paused: false,
++                    })
++        })
++        && bombs.iter().any(|bomb| {
++            bomb.owner == scene.rival.id
++                && bomb.cell == FOREIGN_BOMB
++                && bomb.range == 3
++                && bomb.placed_at == Tick(4_825)
++                && bomb.blast == BlastKind::Standard
++                && bomb.trigger
++                    == (ObservedBombTrigger::Timed {
++                        remaining_ticks: 178,
++                        paused: false,
++                    })
++        })
++        && observation.parts().flames.is_empty()
++}
++
++fn recovery(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<Completed, NoPlan> {
++    let goal = StrategicGoal::select(observation, scene, work)?;
++    let scenario = super::renewal_scenario::continuation_scenario(observation, scene, work)?;
++    super::foreign_recovery::search_scenario(
++        observation,
++        scene,
++        &scenario,
++        execution,
++        goal,
++        work,
++        diagnostics,
++    )
++}
++
++fn proof<T>(
++    result: &Result<T, NoPlan>,
++    work_spent: u32,
++    diagnostics: Diagnostics,
++) -> Map37FutureFuseProofWitness {
++    Map37FutureFuseProofWitness {
++        outcome: match result {
++            Ok(_) => Map37FutureFuseOutcome::Completed,
++            Err(NoPlan::NoCompletedCandidate) => Map37FutureFuseOutcome::NoCompletedCandidate,
++            Err(NoPlan::WorkExhausted) => Map37FutureFuseOutcome::WorkExhausted,
++            Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
++                Map37FutureFuseOutcome::Unsupported
++            }
++        },
++        work_spent,
++        model_updates: diagnostics.model_updates,
++        completed_candidates: diagnostics.completed_candidates,
++        unsupported_branches: diagnostics.unsupported_branches,
++    }
++}
++
++fn candidate(completed: Completed) -> Map37FutureFuseCandidateWitness {
++    let selected = completed.selected;
++    Map37FutureFuseCandidateWitness {
++        intent: completed.proposal.intent,
++        score: score_diagnostic(completed.score),
++        selected,
++        root: selected.root,
++        turn: selected.turn,
++        switch_at: selected.switch_at,
++        end_at: selected.end_at,
++        retire_at: selected.retire_at,
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44,0 +45 @@
++pub mod map37_future_fuse_probe;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_loss_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_frontier_loss_tests.rs
+@@ -16,0 +17,2 @@
++#[path = "cpu_challenger_league_map37_future_fuse_tests.rs"]
++mod future_fuse;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_future_fuse_tests.rs
+@@ -0,0 +1,107 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent,
++        experimental::{
++            map37_future_fuse_probe::{
++                Map37FutureFuseOutcome, Map37FutureFuseWitness, with_map37_future_fuse_probe,
++            },
++            with_quiet_frontier_escape_development,
++        },
++    },
++    game::{Direction, Tick},
++};
++use serde_json::json;
++
++use super::{Captured, Mode, assert_frozen, assert_replay_identity, combined, league_case};
++
++const EXECUTION: u64 = 4_828;
++
++#[test]
++#[ignore = "opt-in read-only test of the later public Map37 bomb fuse"]
++fn selected_map37_seat_one_future_fuse_native_probe() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = league_case(seed);
++    let (((control, control_escape), control_risk), control_frontier) =
++        with_quiet_frontier_escape_development(|| combined(case));
++    let ((((trial, trial_escape), trial_risk), trial_frontier), witness) =
++        with_map37_future_fuse_probe(|| with_quiet_frontier_escape_development(|| combined(case)));
++    emit(seed, "CONTROL", &control, None);
++    emit(seed, "PROBE", &trial, witness.as_ref());
++    assert_frozen(Mode::Structural, &control);
++    assert_frozen(Mode::Structural, &trial);
++    assert_replay_identity(&control, &trial);
++    assert_eq!(format!("{control_escape:?}"), format!("{trial_escape:?}"));
++    assert_eq!(format!("{control_risk:?}"), format!("{trial_risk:?}"));
++    assert_eq!(
++        format!("{control_frontier:?}"),
++        format!("{trial_frontier:?}")
++    );
++    let proof = witness.as_ref().expect("anchored later fuse probe");
++    assert_eq!(proof.execution_tick.0, EXECUTION);
++    assert_eq!(proof.observed_tick.0, EXECUTION - 1);
++    assert_eq!(
++        proof.initial_intent,
++        MovementIntent::Direction(Direction::North)
++    );
++    assert_eq!(
++        (proof.old_retire_at, proof.extended_retire_at),
++        (Tick(4_993), Tick(5_035))
++    );
++    assert_eq!(
++        (proof.ordinary_work_before, proof.ordinary_work_remaining),
++        (6_966, 58_570)
++    );
++    assert_eq!(proof.standalone_work_spent, 34_695);
++    assert!(proof.standalone_fits_ordinary_remaining);
++    assert!(proof.ordinary_unchanged);
++    assert!(proof.standalone_work_spent <= 65_536);
++    assert_eq!(
++        proof.extended.outcome,
++        Map37FutureFuseOutcome::NoCompletedCandidate
++    );
++    assert_eq!(proof.extended.work_spent, 4_324);
++    assert_eq!(proof.recovery.outcome, Map37FutureFuseOutcome::Completed);
++    assert_eq!(proof.recovery.work_spent, 30_369);
++    let candidate = proof.candidate.as_ref().unwrap();
++    assert_eq!(candidate.root, Some(Direction::South));
++    assert_eq!(candidate.turn, Some(Direction::West));
++    assert_eq!(candidate.switch_at, Some(Tick(4_852)));
++    assert_eq!(candidate.retire_at, Some(Tick(5_035)));
++}
++
++fn emit(seed: u8, label: &str, captured: &Captured, proof: Option<&Map37FutureFuseWitness>) {
++    let physical = |tick| {
++        captured
++            .native
++            .steps
++            .iter()
++            .find(|step| step.tick == tick)
++            .unwrap()
++    };
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let command = commands
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["observedTick"] == EXECUTION - 1);
++    println!(
++        "GRENADIERS_CPU_MAP37_FUTURE_FUSE_{label}={}",
++        json!({
++            "identity": {"map": 37, "seat": "one", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "checkpoint": {"before": physical(EXECUTION - 1), "step": physical(EXECUTION),
++                "command": command, "terminal": captured.native.steps.last()},
++            "proof": proof.map(|row| format!("{row:#?}")),
++            "work": {"controller": captured.report.sides[0].controller_work,
++                "queue": captured.report.queue.work},
++        })
++    );
++}

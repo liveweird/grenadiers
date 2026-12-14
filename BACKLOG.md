@@ -86,7 +86,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [protected contact proof](docs/history/cpu-current-mob-protected-contact-2026-12-14.md)
     certifies a short East departure during visible grace. A single
     pulse still fails once its stopped suffix reaches the first unprotected
-    update. Check successive departures through ordinary native admission.
+    update. The [native protected escape attempts](docs/history/cpu-current-mob-protected-escape-2026-12-14.md)
+    admit two full East departures and one shorter one. The bot still
+    dies on expiry. Assess a continuous route from its later public bases.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one

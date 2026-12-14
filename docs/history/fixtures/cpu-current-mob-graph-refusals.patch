@@ -1,0 +1,502 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -34,0 +35 @@
++    with_hard70_mob_graph_refusal_probe,
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -6 +6 @@
+-use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::forecast::ObservedHazardMemory;
+@@ -10,6 +10,2 @@
+-use crate::cpu::routing::{
+-    CERTIFIED_MOVE_UPDATES, PoseBounds, PulseLease, PulseRequest, RouteMode, certify_lair_pulse,
+-    pit_clear,
+-};
+-use crate::cpu::{MobContactLease, MovementIntent, Observation, VisibleActor, WorkBudget};
+-use crate::game::types::TICKS_PER_SECOND;
++use crate::cpu::routing::PoseBounds;
++use crate::cpu::{MovementIntent, Observation, VisibleActor, WorkBudget};
+@@ -18 +14,5 @@
+-use super::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin, compatibility};
++use super::{LairSurvivalPlan, PlantEscapeOrigin, compatibility};
++
++#[path = "mob_graph_egress_proof.rs"]
++mod proof;
++pub use proof::{MobGraphProbe, MobGraphProofFailure};
+@@ -23 +23 @@
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[derive(Clone, Debug, PartialEq, Eq)]
+@@ -34,0 +35,2 @@
++    pub rejection: Option<MobGraphProofFailure>,
++    pub probes: Vec<MobGraphProbe>,
+@@ -47,0 +50 @@
++    probe_allowance: Option<u32>,
+@@ -64,0 +68,16 @@
++    operation: impl FnOnce() -> T,
++) -> (T, MobGraphEgressSummary) {
++    with_scope(seat, None, operation)
++}
++
++pub fn with_hard70_mob_graph_refusal_probe<T>(
++    seat: Option<SeatId>,
++    diagnostic_allowance: u32,
++    operation: impl FnOnce() -> T,
++) -> (T, MobGraphEgressSummary) {
++    with_scope(seat, Some(diagnostic_allowance), operation)
++}
++
++fn with_scope<T>(
++    seat: Option<SeatId>,
++    probe_allowance: Option<u32>,
+@@ -71,0 +91 @@
++            probe_allowance,
+@@ -143 +163 @@
+-    let selected = proof(
++    let selected = proof::prove(
+@@ -154,0 +175,13 @@
++    let rejection = selected.as_ref().err().copied();
++    let probes = rejection
++        .and_then(|_| ACTIVE.with(|active| active.borrow().as_ref()?.probe_allowance))
++        .map_or_else(Vec::new, |allowance| {
++            proof::diagnose_refusal(
++                observation,
++                history,
++                actor,
++                settled_stop_tick,
++                next,
++                allowance,
++            )
++        });
+@@ -168 +201 @@
+-        selected: selected.is_some(),
++        selected: selected.is_ok(),
+@@ -169,0 +203,2 @@
++        rejection,
++        probes,
+@@ -171 +206 @@
+-    let Some((lease, contact)) = selected else {
++    let Ok((lease, contact)) = selected else {
+@@ -278,55 +313 @@
+-fn proof(
+-    observation: &Observation,
+-    history: &ObservedHazardMemory,
+-    actor: &VisibleActor,
+-    settled_stop_tick: Tick,
+-    next: MobGraphIntent,
+-    work: &mut WorkBudget,
+-) -> Option<(PulseLease, MobContactLease)> {
+-    let parts = observation.parts();
+-    let target = Position::center(next.waypoint);
+-    let tolerance = parts.rules.settings.turn_assist_units().cast_unsigned();
+-    let along = match next.direction {
+-        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
+-        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
+-    };
+-    let maximum_step =
+-        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
+-    let hold = u8::try_from(
+-        (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
+-    )
+-    .ok()?;
+-    let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
+-    let until = end.checked_add(u64::from(hold) + 9)?;
+-    let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
+-    let (lease, contact) = certify_lair_pulse(
+-        observation,
+-        &hazards,
+-        PulseRequest {
+-            movement: MovementIntent::Direction(next.direction),
+-            hold_ticks: hold,
+-            start_window: TickWindow {
+-                start: Tick(parts.tick.0.checked_add(1)?),
+-                end: Tick(end),
+-            },
+-            stopped_safe_until: Tick(until),
+-            mode: RouteMode::CertifiedOnly,
+-            settled_stop_tick,
+-        },
+-        work,
+-    )
+-    .ok()?;
+-    let endpoint = lease.pose_after(hold);
+-    // Both pose bounds can need the two possible axis orderings of a turn.
+-    work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
+-        .ok()?;
+-    if !pit_clear(observation, &lease, work).ok()?
+-        || !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
+-        || !bounds_advance(endpoint, actor.position, target)
+-    {
+-        return None;
+-    }
+-    Some((lease, contact))
+-}
+-
+-fn bounds_advance(endpoint: PoseBounds, previous: Position, target: Position) -> bool {
++pub(super) fn bounds_advance(endpoint: PoseBounds, previous: Position, target: Position) -> bool {
+--- /dev/null
++++ b/core/src/cpu/survival/mob_graph_egress_proof.rs
+@@ -0,0 +1,305 @@
++use crate::cpu::experimental::{
++    LairPulseAuditOutcome, LairPulseFailureStage, with_lair_survival_pulse_audit,
++};
++use crate::cpu::forecast::{
++    ForecastFailure, ForecastLimits, HazardForecast, ObservedHazardMemory, TickWindow, forecast,
++};
++use crate::cpu::policy::MobGraphIntent;
++use crate::cpu::routing::{
++    CERTIFIED_MOVE_UPDATES, PoseBounds, PulseLease, PulseRequest, RouteFailure, RouteMode,
++    certify_lair_pulse, pit_clear,
++};
++use crate::cpu::{MobContactLease, MovementIntent, Observation, VisibleActor, WorkBudget};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{Direction, Position, Tick};
++
++use super::super::{MAX_PLAN_AGE_TICKS, compatibility};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum MobGraphProofFailure {
++    Invalid,
++    Forecast(ForecastFailure),
++    Route(RouteFailure),
++    Pit(RouteFailure),
++    PitUnsafe,
++    Rival,
++    NoProgress,
++    WorkExhausted,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct MobGraphProbe {
++    pub hold_ticks: u8,
++    pub mode: RouteMode,
++    pub outcome: Result<(), MobGraphProofFailure>,
++    pub endpoint: Option<PoseBounds>,
++    pub progress: Option<bool>,
++    pub pulse_stage: Option<LairPulseFailureStage>,
++    pub forecast_work: u32,
++    pub candidate_work: u32,
++}
++
++pub(super) fn prove(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    actor: &VisibleActor,
++    settled_stop_tick: Tick,
++    next: MobGraphIntent,
++    work: &mut WorkBudget,
++) -> Result<(PulseLease, MobContactLease), MobGraphProofFailure> {
++    let hold = adaptive_hold(observation, actor, next)?;
++    let hazards = forecast(observation, history, None, ForecastLimits::default(), work)
++        .map_err(MobGraphProofFailure::Forecast)?;
++    run_candidate(
++        observation,
++        &hazards,
++        actor,
++        settled_stop_tick,
++        next,
++        hold,
++        RouteMode::CertifiedOnly,
++        work,
++    )
++    .outcome
++}
++
++pub(super) fn diagnose_refusal(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    actor: &VisibleActor,
++    settled_stop_tick: Tick,
++    next: MobGraphIntent,
++    allowance: u32,
++) -> Vec<MobGraphProbe> {
++    let candidates = probe_candidates();
++    let mut work = WorkBudget::new(allowance);
++    let hazards = forecast(
++        observation,
++        history,
++        None,
++        ForecastLimits::default(),
++        &mut work,
++    );
++    let forecast_work = work.spent();
++    let hazards = match hazards {
++        Ok(hazards) => hazards,
++        Err(error) => {
++            return candidates
++                .map(|(hold_ticks, mode)| MobGraphProbe {
++                    hold_ticks,
++                    mode,
++                    outcome: Err(MobGraphProofFailure::Forecast(error)),
++                    endpoint: None,
++                    progress: None,
++                    pulse_stage: None,
++                    forecast_work,
++                    candidate_work: 0,
++                })
++                .into();
++        }
++    };
++    candidates
++        .map(|(hold_ticks, mode)| {
++            let before = work.spent();
++            let (result, audit) = with_lair_survival_pulse_audit(|| {
++                run_candidate(
++                    observation,
++                    &hazards,
++                    actor,
++                    settled_stop_tick,
++                    next,
++                    hold_ticks,
++                    mode,
++                    &mut work,
++                )
++            });
++            let pulse_stage = audit
++                .attempts
++                .first()
++                .and_then(|attempt| match attempt.outcome {
++                    LairPulseAuditOutcome::Rejected { stage, .. } => Some(stage),
++                    _ => None,
++                });
++            MobGraphProbe {
++                hold_ticks,
++                mode,
++                outcome: result.outcome.as_ref().map(|_| ()).map_err(|error| *error),
++                endpoint: result.endpoint,
++                progress: result.progress,
++                pulse_stage,
++                forecast_work,
++                candidate_work: work.spent().saturating_sub(before),
++            }
++        })
++        .into()
++}
++
++const fn probe_candidates() -> [(u8, RouteMode); 5] {
++    [
++        (12, RouteMode::CertifiedOnly),
++        (6, RouteMode::CertifiedOnly),
++        (3, RouteMode::CertifiedOnly),
++        (1, RouteMode::CertifiedOnly),
++        (3, RouteMode::AllowStationaryAssumptions),
++    ]
++}
++
++struct CandidateResult {
++    outcome: Result<(PulseLease, MobContactLease), MobGraphProofFailure>,
++    endpoint: Option<PoseBounds>,
++    progress: Option<bool>,
++}
++
++#[allow(clippy::too_many_arguments)]
++fn run_candidate(
++    observation: &Observation,
++    hazards: &HazardForecast,
++    actor: &VisibleActor,
++    settled_stop_tick: Tick,
++    next: MobGraphIntent,
++    hold: u8,
++    mode: RouteMode,
++    work: &mut WorkBudget,
++) -> CandidateResult {
++    let parts = observation.parts();
++    let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
++        return failure(MobGraphProofFailure::Invalid, None, None);
++    };
++    let Some(until) = end.checked_add(u64::from(hold) + 9) else {
++        return failure(MobGraphProofFailure::Invalid, None, None);
++    };
++    let Some(start) = parts.tick.0.checked_add(1) else {
++        return failure(MobGraphProofFailure::Invalid, None, None);
++    };
++    let certified = certify_lair_pulse(
++        observation,
++        hazards,
++        PulseRequest {
++            movement: MovementIntent::Direction(next.direction),
++            hold_ticks: hold,
++            start_window: TickWindow {
++                start: Tick(start),
++                end: Tick(end),
++            },
++            stopped_safe_until: Tick(until),
++            mode,
++            settled_stop_tick,
++        },
++        work,
++    );
++    let (lease, contact) = match certified {
++        Ok(certified) => certified,
++        Err(error) => return failure(MobGraphProofFailure::Route(error), None, None),
++    };
++    let endpoint = lease.pose_after(hold);
++    let target = Position::center(next.waypoint);
++    let progress = super::bounds_advance(endpoint, actor.position, target);
++    let Some(rival_units) = parts
++        .actors
++        .len()
++        .checked_mul(8)
++        .and_then(|units| u32::try_from(units).ok())
++    else {
++        return failure(
++            MobGraphProofFailure::Invalid,
++            Some(endpoint),
++            Some(progress),
++        );
++    };
++    if work.try_take(rival_units).is_err() {
++        return failure(
++            MobGraphProofFailure::WorkExhausted,
++            Some(endpoint),
++            Some(progress),
++        );
++    }
++    match pit_clear(observation, &lease, work) {
++        Err(error) => {
++            return failure(
++                MobGraphProofFailure::Pit(error),
++                Some(endpoint),
++                Some(progress),
++            );
++        }
++        Ok(false) => {
++            return failure(
++                MobGraphProofFailure::PitUnsafe,
++                Some(endpoint),
++                Some(progress),
++            );
++        }
++        Ok(true) => {}
++    }
++    if !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint) {
++        return failure(MobGraphProofFailure::Rival, Some(endpoint), Some(progress));
++    }
++    if !progress {
++        return failure(
++            MobGraphProofFailure::NoProgress,
++            Some(endpoint),
++            Some(false),
++        );
++    }
++    CandidateResult {
++        outcome: Ok((lease, contact)),
++        endpoint: Some(endpoint),
++        progress: Some(true),
++    }
++}
++
++fn adaptive_hold(
++    observation: &Observation,
++    actor: &VisibleActor,
++    next: MobGraphIntent,
++) -> Result<u8, MobGraphProofFailure> {
++    let target = Position::center(next.waypoint);
++    let tolerance = observation
++        .parts()
++        .rules
++        .settings
++        .turn_assist_units()
++        .cast_unsigned();
++    let along = match next.direction {
++        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
++        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
++    };
++    let maximum_step =
++        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
++    let hold = along
++        .checked_add(tolerance)
++        .ok_or(MobGraphProofFailure::Invalid)?
++        / maximum_step;
++    u8::try_from(hold.clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)))
++        .map_err(|_| MobGraphProofFailure::Invalid)
++}
++
++fn failure(
++    error: MobGraphProofFailure,
++    endpoint: Option<PoseBounds>,
++    progress: Option<bool>,
++) -> CandidateResult {
++    CandidateResult {
++        outcome: Err(error),
++        endpoint,
++        progress,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn refusal_probe_matrix_keeps_baseline_shorter_and_conditional_trials_distinct() {
++        assert_eq!(
++            probe_candidates(),
++            [
++                (12, RouteMode::CertifiedOnly),
++                (6, RouteMode::CertifiedOnly),
++                (3, RouteMode::CertifiedOnly),
++                (1, RouteMode::CertifiedOnly),
++                (3, RouteMode::AllowStationaryAssumptions),
++            ]
++        );
++    }
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
+@@ -1 +1,3 @@
+-use grenadiers_core::cpu::experimental::with_hard70_mob_graph_egress;
++use grenadiers_core::cpu::experimental::{
++    with_hard70_mob_graph_egress, with_hard70_mob_graph_refusal_probe,
++};
+@@ -111,0 +114,51 @@
++#[test]
++#[ignore = "opt-in public graph egress refusal reasons at unchanged native work"]
++fn selected_current_mob_graph_egress_refusals() {
++    for (arena_seed, script, expected_rejections) in [
++        (23, ReferenceScript::BombRetreat, 1),
++        (29, ReferenceScript::BombRetreat, 1),
++        (31, ReferenceScript::FixedIdle, 5),
++        (31, ReferenceScript::BombRetreat, 1),
++    ] {
++        let case = EvaluationCase {
++            label: "current-mob-graph-egress-refusals",
++            difficulty: CpuDifficulty::Hard,
++            arena_seed,
++            simulation_root_seed: 113,
++            cpu_seed_set: 71,
++            script,
++        };
++        let native =
++            || terminal_audit::capture(|| run(case, FULL_ROUND_CAP).expect("fixed native round"));
++        let ((ordinary, baseline), ordinary_summary) = with_hard70_mob_graph_egress(None, native);
++        let ((probed, probed_trace), summary) =
++            with_hard70_mob_graph_refusal_probe(None, 196_608, native);
++        assert_run(&ordinary);
++        assert_run(&probed);
++        assert_eq!(
++            ordinary.measurement.deterministic,
++            probed.measurement.deterministic
++        );
++        assert_eq!(project_terminal(&baseline), project_terminal(&probed_trace));
++        assert_eq!(ordinary_summary.attempted, expected_rejections);
++        assert_eq!(summary.attempted, expected_rejections);
++        assert_eq!(summary.selected, 0);
++        assert!(
++            summary
++                .attempts
++                .iter()
++                .all(|row| row.rejection.is_some() && !row.probes.is_empty())
++        );
++        println!(
++            "GRENADIERS_CPU_CURRENT_MOB_GRAPH_REFUSALS={}",
++            json!({
++                "arena": arena_seed,
++                "script": script,
++                "report": probed.measurement.deterministic,
++                "terminal": project_terminal(&probed_trace),
++                "summary": format!("{summary:?}"),
++            })
++        );
++    }
++}
++

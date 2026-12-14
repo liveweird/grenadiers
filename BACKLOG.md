@@ -110,9 +110,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     terminal refuge at all six bases with a mob in the current blast.
     The [Map 67 fixed-refuge trial](docs/history/cpu-hard71-map67-fixed-refuge-2026-12-15.md)
     finds both East-first routes at basis 807 stall behind Seat Four before
-    either can turn or reach contact certification. Check whether a certified
-    movement-only setup yields a fresh decision after the other player clears
-    the corridor. Keep ordinary certification before changing scoring.
+    either can turn or reach contact certification. In the control replay
+    the crossing first appears clear at 819 and the next worker decision is
+    at 822. Check whether a certified movement-only setup yields a useful
+    fresh decision after that clearance. The [immutable-wall audit](docs/history/cpu-hard71-mob-plant-terrain-2026-12-15.md)
+    reconstructs a wall-clear mob path within the travel bound at the first
+    refusal of each of the eight ordinary East-first routes. Prioritize a
+    different escape route over a wall-model refinement for those cases.
+    Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one

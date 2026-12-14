@@ -1,0 +1,144 @@
+--- a/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
+@@ -10 +10,4 @@
+-    game::{CellId, Direction, SeatId, Tick},
++    game::{
++        CellId, Direction, Position, SeatId, Tick,
++        player_collision::{PlayerObstacle, clip_player_segment},
++    },
+@@ -15,0 +19 @@
++    driver::Driver,
+@@ -24,0 +29,6 @@
++const MAP67_RESERVATION_TICKS: std::ops::RangeInclusive<u64> = 807..=822;
++const EAST_REFERENCE: Position = Position {
++    x: 13_184,
++    y: 5_632,
++};
++const EAST_CROSSING_DISTANCE: i32 = 640;
+@@ -34,0 +45,2 @@
++    reservation_observations: Vec<Value>,
++    captured_reservation_observations: BTreeSet<(u64, SeatId)>,
+@@ -58,0 +71,70 @@
++}
++
++pub(super) fn observe_post_step(driver: &Driver) {
++    let inspect = ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.inspect && active.seat == SeatId::Two)
++    });
++    if !inspect {
++        return;
++    }
++    // The physical tick only labels the per-update sample. All positions and
++    // the clearance decision below come from the retained public observation.
++    let update_tick = driver.runtime.state_for_test().unwrap().tick();
++    if !MAP67_RESERVATION_TICKS.contains(&update_tick.0) {
++        return;
++    }
++    for recipient in [SeatId::Two, SeatId::Four] {
++        let observation = driver
++            .cpus
++            .iter()
++            .find(|cpu| cpu.seat() == recipient)
++            .and_then(|cpu| cpu.latest_observation_for_test());
++        let Some(observation) = observation else {
++            continue;
++        };
++        let parts = observation.parts();
++        let seat_two = visible_position(&parts.actors, SeatId::Two);
++        let seat_four = visible_position(&parts.actors, SeatId::Four);
++        let clip = seat_four.map(|position| {
++            clip_player_segment(
++                SeatId::Two,
++                EAST_REFERENCE,
++                Direction::East,
++                EAST_CROSSING_DISTANCE,
++                &[PlayerObstacle::stationary(SeatId::Four, position)],
++            )
++        });
++        ACTIVE.with(|active| {
++            let mut active = active.borrow_mut();
++            let active = active.as_mut().expect("active Hard71 reservation audit");
++            if !active
++                .captured_reservation_observations
++                .insert((update_tick.0, recipient))
++            {
++                return;
++            }
++            active.reservation_observations.push(json!({
++                "tick": update_tick.0,
++                "observationBasis": parts.tick.0,
++                "recipient": format!("{recipient:?}"),
++                "seatTwo": seat_two.map(point),
++                "seatFour": seat_four.map(point),
++                "reference": point(EAST_REFERENCE),
++                "requestedEastDistance": EAST_CROSSING_DISTANCE,
++                "acceptedEastDistance": clip.map(|clip| clip.distance),
++                "physicalContact": clip.and_then(|clip| clip.physical_contact)
++                    .map(|seat| format!("{seat:?}")),
++                "clear": clip.is_none_or(|clip| clip.distance == EAST_CROSSING_DISTANCE),
++            }));
++        });
++    }
++}
++
++fn visible_position(actors: &[ObservedActor], seat: SeatId) -> Option<Position> {
++    actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(actor) if actor.seat == seat && actor.alive => Some(actor.position),
++        _ => None,
++    })
+@@ -198,3 +280,3 @@
+-#[ignore = "reporting-only Hard71 Map67 mob-defense plant feasibility"]
+-fn selected_hard71_map67_mob_plant_feasibility() {
+-    let case = case(67, "hard71-map67-mob-plant-feasibility");
++#[ignore = "reporting-only Hard71 Map67 public reservation clearance"]
++fn selected_hard71_map67_reservation_clearance() {
++    let case = case(67, "hard71-map67-reservation-clearance");
+@@ -222,0 +305,13 @@
++    let expected_reservation_observations = MAP67_RESERVATION_TICKS
++        .flat_map(|tick| [SeatId::Two, SeatId::Four].map(|seat| (tick, seat)))
++        .collect::<BTreeSet<_>>();
++    assert_eq!(
++        audit.captured_reservation_observations,
++        expected_reservation_observations
++    );
++    let first_clear_tick = audit
++        .reservation_observations
++        .iter()
++        .filter(|value| value["recipient"] == "Two" && value["clear"] == true)
++        .map(|value| value["tick"].as_u64().unwrap())
++        .min();
+@@ -226,0 +322,9 @@
++            "reservationObservations": audit.reservation_observations,
++            "reservationCompleteness": {
++                "requestedTicks": MAP67_RESERVATION_TICKS.collect::<Vec<_>>(),
++                "requestedRecipients": ["Two", "Four"],
++                "capturedCount": audit.captured_reservation_observations.len(),
++                "complete": audit.captured_reservation_observations
++                    == expected_reservation_observations,
++            },
++            "firstPublicClearTick": first_clear_tick,
+@@ -228,0 +333,11 @@
++            "equalities": {
++                "acceptedOperationStreamsExact": baseline.operations == audit.operations,
++                "finalSimulationExact": control.final_inspection.simulation
++                    == observed.final_inspection.simulation,
++                "roundReportsExact": control.final_inspection.reports
++                    == observed.final_inspection.reports,
++                "deterministicMeasurementExact": control.measurement.deterministic
++                    == observed.measurement.deterministic,
++                "shadowExact": observed.measurement.deterministic.shadow_exact,
++                "replay44Exact": observed.measurement.deterministic.replay_exact,
++            },
+@@ -230 +345 @@
+-            "scopeBoundary": "reporting-only audit after authentic worker result; no authority",
++            "scopeBoundary": "public-observation reporting only; no authority or native input changes",
+@@ -315,0 +431,2 @@
++                    reservation_observations: Vec::new(),
++                    captured_reservation_observations: BTreeSet::new(),
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -224,0 +225 @@
++        super::hard71_mob_plant_feasibility_tests::observe_post_step(&driver);

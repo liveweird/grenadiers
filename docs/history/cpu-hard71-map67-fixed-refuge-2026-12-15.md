@@ -35,6 +35,18 @@ The next question is whether a movement-only setup can be certified at
 At the later ordinary worker decision at 822, the existing conservative
 mob reach bound already covers every terminal plant refuge.
 
+## Observed corridor clearance
+
+The paired reservation replay sampled the latest public CPU observations
+for Seat Two and Seat Four on every update from 807 through 822. Both
+recipients first reported a clear East crossing at 819. The ordinary
+player collision kernel accepted 0 of 640 units from the reference point
+`(13184, 5632)` up through update 818 and accepted all 640 from update 819.
+Seat Four had moved to `(13824, 6361)` in the published 819 observation.
+The next authentic Seat Two planning decision was at 822. This timing is
+specific to the control replay. A different approach can change how Seat
+Four moves and must be checked against fresh observations.
+
 ## Verification
 
 The reporting-only trial preserved the full native operation stream,
@@ -52,3 +64,11 @@ with Rust 1.100.1, the lockfile and `cpu-experiments`. Run
 The traced native log is under `target/cpu-hard71-mob-plant-refuge-trace/`
 as `native-refuge-trace.log` with SHA-256
 `c1b006f6411cbbba23b9be4c6c50411d3e5b886763ee36a2e2cf5db6f75f344e`.
+
+Apply the [reservation fixture](fixtures/cpu-hard71-map67-reservation.patch)
+after the fixed-refuge fixture and run
+`selected_hard71_map67_reservation_clearance --ignored --nocapture`.
+The paired native test passed with all 32 requested samples and exact
+accepted operations, final simulation, round reports, shadow and Replay44.
+The `target/cpu-hard71-map67-reservation/native-reservation.log` SHA-256 is
+`747f9273d83555b771bf2b234ff7de60b80c36f5cb678b375bb3247d63080f2e`.

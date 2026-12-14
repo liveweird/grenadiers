@@ -1,0 +1,145 @@
+--- a/core/src/cpu/experimental/hard71_mob_defense_plant.rs
++++ b/core/src/cpu/experimental/hard71_mob_defense_plant.rs
+@@ -1,0 +2 @@
++use crate::cpu::lair_contact::{MobContactEnvelope, SourceKind};
+@@ -62,0 +64,72 @@
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ContactRouteSource {
++    pub id: Option<EntityId>,
++    pub lair: u8,
++    pub origin: Position,
++    pub begins_at: Tick,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct OrdinaryContactRouteTrace {
++    pub placement: PlannedBomb,
++    pub steps: Vec<RouteStep>,
++    pub first_update: Tick,
++    pub survive_until: Tick,
++    pub poses: Vec<Position>,
++    pub sources: Vec<ContactRouteSource>,
++    pub contact: Result<(), RouteFailure>,
++    pub work_spent: u32,
++}
++
++pub fn trace_ordinary_contact_route(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    request: PlantRequest,
++    work: &mut WorkBudget,
++) -> Result<OrdinaryContactRouteTrace, PlantFailure> {
++    let before = work.spent();
++    let plant = plan_lair_ordinary_plant(observation, history, request, work)?;
++    let route = plant.route();
++    let window = route.start_window();
++    assert_eq!(window.end.0.checked_sub(window.start.0), Some(1));
++    let lane = route
++        .lane(window.start)
++        .expect("ordinary first update lane");
++    let poses = (route.basis_tick().0..route.survive_until().0)
++        .map(|tick| {
++            lane.pose_at(Tick(tick))
++                .expect("complete route pose tape")
++                .0
++        })
++        .collect();
++    let contact = MobContactLease::certify_route(observation, route, work).map(|_| ());
++    let envelope = MobContactEnvelope::new(observation, &mut WorkBudget::new(WORK_ALLOWANCE))
++        .expect("public mob-contact sources");
++    let sources = envelope
++        .sources()
++        .iter()
++        .map(|source| {
++            let (id, lair) = match source.kind {
++                SourceKind::Existing { id, lair } => (Some(id), lair),
++                SourceKind::PossibleSpawn { lair } => (None, lair),
++            };
++            ContactRouteSource {
++                id,
++                lair,
++                origin: source.origin,
++                begins_at: source.begins_at,
++            }
++        })
++        .collect();
++    Ok(OrdinaryContactRouteTrace {
++        placement: *plant.placement(),
++        steps: route.steps().to_vec(),
++        first_update: window.start,
++        survive_until: route.survive_until(),
++        poses,
++        sources,
++        contact,
++        work_spent: work.spent() - before,
++    })
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -37,2 +37,3 @@
+-    FixedRefugeAttempt, FixedRefugeProof, Hard71MobDefensePlantAttempt, Hard71MobDefensePlantAudit,
+-    Hard71ObservedMobDefense, audit_east_first_refuges, audit_hard71_mob_defense_plant,
++    ContactRouteSource, FixedRefugeAttempt, FixedRefugeProof, Hard71MobDefensePlantAttempt,
++    Hard71MobDefensePlantAudit, Hard71ObservedMobDefense, OrdinaryContactRouteTrace,
++    audit_east_first_refuges, audit_hard71_mob_defense_plant, trace_ordinary_contact_route,
+--- a/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
+@@ -6 +6,3 @@
+-        experimental::{audit_east_first_refuges, audit_hard71_mob_defense_plant},
++        experimental::{
++            audit_east_first_refuges, audit_hard71_mob_defense_plant, trace_ordinary_contact_route,
++        },
+@@ -10 +12 @@
+-    game::{CellId, Direction, SeatId, Tick},
++    game::{CellId, Direction, SeatId, Terrain, Tick},
+@@ -72,0 +75,47 @@
++    let trace = trace_ordinary_contact_route(
++        observation,
++        witness.basis.hazard_memory,
++        PlantRequest {
++            execution_tick: Tick(parts.tick.0 + 7),
++            settled_stop_tick: witness.basis.settled_stop_tick,
++            first_movement: MovementIntent::Direction(Direction::East),
++            limits: RouteLimits::default(),
++        },
++        &mut WorkBudget::new(parent_remaining),
++    )
++    .expect("ordinary East plant route within native remaining work");
++    assert_eq!(
++        trace.contact,
++        Err(grenadiers_core::cpu::routing::RouteFailure::NoRoute)
++    );
++    let terrain = parts
++        .arena
++        .terrain
++        .chunks(usize::from(parts.arena.width))
++        .map(|row| {
++            row.iter()
++                .map(|tile| match tile {
++                    Terrain::Wall => '#',
++                    Terrain::Floor => '.',
++                })
++                .collect::<String>()
++        })
++        .collect::<Vec<_>>();
++    let contact_trace = json!({
++        "movement": "East",
++        "firstUpdate": trace.first_update.0,
++        "surviveUntil": trace.survive_until.0,
++        "plantCell": [trace.placement.cell.column, trace.placement.cell.row],
++        "detonation": trace.placement.detonates_at.0,
++        "steps": format!("{:?}", trace.steps),
++        "contact": format!("{:?}", trace.contact),
++        "workSpent": trace.work_spent,
++        "immutableTerrain": terrain,
++        "poses": trace.poses.iter().map(|position| [position.x, position.y]).collect::<Vec<_>>(),
++        "sources": trace.sources.iter().map(|source| json!({
++            "mob": source.id.map(|id| id.0),
++            "lair": source.lair,
++            "origin": [source.origin.x, source.origin.y],
++            "beginsAt": source.begins_at.0,
++        })).collect::<Vec<_>>(),
++    });
+@@ -168,0 +218 @@
++            "contactTrace": contact_trace,

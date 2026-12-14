@@ -56,8 +56,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds exact mob overlap in ten of 16 CPU eliminations. Seat Two repeatedly
     accepts Stop while mobs close in. The [native worker audit](docs/history/cpu-current-mob-stop-basis-2026-12-14.md)
     finds swept and stopped mob contact failures in Map 67 and a teleporter
-    candidate-pair rejection in Map 41. Compare shorter admission windows
-    with the existing stopped-safety guarantees intact.
+    candidate-pair rejection in Map 41. The [window probe](docs/history/cpu-current-mob-window-probe-2026-12-14.md)
+    certifies a short escape before the Map 41 reveal and finds early lateral
+    moves in Map 67. Check both through full native admission and survival.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

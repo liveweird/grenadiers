@@ -1,0 +1,868 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_reveal_window.rs
+@@ -0,0 +1,111 @@
++use std::cell::RefCell;
++
++use crate::cpu::MovementIntent;
++use crate::cpu::forecast::TickWindow;
++use crate::game::{SeatId, Tick};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard70RevealWindowSelection {
++    pub movement: MovementIntent,
++    pub hold_ticks: u8,
++    pub start_window: TickWindow,
++    pub stopped_safe_until: Tick,
++    pub clearance_before: u32,
++    pub clearance_after: u32,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Hard70RevealWindowSummary {
++    pub naked_stop_seen: bool,
++    pub eligible: bool,
++    pub earliest_flame_expiry: Option<Tick>,
++    pub pulse_attempts: u8,
++    pub certified_progresses: u8,
++    pub selected: Option<Hard70RevealWindowSelection>,
++}
++
++struct Active {
++    seat: SeatId,
++    summary: Hard70RevealWindowSummary,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
++}
++
++struct ScopeGuard(bool);
++
++impl Drop for ScopeGuard {
++    fn drop(&mut self) {
++        if self.0 {
++            ACTIVE.with(|active| {
++                active.borrow_mut().pop();
++            });
++        }
++    }
++}
++
++pub fn with_hard70_reveal_window_recovery<T>(
++    seat: SeatId,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70RevealWindowSummary) {
++    ACTIVE.with(|active| {
++        active.borrow_mut().push(Active {
++            seat,
++            summary: Hard70RevealWindowSummary::default(),
++        });
++    });
++    let mut guard = ScopeGuard(true);
++    let result = operation();
++    let state = ACTIVE.with(|active| active.borrow_mut().pop());
++    guard.0 = false;
++    (
++        result,
++        state.map_or(Hard70RevealWindowSummary::default(), |state| state.summary),
++    )
++}
++
++pub(crate) fn enabled(seat: SeatId) -> bool {
++    ACTIVE.with(|active| {
++        active
++            .borrow()
++            .last()
++            .is_some_and(|active| active.seat == seat)
++    })
++}
++
++fn update(seat: SeatId, operation: impl FnOnce(&mut Hard70RevealWindowSummary)) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        if let Some(active) = active.last_mut().filter(|active| active.seat == seat) {
++            operation(&mut active.summary);
++        }
++    });
++}
++
++pub(crate) fn record_naked_stop(seat: SeatId) {
++    update(seat, |summary| summary.naked_stop_seen = true);
++}
++
++pub(crate) fn record_eligible(seat: SeatId, expiry: Tick) {
++    update(seat, |summary| {
++        summary.eligible = true;
++        summary.earliest_flame_expiry = Some(expiry);
++    });
++}
++
++pub(crate) fn record_attempt(seat: SeatId) {
++    update(seat, |summary| {
++        summary.pulse_attempts = summary.pulse_attempts.saturating_add(1);
++    });
++}
++
++pub(crate) fn record_progress(seat: SeatId) {
++    update(seat, |summary| {
++        summary.certified_progresses = summary.certified_progresses.saturating_add(1);
++    });
++}
++
++pub(crate) fn record_selected(seat: SeatId, selected: Hard70RevealWindowSelection) {
++    update(seat, |summary| summary.selected = Some(selected));
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -12,0 +13 @@
++pub(crate) mod hard70_reveal_window;
+@@ -34,0 +36,3 @@
++};
++pub use hard70_reveal_window::{
++    Hard70RevealWindowSelection, Hard70RevealWindowSummary, with_hard70_reveal_window_recovery,
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -60,0 +61,2 @@
++#[cfg(feature = "cpu-experiments")]
++mod reveal_window_recovery;
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -84 +84 @@
+-    super::reactive_plant::plan_hard_reactive_with_modes(
++    let plan = super::reactive_plant::plan_hard_reactive_with_modes(
+@@ -93 +93,18 @@
+-    )
++    )?;
++    #[cfg(feature = "cpu-experiments")]
++    if origin.is_none()
++        && crate::cpu::experimental::hard70_reveal_window::enabled(observation.parts().recipient)
++        && plan.survival.control.intent == crate::cpu::Intent::STOP
++        && plan.survival.lease.is_none()
++        && plan.survival.execution.is_none()
++        && plan.contact.is_none()
++    {
++        return Ok(super::reveal_window_recovery::recover(
++            observation,
++            history,
++            settled_stop_tick,
++            plan,
++            work,
++        ));
++    }
++    Ok(plan)
+--- /dev/null
++++ b/core/src/cpu/survival/reveal_window_recovery.rs
+@@ -0,0 +1,311 @@
++use crate::cpu::experimental::{Hard70RevealWindowSelection, hard70_reveal_window as audit};
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::policy::ControlPlan;
++use crate::cpu::routing::{PulseRequest, RouteMode, certify_lair_pulse};
++use crate::cpu::{Intent, MovementIntent, Observation, ObservedFlame, WorkBudget};
++use crate::game::types::HALF_FOOTPRINT;
++use crate::game::{Direction, MobView, Position, Tick};
++
++use super::{LairSurvivalPlan, SurvivalPlan};
++
++const ORDINARY_HORIZON_TICKS: u64 = 20;
++const FINAL_STOP_TICKS: u64 = 9;
++
++struct Candidate {
++    plan: LairSurvivalPlan,
++    selection: Hard70RevealWindowSelection,
++}
++
++pub(super) fn recover(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    original: LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    let parts = observation.parts();
++    let seat = parts.recipient;
++    audit::record_naked_stop(seat);
++    let Some(lairs) = observation.respawn_lairs() else {
++        return original;
++    };
++    let Some(actor) = super::compatibility::actor(observation) else {
++        return original;
++    };
++    if parts.rules.version != 10
++        || !parts.rules.settings.enabled_items().contains_teleporter()
++        || !actor.alive
++        || actor.voluntary_actions_frozen
++    {
++        return original;
++    }
++    if !take_items(work, parts.flames.len()) {
++        return original;
++    }
++    let Some(expiry) = earliest_flame_expiry(parts.tick, &parts.flames) else {
++        return original;
++    };
++    let Some(through) = parts.tick.0.checked_add(ORDINARY_HORIZON_TICKS).map(Tick) else {
++        return original;
++    };
++    if !take_items(work, lairs.mobs().len())
++        || !has_approaching_mob(actor.position, lairs.mobs())
++        || !crate::cpu::has_urgent_lair_threat(observation, through, work)
++    {
++        return original;
++    }
++    audit::record_eligible(seat, expiry);
++    let Ok(hazards) = forecast(observation, history, None, ForecastLimits::default(), work) else {
++        return original;
++    };
++    if !take_items(work, lairs.mobs().len()) {
++        return original;
++    }
++    let clearance_before = minimum_clearance(actor.position, actor.position, lairs.mobs());
++    for hold_ticks in [3, 1] {
++        let Some((start_window, stopped_safe_until)) =
++            recovery_window(parts.tick, expiry, hold_ticks)
++        else {
++            continue;
++        };
++        let mut best = None;
++        for direction in [
++            Direction::North,
++            Direction::East,
++            Direction::South,
++            Direction::West,
++        ] {
++            audit::record_attempt(seat);
++            let movement = MovementIntent::Direction(direction);
++            let request = PulseRequest {
++                movement,
++                hold_ticks,
++                start_window,
++                stopped_safe_until,
++                mode: RouteMode::CertifiedOnly,
++                settled_stop_tick,
++            };
++            let Ok((lease, contact)) = certify_lair_pulse(observation, &hazards, request, work)
++            else {
++                continue;
++            };
++            if !crate::cpu::routing::pit_clear(observation, &lease, work).unwrap_or(false)
++                || !super::compatibility::visible_rivals_allow_bounds(
++                    observation,
++                    actor.position,
++                    lease.pose_after(1),
++                )
++            {
++                continue;
++            }
++            let endpoint = lease.pose_after(hold_ticks);
++            if !take_items(work, lairs.mobs().len()) {
++                return original;
++            }
++            let clearance_after = minimum_clearance(endpoint.min(), endpoint.max(), lairs.mobs());
++            if clearance_after <= clearance_before {
++                continue;
++            }
++            audit::record_progress(seat);
++            let selection = Hard70RevealWindowSelection {
++                movement,
++                hold_ticks,
++                start_window,
++                stopped_safe_until,
++                clearance_before,
++                clearance_after,
++            };
++            let plan = LairSurvivalPlan {
++                survival: SurvivalPlan {
++                    control: ControlPlan {
++                        intent: Intent {
++                            movement,
++                            manual: None,
++                        },
++                        hold_ticks,
++                        next_memory: original.survival.control.next_memory,
++                    },
++                    lease: Some(lease),
++                    execution: None,
++                },
++                contact: Some(contact),
++            };
++            if best
++                .as_ref()
++                .is_none_or(|old: &Candidate| clearance_after > old.selection.clearance_after)
++            {
++                best = Some(Candidate { plan, selection });
++            }
++        }
++        if let Some(best) = best {
++            audit::record_selected(seat, best.selection);
++            return best.plan;
++        }
++    }
++    original
++}
++
++fn take_items(work: &mut WorkBudget, count: usize) -> bool {
++    u32::try_from(count)
++        .ok()
++        .is_some_and(|count| work.try_take(count).is_ok())
++}
++
++fn earliest_flame_expiry(basis: Tick, flames: &[ObservedFlame]) -> Option<Tick> {
++    flames
++        .iter()
++        .filter_map(|flame| {
++            basis
++                .0
++                .checked_add(u64::from(flame.remaining_ticks))
++                .map(Tick)
++        })
++        .min()
++}
++
++fn recovery_window(basis: Tick, expiry: Tick, hold_ticks: u8) -> Option<(TickWindow, Tick)> {
++    let start = basis.0.checked_add(1)?;
++    let ordinary_end = basis.0.checked_add(8)?;
++    let suffix = u64::from(hold_ticks).checked_add(FINAL_STOP_TICKS)?;
++    let reveal_end = expiry.0.checked_sub(suffix)?;
++    let end = ordinary_end.min(reveal_end);
++    (start < end && end < ordinary_end).then_some((
++        TickWindow {
++            start: Tick(start),
++            end: Tick(end),
++        },
++        Tick(end.checked_add(suffix)?),
++    ))
++}
++
++fn has_approaching_mob(actor: Position, mobs: &[MobView]) -> bool {
++    mobs.iter().any(|mob| {
++        if mob.frozen {
++            return false;
++        }
++        let mut projected = mob.position;
++        match mob.heading {
++            Direction::North => projected.y -= 1,
++            Direction::East => projected.x += 1,
++            Direction::South => projected.y += 1,
++            Direction::West => projected.x -= 1,
++        }
++        minimum_clearance(actor, actor, std::slice::from_ref(mob))
++            > clearance_to_position(actor, actor, projected)
++    })
++}
++
++fn minimum_clearance(min: Position, max: Position, mobs: &[MobView]) -> u32 {
++    mobs.iter()
++        .map(|mob| clearance_to_position(min, max, mob.position))
++        .min()
++        .unwrap_or(u32::MAX)
++}
++
++fn clearance_to_position(min: Position, max: Position, position: Position) -> u32 {
++    let contact = i64::from(HALF_FOOTPRINT) * 2 - 1;
++    let axis = |value: i32, low: i32, high: i32| {
++        if value < low {
++            i64::from(low) - i64::from(value)
++        } else if value > high {
++            i64::from(value) - i64::from(high)
++        } else {
++            0
++        }
++        .saturating_sub(contact)
++        .max(0)
++    };
++    u32::try_from(axis(position.x, min.x, max.x) + axis(position.y, min.y, max.y))
++        .unwrap_or(u32::MAX)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::game::EntityId;
++
++    fn mob(position: Position, heading: Direction, frozen: bool) -> MobView {
++        MobView {
++            id: EntityId(9),
++            lair: 0,
++            position,
++            heading,
++            frozen,
++        }
++    }
++
++    #[test]
++    fn deadline_window_preserves_the_full_suffix_before_reveal() {
++        let (window, safe) = recovery_window(Tick(882), Tick(898), 3).unwrap();
++        assert_eq!(
++            (window.start, window.end, safe),
++            (Tick(883), Tick(886), Tick(898))
++        );
++        let (window, safe) = recovery_window(Tick(885), Tick(898), 1).unwrap();
++        assert_eq!(
++            (window.start, window.end, safe),
++            (Tick(886), Tick(888), Tick(898))
++        );
++        assert_eq!(recovery_window(Tick(888), Tick(898), 1), None);
++        assert_eq!(recovery_window(Tick(882), Tick(1_000), 3), None);
++    }
++
++    #[test]
++    fn empty_flames_have_no_public_reveal_cutoff() {
++        assert_eq!(earliest_flame_expiry(Tick(40), &[]), None);
++    }
++
++    #[test]
++    fn urgency_requires_a_visible_unfrozen_mob_heading_closer() {
++        let actor = Position { x: 1_000, y: 1_000 };
++        assert_eq!(
++            clearance_to_position(actor, actor, Position { x: 1_000, y: 2_000 }),
++            361
++        );
++        assert!(has_approaching_mob(
++            actor,
++            &[mob(
++                Position { x: 1_000, y: 2_000 },
++                Direction::North,
++                false
++            )]
++        ));
++        assert!(!has_approaching_mob(
++            actor,
++            &[mob(
++                Position { x: 1_000, y: 2_000 },
++                Direction::South,
++                false
++            )]
++        ));
++        assert!(!has_approaching_mob(
++            actor,
++            &[mob(Position { x: 1_000, y: 2_000 }, Direction::North, true)]
++        ));
++    }
++
++    #[test]
++    fn equal_or_nearer_pose_bounds_are_not_geometric_progress() {
++        let mob = mob(Position { x: 1_000, y: 2_000 }, Direction::North, false);
++        let current = minimum_clearance(
++            Position { x: 1_000, y: 1_000 },
++            Position { x: 1_000, y: 1_000 },
++            &[mob],
++        );
++        assert_eq!(
++            minimum_clearance(
++                Position { x: 1_000, y: 1_000 },
++                Position { x: 1_000, y: 1_000 },
++                &[mob],
++            ),
++            current
++        );
++        assert!(
++            minimum_clearance(
++                Position { x: 1_000, y: 900 },
++                Position { x: 1_000, y: 900 },
++                &[mob],
++            ) > current
++        );
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_reveal_window_projection.rs
+@@ -0,0 +1,88 @@
++use std::collections::VecDeque;
++
++use grenadiers_core::game::{
++    State, StepEvent, StepEventKind, StepReport, geometry::position_overlaps_cell,
++    types::HALF_FOOTPRINT,
++};
++use serde_json::{Value, json};
++
++use super::super::current_default_terminal_tests::projection::physical_value;
++
++pub(super) fn poststep(state: &State, report: &StepReport) -> Value {
++    physical_value(state, report)
++}
++
++pub(super) fn terminal(
++    state: &State,
++    report: &StepReport,
++    event: &StepEvent,
++    history: &VecDeque<Value>,
++) -> Value {
++    let StepEventKind::ActorEliminated { id, seat } = event.kind else {
++        unreachable!()
++    };
++    let actor = state.actor(seat).expect("eliminated actor remains present");
++    let position = actor.position();
++    let public = state.public_view();
++    let flame = public
++        .flames
++        .iter()
++        .any(|value| position_overlaps_cell(position, value.cell));
++    let raised = position.cell().is_some_and(|cell| {
++        state.spike_pits().unwrap_or_default().iter().any(|pit| {
++            pit.cell == cell && pit.phase == grenadiers_core::game::SpikePitPhase::Raised
++        })
++    });
++    let contact = i64::from(HALF_FOOTPRINT) * 2;
++    let mobs = state
++        .mobs()
++        .iter()
++        .map(|mob| {
++            let dx = i64::from(mob.position.x) - i64::from(position.x);
++            let dy = i64::from(mob.position.y) - i64::from(position.y);
++            json!({
++                "id": mob.id.0,
++                "position": point(mob.position),
++                "delta": [dx, dy],
++                "footprintOverlap": dx.abs() < contact && dy.abs() < contact,
++            })
++        })
++        .collect::<Vec<_>>();
++    let detonated = report
++        .events
++        .iter()
++        .filter_map(|event| match event.kind {
++            StepEventKind::BombDetonated(bomb) => Some(format!("{bomb:?}")),
++            _ => None,
++        })
++        .collect::<Vec<_>>();
++    let source = if flame && !detonated.is_empty() {
++        "flameWithSameStepDetonation"
++    } else if flame {
++        "visibleFlameAmbiguous"
++    } else if raised {
++        "raisedSpikeAtCell"
++    } else if mobs.iter().any(|mob| mob["footprintOverlap"] == true) {
++        "exactMobFootprintOverlap"
++    } else {
++        "unknown"
++    };
++    json!({
++        "tick": event.tick.0,
++        "actor": {"id": id.0, "seat": format!("{seat:?}"), "position": point(position)},
++        "sourceClassification": source,
++        "visibleFlameOverlapsFootprint": flame,
++        "raisedSpikeAtCell": raised,
++        "sameStepDetonatedBombs": detonated,
++        "mobs": mobs,
++        "boundedPostStepHistory": history,
++    })
++}
++
++fn point(position: grenadiers_core::game::Position) -> Value {
++    json!({
++        "x": position.x,
++        "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row]),
++    })
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_reveal_window_tests.rs
+@@ -0,0 +1,285 @@
++use std::{cell::RefCell, collections::VecDeque};
++
++use grenadiers_core::{
++    cpu::{
++        ObservedActor,
++        experimental::{Hard70RevealWindowSummary, with_hard70_reveal_window_recovery},
++    },
++    game::{SeatId, State, StepEventKind, StepReport},
++    room::CpuDifficulty,
++};
++use serde_json::{Value, json};
++
++use super::{
++    current_default_terminal_tests::projection::observation_value,
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::cpu::{CpuPlanner, PlannedResultWitness, PumpReport};
++use crate::game::rooms::roster_runtime::{RosterAction, RosterRuntime};
++
++#[path = "current_reveal_window_projection.rs"]
++mod projection;
++
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_REVEAL_WINDOW=";
++const FIRST: u64 = 870;
++const LAST: u64 = 930;
++const HISTORY: usize = 12;
++
++#[derive(Clone, Copy, Debug)]
++enum Arm {
++    Control,
++    Candidate,
++}
++
++struct Active {
++    arm: Arm,
++    plans: Vec<Value>,
++    actions: Vec<Value>,
++    window: Vec<Value>,
++    recent: VecDeque<Value>,
++    terminal: Option<Value>,
++    alive_observations_after_control_death: Vec<u64>,
++}
++
++struct Trace {
++    arm: Arm,
++    plans: Vec<Value>,
++    actions: Vec<Value>,
++    window: Vec<Value>,
++    terminal: Option<Value>,
++    alive_observations_after_control_death: Vec<u64>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| active.borrow().is_none()) {
++        return super::current_mob_stop_basis_tests::pump(planner);
++    }
++    planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let parts = witness.basis.observation.parts();
++    if parts.recipient != SeatId::Two || !(FIRST..=LAST).contains(&parts.tick.0) {
++        return;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let active = active.as_mut().unwrap();
++        active.plans.push(json!({
++            "observation": observation_value(witness.basis.observation),
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "escapeOriginPresent": witness.basis.escape_origin.is_some(),
++            "intent": witness.plan.map(|plan| format!("{:?}", plan.control.intent)),
++            "holdTicks": witness.plan.map(|plan| plan.control.hold_ticks),
++            "lease": witness.plan.and_then(|plan| plan.lease.as_ref()).map(|lease| json!({
++                "movement": format!("{:?}", lease.movement()),
++                "holdTicks": lease.hold_ticks(),
++                "startWindow": format!("{:?}", lease.start_window()),
++                "safeUntil": lease.safe_until().0,
++                "assurance": format!("{:?}", lease.assurance()),
++            })),
++            "contact": format!("{:?}", witness.contact),
++            "workSpent": witness.work_spent,
++            "rngDraws": {"before": witness.rng_draws_before, "after": witness.rng_draws_after},
++        }));
++    });
++}
++
++pub(super) fn observe_observation(observation: &grenadiers_core::cpu::Observation) {
++    let parts = observation.parts();
++    if parts.recipient != SeatId::Two || !(FIRST..=LAST).contains(&parts.tick.0) {
++        return;
++    }
++    let alive = parts.actors.iter().any(|actor| {
++        matches!(actor, ObservedActor::Visible(actor) if actor.seat == SeatId::Two && actor.alive)
++    });
++    if !alive || parts.tick.0 <= 898 {
++        return;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        active
++            .alive_observations_after_control_death
++            .push(parts.tick.0);
++    });
++}
++
++pub(super) fn observe_action(runtime: &RosterRuntime, seat: SeatId, action: &RosterAction) {
++    let tick = runtime.lifecycle().tick().0;
++    if seat != SeatId::Two || !(FIRST..=LAST).contains(&tick) {
++        return;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        active.actions.push(json!({
++            "preOperationLifecycleTick": tick,
++            "action": format!("{action:?}"),
++        }));
++    });
++}
++
++pub(super) fn observe_step(state: &State, report: &StepReport) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        let value = projection::poststep(state, report);
++        push_bounded(&mut active.recent, value.clone());
++        if (FIRST..=LAST).contains(&state.tick().0) {
++            active.window.push(value);
++        }
++        for event in &report.events {
++            if matches!(
++                event.kind,
++                StepEventKind::ActorEliminated {
++                    seat: SeatId::Two,
++                    ..
++                }
++            ) {
++                active.terminal = Some(projection::terminal(state, report, event, &active.recent));
++            }
++        }
++    });
++}
++
++fn capture<T>(arm: Arm, operation: impl FnOnce() -> T) -> (T, Trace) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    arm,
++                    plans: Vec::new(),
++                    actions: Vec::new(),
++                    window: Vec::new(),
++                    recent: VecDeque::new(),
++                    terminal: None,
++                    alive_observations_after_control_death: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let active = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    let trace = Trace {
++        arm: active.arm,
++        plans: active.plans,
++        actions: active.actions,
++        window: active.window,
++        terminal: active.terminal,
++        alive_observations_after_control_death: active.alive_observations_after_control_death,
++    };
++    drop(guard);
++    (result, trace)
++}
++
++#[test]
++#[ignore = "opt-in current-default reveal-window native verifier"]
++fn selected_current_reveal_window_map41() {
++    let case = EvaluationCase {
++        label: "current-reveal-window",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 41,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::FixedIdle,
++    };
++    let (control, control_trace) = capture(Arm::Control, || run(case, FULL_ROUND_CAP));
++    let ((candidate, summary), candidate_trace) = capture(Arm::Candidate, || {
++        with_hard70_reveal_window_recovery(SeatId::Two, || run(case, FULL_ROUND_CAP))
++    });
++    let control = control.expect("fixed control run");
++    let candidate = candidate.expect("fixed candidate run");
++    assert_native(&control);
++    assert_native(&candidate);
++    assert_eq!(
++        control.measurement.deterministic.round_result.as_deref(),
++        Some("Winner(Three)")
++    );
++    assert_eq!(control.measurement.deterministic.running_updates, 2_380);
++    assert_eq!(terminal_tick(&control_trace), Some(898));
++    assert!(summary.naked_stop_seen && summary.eligible);
++    assert!(summary.pulse_attempts > 0 && summary.certified_progresses > 0);
++    assert!(summary.selected.is_some());
++    assert!(!control_trace.plans.is_empty() && !candidate_trace.plans.is_empty());
++    assert!(!control_trace.actions.is_empty() && !candidate_trace.actions.is_empty());
++    println!(
++        "{MARKER}{}",
++        json!({
++            "case": {"arenaSeed": 41, "script": ReferenceScript::FixedIdle,
++                "simulationRootSeed": 113, "cpuSeedFingerprints": [71, 72, 73]},
++            "control": project(&control, &control_trace),
++            "candidate": project(&candidate, &candidate_trace),
++            "candidateScopeSummary": summary_value(summary),
++            "terminalDelayFromControl": terminal_tick(&candidate_trace).map(|tick| tick as i64 - 898),
++        })
++    );
++}
++
++fn assert_native(evidence: &EpisodeEvidence) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(
++        report.queue.outstanding + report.queue.failed + report.queue.dropped,
++        0
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
++
++fn project(evidence: &EpisodeEvidence, trace: &Trace) -> Value {
++    json!({"arm": format!("{:?}", trace.arm), "report": evidence.measurement.deterministic,
++        "workerPlans": trace.plans, "acceptedSeatTwoActions": trace.actions,
++        "postStepWindow": trace.window, "terminal": trace.terminal,
++        "alivePublicObservationTicksAfter898": trace.alive_observations_after_control_death})
++}
++
++fn terminal_tick(trace: &Trace) -> Option<u64> {
++    trace.terminal.as_ref()?.get("tick")?.as_u64()
++}
++
++fn summary_value(summary: Hard70RevealWindowSummary) -> Value {
++    json!({"nakedStopSeen": summary.naked_stop_seen, "eligible": summary.eligible,
++    "earliestFlameExpiry": summary.earliest_flame_expiry.map(|tick| tick.0),
++    "pulseAttempts": summary.pulse_attempts,
++    "certifiedProgresses": summary.certified_progresses,
++    "selected": summary.selected.map(|selected| json!({
++        "movement": format!("{:?}", selected.movement), "holdTicks": selected.hold_ticks,
++        "startWindow": format!("{:?}", selected.start_window),
++        "stoppedSafeUntil": selected.stopped_safe_until.0,
++        "clearanceBefore": selected.clearance_before,
++        "clearanceAfter": selected.clearance_after,
++    }))})
++}
++
++fn push_bounded(values: &mut VecDeque<Value>, value: Value) {
++    if values.len() == HISTORY {
++        values.pop_front();
++    }
++    values.push_back(value);
++}
+--- a/server/src/game/rooms/roster_owner/driver_cpu_observation.rs
++++ b/server/src/game/rooms/roster_owner/driver_cpu_observation.rs
+@@ -186,0 +187,2 @@
++        #[cfg(test)]
++        super::super::super::current_reveal_window_tests::observe_observation(observation);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -220,0 +221,2 @@
++        #[cfg(test)]
++        super::current_reveal_window_tests::observe_step(state, report);
+@@ -304 +306 @@
+-    return super::current_mob_stop_basis_tests::pump(planner);
++    return super::current_reveal_window_tests::pump(planner);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -131,0 +132,2 @@
++                #[cfg(test)]
++                super::current_reveal_window_tests::observe_action(shadow.runtime(), seat, &action);
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -16,0 +17,2 @@
++#[cfg(test)]
++mod current_reveal_window_tests;

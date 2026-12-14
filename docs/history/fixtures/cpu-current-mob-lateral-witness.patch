@@ -1,0 +1,420 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/lair_lateral_witness.rs
+@@ -0,0 +1,164 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::routing::{PulseRequest, RouteMode, certify_lair_pulse, pit_clear};
++use crate::cpu::survival::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin};
++use crate::cpu::{MovementIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::{Direction, SeatId, Tick};
++
++#[derive(Debug, Default, PartialEq, Eq)]
++pub struct LairLateralWitness {
++    pub attempted: Vec<Tick>,
++    pub certified: Vec<Tick>,
++}
++
++#[derive(Clone, Copy)]
++struct Trial {
++    seat: SeatId,
++    first: Tick,
++    last: Tick,
++    direction: Direction,
++    hold: u8,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<(Trial, LairLateralWitness)>> = const { RefCell::new(None) };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub fn with_lair_lateral_witness<T>(
++    seat: SeatId,
++    first: Tick,
++    last: Tick,
++    direction: Direction,
++    hold: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, LairLateralWitness) {
++    assert!(matches!(direction, Direction::East | Direction::West));
++    assert!(matches!(hold, 3 | 12));
++    assert!(last.0.checked_sub(first.0).is_some_and(|span| span <= 18));
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        assert!(active.is_none(), "lateral witness scope cannot be nested");
++        *active = Some((
++            Trial {
++                seat,
++                first,
++                last,
++                direction,
++                hold,
++            },
++            LairLateralWitness::default(),
++        ));
++    });
++    let scope = Scope;
++    let result = operation();
++    let (_, witness) = ACTIVE.with(|active| active.borrow_mut().take().expect("active witness"));
++    drop(scope);
++    (result, witness)
++}
++
++pub(crate) fn try_lateral(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    origin: Option<&PlantEscapeOrigin>,
++    mut plan: LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    let parts = observation.parts();
++    let Some(trial) = ACTIVE.with(|active| active.borrow().as_ref().map(|(trial, _)| *trial))
++    else {
++        return plan;
++    };
++    if parts.recipient != trial.seat
++        || parts.tick < trial.first
++        || parts.tick > trial.last
++        || origin.is_some()
++        || parts.rules.version != 10
++        || plan.survival.execution.is_some()
++        || plan.survival.control.intent.manual.is_some()
++        || !observation
++            .respawn_lairs()
++            .is_some_and(|lairs| lairs.mobs().len() >= 2)
++    {
++        return plan;
++    }
++
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        active
++            .as_mut()
++            .expect("active witness")
++            .1
++            .attempted
++            .push(parts.tick);
++    });
++    let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
++        return plan;
++    };
++    let Some(until) = end.checked_add(u64::from(trial.hold) + 9) else {
++        return plan;
++    };
++    let Ok(hazards) = forecast(observation, history, None, ForecastLimits::default(), work) else {
++        return plan;
++    };
++    let movement = MovementIntent::Direction(trial.direction);
++    let request = PulseRequest {
++        movement,
++        hold_ticks: trial.hold,
++        start_window: TickWindow {
++            start: Tick(parts.tick.0 + 1),
++            end: Tick(end),
++        },
++        stopped_safe_until: Tick(until),
++        mode: if trial.hold == 3 {
++            RouteMode::AllowStationaryAssumptions
++        } else {
++            RouteMode::CertifiedOnly
++        },
++        settled_stop_tick,
++    };
++    let Ok((lease, contact)) = certify_lair_pulse(observation, &hazards, request, work) else {
++        return plan;
++    };
++    let Some(actor_x) = parts.actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(actor) if actor.seat == trial.seat => Some(actor.position.x),
++        _ => None,
++    }) else {
++        return plan;
++    };
++    let endpoint = lease.pose_after(trial.hold);
++    let progresses = match trial.direction {
++        Direction::East => endpoint.min().x > actor_x,
++        Direction::West => endpoint.max().x < actor_x,
++        Direction::North | Direction::South => false,
++    };
++    if !progresses {
++        return plan;
++    }
++    if !pit_clear(observation, &lease, work).unwrap_or(false) {
++        return plan;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        active
++            .as_mut()
++            .expect("active witness")
++            .1
++            .certified
++            .push(parts.tick);
++    });
++    plan.survival.control.intent.movement = movement;
++    plan.survival.control.hold_ticks = trial.hold;
++    plan.survival.lease = Some(lease);
++    plan.contact = Some(contact);
++    plan
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++pub(crate) mod lair_lateral_witness;
+@@ -36,0 +38 @@
++pub use lair_lateral_witness::{LairLateralWitness, with_lair_lateral_witness};
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -84 +84 @@
+-    super::reactive_plant::plan_hard_reactive_with_modes(
++    let ordinary = super::reactive_plant::plan_hard_reactive_with_modes(
+@@ -93 +93,13 @@
+-    )
++    );
++    #[cfg(feature = "cpu-experiments")]
++    let ordinary = ordinary.map(|plan| {
++        crate::cpu::experimental::lair_lateral_witness::try_lateral(
++            observation,
++            history,
++            settled_stop_tick,
++            origin,
++            plan,
++            work,
++        )
++    });
++    ordinary
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -0,0 +1,205 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::experimental::with_lair_lateral_witness,
++    game::{Direction, SeatId, State, StepEventKind, StepReport, Tick},
++    room::CpuDifficulty,
++};
++use serde::Serialize;
++use serde_json::json;
++
++use super::{
++    super::roster_runtime::RosterAction,
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++
++const FOCAL: SeatId = SeatId::Two;
++const START: Tick = Tick(1092);
++const ORIGINAL_DEATH: Tick = Tick(1119);
++const TRACE_START: u64 = 1068;
++const TRACE_END: u64 = 1250;
++
++#[derive(Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Trace {
++    moves: Vec<AcceptedMove>,
++    steps: Vec<FocalStep>,
++    eliminated_at: Option<u64>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct AcceptedMove {
++    accepted_at: u64,
++    direction: Option<String>,
++}
++
++#[derive(Serialize)]
++struct FocalStep {
++    update: u64,
++    position: [i32; 2],
++    alive: bool,
++    mobs: Vec<(u32, i32, i32)>,
++}
++
++thread_local! {
++    static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        TRACE.with(|trace| *trace.borrow_mut() = None);
++    }
++}
++
++fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
++    TRACE.with(|trace| {
++        let mut trace = trace.borrow_mut();
++        assert!(trace.is_none());
++        *trace = Some(Trace::default());
++    });
++    let guard = Guard;
++    let value = operation();
++    let trace = TRACE.with(|trace| trace.borrow_mut().take().unwrap());
++    drop(guard);
++    (value, trace)
++}
++
++pub(super) fn observe_action(tick: Tick, seat: SeatId, action: RosterAction) {
++    if seat == FOCAL
++        && (TRACE_START..=TRACE_END).contains(&tick.0)
++        && let RosterAction::Movement(direction) = action
++    {
++        TRACE.with(|trace| {
++            if let Some(trace) = trace.borrow_mut().as_mut() {
++                trace.moves.push(AcceptedMove {
++                    accepted_at: tick.0,
++                    direction: direction.map(|direction| format!("{direction:?}")),
++                });
++            }
++        });
++    }
++}
++
++pub(super) fn observe_step(state: &State, report: &StepReport) {
++    TRACE.with(|trace| {
++        let mut trace = trace.borrow_mut();
++        let Some(trace) = trace.as_mut() else { return };
++        if let Some(event) = report.events.iter().find(|event| {
++            matches!(
++                event.kind,
++                StepEventKind::ActorEliminated { seat: FOCAL, .. }
++            )
++        }) {
++            trace.eliminated_at = Some(event.tick.0);
++        }
++        if (TRACE_START..=TRACE_END).contains(&report.tick.0) {
++            let actor = state.actor(FOCAL).expect("fixed Seat Two");
++            trace.steps.push(FocalStep {
++                update: report.tick.0,
++                position: [actor.position().x, actor.position().y],
++                alive: actor.alive(),
++                mobs: state
++                    .mobs()
++                    .into_iter()
++                    .map(|mob| (mob.id.0, mob.position.x, mob.position.y))
++                    .collect(),
++            });
++        }
++    });
++}
++
++#[test]
++#[ignore = "opt-in controlled Map67 lateral witness through real owner admission"]
++fn selected_current_mob_lateral_witness() {
++    let case = EvaluationCase {
++        label: "current-mob-lateral-witness",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 67,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::BombRetreat,
++    };
++    let native = || run(case, FULL_ROUND_CAP).expect("native current default round");
++    let (control, baseline) = capture(native);
++    assert_run(&control);
++    assert_eq!(
++        control.measurement.deterministic.round_result.as_deref(),
++        Some("Winner(Three)")
++    );
++    assert_eq!(control.measurement.deterministic.running_updates, 2161);
++    assert_eq!(baseline.eliminated_at, Some(ORIGINAL_DEATH.0));
++    emit("ordinary", None, &control, &baseline, None);
++
++    for (label, direction, first, through, hold) in [
++        ("east-one", Direction::East, START, START, 3),
++        ("west-one", Direction::West, START, START, 3),
++        ("east-repeat", Direction::East, START, Tick(1107), 3),
++        ("west-repeat", Direction::West, START, Tick(1107), 3),
++        (
++            "east-earlier-full-hold",
++            Direction::East,
++            Tick(1074),
++            START,
++            12,
++        ),
++        (
++            "west-earlier-full-hold",
++            Direction::West,
++            Tick(1074),
++            START,
++            12,
++        ),
++    ] {
++        let ((trial, trace), witness) =
++            with_lair_lateral_witness(FOCAL, first, through, direction, hold, || capture(native));
++        assert_run(&trial);
++        emit(label, Some(through), &trial, &trace, Some(&witness));
++        if hold == 3 {
++            assert_eq!(witness.certified.first(), Some(&START));
++        }
++        if let Some(selected) = witness.certified.first() {
++            let direction = format!("{direction:?}");
++            assert!(trace.moves.iter().any(|movement| {
++                movement.accepted_at == selected.0
++                    && movement.direction.as_deref() == Some(direction.as_str())
++            }));
++        }
++    }
++}
++
++fn assert_run(evidence: &EpisodeEvidence) {
++    let report = &evidence.measurement.deterministic;
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert_eq!(
++        report.queue.failed + report.queue.dropped + report.queue.outstanding,
++        0
++    );
++}
++
++fn emit(
++    label: &str,
++    through: Option<Tick>,
++    evidence: &EpisodeEvidence,
++    trace: &Trace,
++    witness: Option<&grenadiers_core::cpu::experimental::LairLateralWitness>,
++) {
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_LATERAL_WITNESS={}",
++        json!({
++            "arm": label,
++            "through": through.map(|tick| tick.0),
++            "native": evidence.measurement.deterministic,
++            "witness": witness.map(|witness| json!({
++                "attempted": witness.attempted.iter().map(|tick| tick.0).collect::<Vec<_>>(),
++                "certified": witness.certified.iter().map(|tick| tick.0).collect::<Vec<_>>(),
++            })),
++            "trace": trace,
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -220,0 +221,2 @@
++        #[cfg(feature = "cpu-experiments")]
++        super::current_mob_lateral_witness_tests::observe_step(state, report);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -125,0 +126,6 @@
++                #[cfg(feature = "cpu-experiments")]
++                super::current_mob_lateral_witness_tests::observe_action(
++                    shadow.runtime().lifecycle().tick(),
++                    seat,
++                    action,
++                );
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -14,0 +15,2 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod current_mob_lateral_witness_tests;

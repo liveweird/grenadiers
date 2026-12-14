@@ -58,7 +58,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds swept and stopped mob contact failures in Map 67 and a teleporter
     candidate-pair rejection in Map 41. The [window probe](docs/history/cpu-current-mob-window-probe-2026-12-14.md)
     certifies a short escape before the Map 41 reveal and finds early lateral
-    moves in Map 67. Check both through full native admission and survival.
+    moves in Map 67. The [native escape trials](docs/history/cpu-current-mob-escape-trials-2026-12-14.md)
+    confirm the moves execute but still end in mob contact. Trace the corridor
+    approach and test earlier routes that can reach another exit.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

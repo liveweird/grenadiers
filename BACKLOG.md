@@ -158,8 +158,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     and scores 58 with zero losses. The [plant-first screen](docs/history/cpu-plant-first-urgent-fuse-2026-12-14.md)
     retains 59 with urgent fuses. Adding the frontier plant wins the Map 37
     Reactive case and gives up two Standard62 wins. Restricting the plant to
-    current retreat defers the two changed Standard62 placements by one cadence. Trace
-    progress across several observations before choosing a narrower trigger.
+    current retreat defers the two changed Standard62 placements by one cadence. The
+    [paired timing audit](docs/history/cpu-frontier-opportunity-timing-2026-12-14.md)
+    shows all three changed plants follow flame expiry by at most five updates.
+    The gained Reactive case continues the actor's current heading while both
+    Standard62 regressions switch axes. Check sustained heading alignment before
+    spending on another full frontier screen.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

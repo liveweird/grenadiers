@@ -1,0 +1,528 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_opportunity_timing_projection.rs
+@@ -0,0 +1,264 @@
++use serde_json::{Value, json};
++
++use super::super::super::super::map41_survival_capture::{
++    Map41Actor, Map41Event, Map41SurvivalStep,
++};
++use super::Captured;
++
++pub(super) fn paired(
++    root_execution: u64,
++    plant_cell: [u16; 2],
++    control: &Captured,
++    treatment: &Captured,
++) -> Value {
++    let divergence = first_input_divergence(control, treatment);
++    let divergence_tick = divergence
++        .as_ref()
++        .and_then(|row| row["tick"].as_u64())
++        .unwrap_or(root_execution);
++    let treatment_plant = treatment
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| {
++            event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.placed_at == root_execution && bomb.cell == plant_cell)
++        })
++        .expect("variant root physically places the pinned bomb");
++    json!({
++        "firstInputDivergence": divergence,
++        "timingDomains": timing_projection(divergence_tick, root_execution),
++        "control": arm(root_execution, divergence_tick, control),
++        "treatment": arm(root_execution, divergence_tick, treatment),
++        "treatmentRootPlant": treatment_plant,
++        "candidateCriterionInputs": {
++            "scope": "captured facts at or before the first changed input",
++            "dimensions": [
++                "sameCellDwellUpdates",
++                "signedDisplacement",
++                "oppositeMovementFlips",
++                "updatesSinceOwnPlant",
++                "updatesSinceDetonation",
++                "updatesSinceFlameExpiry",
++                "updatesSinceLocalBlockRemoval",
++            ],
++            "causation": "not inferred",
++            "avoidability": "not assessed",
++        },
++    })
++}
++
++fn first_input_divergence(control: &Captured, treatment: &Captured) -> Option<Value> {
++    let length = control
++        .native
++        .inputs
++        .len()
++        .max(treatment.native.inputs.len());
++    (0..length).find_map(|index| {
++        let left = control.native.inputs.get(index);
++        let right = treatment.native.inputs.get(index);
++        (left != right).then(|| {
++            let tick = left
++                .map(|input| input.drained_at_tick)
++                .into_iter()
++                .chain(right.map(|input| input.drained_at_tick))
++                .min();
++            json!({"index": index, "tick": tick, "control": left, "treatment": right})
++        })
++    })
++}
++
++fn arm(root_execution: u64, divergence_tick: u64, captured: &Captured) -> Value {
++    let anchor = divergence_tick;
++    let focal_index = captured.focal_seat.index();
++    let step = captured
++        .native
++        .steps
++        .iter()
++        .rev()
++        .find(|step| step.tick < anchor)
++        .expect("physical step before input divergence");
++    let actor = &step.actors[focal_index];
++    let dwell = same_cell_dwell(&captured.native.steps, focal_index, step, actor);
++    let command_values =
++        serde_json::to_value(&captured.commands).expect("command capture serializes");
++    let commands = command_values
++        .as_array()
++        .expect("command capture is an array");
++    let public_basis = commands.iter().rev().find(|row| {
++        row["observedTick"]
++            .as_u64()
++            .is_some_and(|tick| tick < anchor)
++    });
++    let root_public_basis = commands.iter().rev().find(|row| {
++        row["observedTick"]
++            .as_u64()
++            .is_some_and(|tick| tick < root_execution)
++    });
++    let prior_accepted_bomb = commands.iter().rev().find(|row| {
++        row["observedTick"]
++            .as_u64()
++            .is_some_and(|tick| tick < anchor)
++            && row["manual"] == "Bomb"
++            && row["bombAccepted"] == true
++    });
++    let focal_id = actor.id;
++    let previous_plant = previous_event(captured, anchor, |event| {
++        event.kind == "bombPlaced"
++            && event
++                .bomb
++                .as_ref()
++                .is_some_and(|bomb| bomb.owner == focal_id)
++    });
++    let previous_detonation =
++        previous_event(captured, anchor, |event| event.kind == "bombDetonated");
++    let last_flame = captured
++        .native
++        .hazard_tail
++        .iter()
++        .filter(|hazard| hazard.tick < anchor)
++        .flat_map(|hazard| &hazard.flames)
++        .filter(|flame| flame.expires_at <= anchor)
++        .max_by_key(|flame| flame.expires_at);
++    let last_removal = captured
++        .native
++        .removed_soft_cells
++        .iter()
++        .rev()
++        .find(|removal| {
++            removal.tick < anchor
++                && actor
++                    .cell
++                    .is_some_and(|cell| manhattan(cell, removal.cell) <= 2)
++        });
++    let movements = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| input.drained_at_tick >= dwell.start_tick && input.drained_at_tick < anchor)
++        .filter_map(|input| input.movement.as_deref())
++        .collect::<Vec<_>>();
++    let opposite_flips = movements
++        .windows(2)
++        .filter(|pair| opposite(pair[0], pair[1]))
++        .count();
++    json!({
++        "result": captured.report.round_result,
++        "runningUpdates": captured.report.running_updates,
++        "physicalSubsetFingerprint": captured.report.physical_subset_fingerprint,
++        "rootExecution": root_execution,
++        "measurementAnchor": anchor,
++        "sameCellDwell": {
++            "cell": actor.cell,
++            "startTick": dwell.start_tick,
++            "updates": anchor.saturating_sub(dwell.start_tick),
++            "signedDisplacement": [actor.x - dwell.start_x, actor.y - dwell.start_y],
++            "movementSamples": movements.len(),
++            "movementTransitions": movements.len().saturating_sub(1),
++            "oppositeMovementFlips": opposite_flips,
++        },
++        "previousAcceptedBombCommand": prior_accepted_bomb,
++        "previousPhysicalOwnPlant": previous_plant,
++        "updatesSinceOwnPlant": previous_plant.map(|event| anchor.saturating_sub(event.tick)),
++        "previousPhysicalDetonation": previous_detonation,
++        "updatesSinceDetonation": previous_detonation.map(|event| anchor.saturating_sub(event.tick)),
++        "latestObservedFlame": last_flame,
++        "updatesSinceFlameExpiry": last_flame.map(|flame| anchor.saturating_sub(flame.expires_at)),
++        "latestLocalBlockRemoval": last_removal,
++        "updatesSinceLocalBlockRemoval": last_removal.map(|row| anchor.saturating_sub(row.tick)),
++        "divergencePublicBasisCommand": public_basis,
++        "rootPublicBasisCommand": root_public_basis,
++        "physicalWindow": captured.native.steps.iter().filter(|row| {
++            row.tick.saturating_add(12) >= anchor && row.tick <= anchor
++        }).collect::<Vec<_>>(),
++        "inputWindow": captured.native.inputs.iter().filter(|row| {
++            row.drained_at_tick.saturating_add(24) >= anchor && row.drained_at_tick <= anchor
++        }).collect::<Vec<_>>(),
++    })
++}
++
++struct Dwell {
++    start_tick: u64,
++    start_x: i32,
++    start_y: i32,
++}
++
++fn same_cell_dwell(
++    steps: &[Map41SurvivalStep],
++    focal_index: usize,
++    latest: &Map41SurvivalStep,
++    actor: &Map41Actor,
++) -> Dwell {
++    let first = steps
++        .iter()
++        .rev()
++        .skip_while(|step| step.tick > latest.tick)
++        .take_while(|step| step.actors[focal_index].cell == actor.cell)
++        .last()
++        .unwrap_or(latest);
++    Dwell {
++        start_tick: first.tick,
++        start_x: first.actors[focal_index].x,
++        start_y: first.actors[focal_index].y,
++    }
++}
++
++fn previous_event(
++    captured: &Captured,
++    anchor: u64,
++    predicate: impl Fn(&Map41Event) -> bool,
++) -> Option<&Map41Event> {
++    captured
++        .native
++        .steps
++        .iter()
++        .rev()
++        .filter(|step| step.tick < anchor)
++        .flat_map(|step| step.events.iter().rev())
++        .find(|event| predicate(event))
++}
++
++fn opposite(left: &str, right: &str) -> bool {
++    matches!(
++        (left, right),
++        ("North", "South") | ("South", "North") | ("East", "West") | ("West", "East")
++    )
++}
++
++fn manhattan(left: [u16; 2], right: [u16; 2]) -> u16 {
++    left[0].abs_diff(right[0]) + left[1].abs_diff(right[1])
++}
++
++fn timing_projection(divergence_tick: u64, root_execution: u64) -> Value {
++    let signed = i64::try_from(divergence_tick)
++        .and_then(|left| i64::try_from(root_execution).map(|right| left - right))
++        .expect("league ticks fit signed timing projection");
++    json!({
++        "firstAcceptedInputTick": divergence_tick,
++        "variantRootExecutionTick": root_execution,
++        "inputMinusRootUpdates": signed,
++        "ordering": match signed.cmp(&0) {
++            std::cmp::Ordering::Less => "inputBeforeRoot",
++            std::cmp::Ordering::Equal => "sameTick",
++            std::cmp::Ordering::Greater => "inputAfterRoot",
++        },
++        "semantics": "input tick is native queue drain; root tick is optional planner program execution",
++    })
++}
++
++#[test]
++fn relative_timing_projection_preserves_before_same_and_after_root() {
++    for (input, root, delta, ordering) in [
++        (97, 100, -3, "inputBeforeRoot"),
++        (100, 100, 0, "sameTick"),
++        (103, 100, 3, "inputAfterRoot"),
++    ] {
++        let value = timing_projection(input, root);
++        assert_eq!(value["inputMinusRootUpdates"], delta);
++        assert_eq!(value["ordering"], ordering);
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_opportunity_timing_tests.rs
+@@ -0,0 +1,252 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        QuietFrontierEscapeDevelopmentSummary,
++        future_fuse_retained_guard::with_urgent_future_fuse_retained_guard,
++        with_ordinary_root_development, with_quiet_frontier_escape_retreat_development,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::super::{
++    Focal, LeagueCase, LeagueReport, ReferenceProfile, map41_survival_capture, map41_survival_tests,
++};
++use super::super::run_strongest;
++
++#[path = "cpu_challenger_league_frontier_opportunity_timing_projection.rs"]
++mod projection;
++
++const MARKER: &str = "GRENADIERS_CPU_FRONTIER_OPPORTUNITY_TIMING=";
++
++#[derive(Clone, Copy)]
++struct FrozenArm {
++    result: &'static str,
++    updates: u64,
++    fingerprint: &'static str,
++}
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    label: &'static str,
++    arena_seed: u8,
++    focal_seat: SeatId,
++    reference: ReferenceProfile,
++    execution: u64,
++    plant_cell: [u16; 2],
++    control: FrozenArm,
++    treatment: FrozenArm,
++}
++
++const CASES: [FrozenCase; 3] = [
++    FrozenCase {
++        label: "map17-seat-two-standard62",
++        arena_seed: 17,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        execution: 4_570,
++        plant_cell: [5, 11],
++        control: FrozenArm {
++            result: "Winner(Two)",
++            updates: 10_591,
++            fingerprint: "16872d1df559b8bd",
++        },
++        treatment: FrozenArm {
++            result: "Draw(Timeout)",
++            updates: 10_800,
++            fingerprint: "77d3b8d4c39d4866",
++        },
++    },
++    FrozenCase {
++        label: "map37-seat-one-standard62",
++        arena_seed: 37,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++        execution: 1_456,
++        plant_cell: [6, 1],
++        control: FrozenArm {
++            result: "Winner(One)",
++            updates: 9_796,
++            fingerprint: "ad74973a987cf481",
++        },
++        treatment: FrozenArm {
++            result: "Draw(Timeout)",
++            updates: 10_800,
++            fingerprint: "2098971d1f55d441",
++        },
++    },
++    FrozenCase {
++        label: "map37-seat-two-reactive",
++        arena_seed: 37,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++        execution: 1_957,
++        plant_cell: [8, 11],
++        control: FrozenArm {
++            result: "Draw(Timeout)",
++            updates: 10_800,
++            fingerprint: "339a128376c058e0",
++        },
++        treatment: FrozenArm {
++            result: "Winner(Two)",
++            updates: 6_826,
++            fingerprint: "84be389c0e7b1cd9",
++        },
++    },
++];
++
++pub(super) struct Captured {
++    pub(super) report: LeagueReport,
++    pub(super) native: map41_survival_capture::Map41SurvivalCapture,
++    pub(super) commands: Vec<map41_survival_tests::CommandWitness>,
++    pub(super) frontier: Option<QuietFrontierEscapeDevelopmentSummary>,
++    pub(super) focal_seat: SeatId,
++}
++
++#[test]
++#[ignore = "opt-in paired frontier opportunity timing audit"]
++fn selected_frontier_opportunity_timing_native_audit() {
++    for spec in CASES {
++        let case = league_case(spec);
++        let control = capture(case, false);
++        let treatment = capture(case, true);
++        assert_arm(&control, spec.control);
++        assert_arm(&treatment, spec.treatment);
++        let first = treatment
++            .frontier
++            .expect("retreat-frontier summary")
++            .first
++            .expect("selected retreat-frontier root");
++        assert_eq!(first.execution_tick.0, spec.execution);
++        assert_eq!(
++            first.outcome,
++            grenadiers_core::cpu::experimental::QuietFrontierEscapeOutcome::Selected
++        );
++        let value = projection::paired(spec.execution, spec.plant_cell, &control, &treatment);
++        println!(
++            "{MARKER}{}",
++            json!({
++                "case": [spec.arena_seed, format!("{:?}", spec.focal_seat), 101, format!("{:?}", spec.reference)],
++                "runtimeIdentity": {
++                    "label": spec.label,
++                    "focal": "experiment-search-v1",
++                    "reference": spec.reference.identity(),
++                    "focalSeed": 47,
++                    "referenceSeed": 31,
++                },
++                "variantRoot": format!("{first:?}"),
++                "evidence": value,
++            })
++        );
++    }
++}
++
++fn league_case(spec: FrozenCase) -> LeagueCase {
++    LeagueCase {
++        label: spec.label,
++        arena_seed: spec.arena_seed,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: spec.focal_seat,
++        reference: spec.reference,
++    }
++}
++
++fn capture(case: LeagueCase, treatment: bool) -> Captured {
++    let base = || {
++        map41_survival_tests::capture_commands(case.focal_seat, true, || {
++            map41_survival_capture::capture_blocks_with_hazard_tail(case.focal_seat, 10_800, || {
++                run_strongest(case)
++            })
++        })
++    };
++    if treatment {
++        let ((((((report, _lateral), native), commands), frontier), guard), ordinary) =
++            with_ordinary_root_development(|| {
++                with_urgent_future_fuse_retained_guard(|| {
++                    with_quiet_frontier_escape_retreat_development(base)
++                })
++            });
++        assert_summaries(
++            &report,
++            guard.overflowed,
++            ordinary.attempts,
++            ordinary.completed,
++            ordinary.selected,
++        );
++        Captured {
++            report,
++            native,
++            commands,
++            frontier: Some(frontier),
++            focal_seat: case.focal_seat,
++        }
++    } else {
++        let (((((report, _lateral), native), commands), guard), ordinary) =
++            with_ordinary_root_development(|| with_urgent_future_fuse_retained_guard(base));
++        assert_summaries(
++            &report,
++            guard.overflowed,
++            ordinary.attempts,
++            ordinary.completed,
++            ordinary.selected,
++        );
++        Captured {
++            report,
++            native,
++            commands,
++            frontier: None,
++            focal_seat: case.focal_seat,
++        }
++    }
++}
++
++fn assert_summaries(
++    report: &LeagueReport,
++    overflowed: bool,
++    attempts: u64,
++    completed: u64,
++    selected: u64,
++) {
++    assert!(!overflowed);
++    assert!(completed <= attempts);
++    assert!(selected <= completed);
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0 && report.cpu_actions == 0);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_eq!(report.queue.failed, 0);
++    assert_eq!(report.queue.dropped, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++}
++
++fn assert_arm(captured: &Captured, expected: FrozenArm) {
++    let focal = &captured.report.sides[captured.focal_seat.index()];
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some(expected.result)
++    );
++    assert_eq!(captured.report.running_updates, expected.updates);
++    assert_eq!(
++        captured.report.physical_subset_fingerprint,
++        expected.fingerprint
++    );
++    assert_eq!(captured.native.steps.len() as u64, expected.updates);
++    assert_eq!(captured.commands.len() as u64, focal.decisions);
++    assert_eq!(
++        captured
++            .native
++            .inputs
++            .iter()
++            .filter(|input| input.kind == "movement")
++            .count() as u64,
++        focal.movement_admitted
++    );
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(|command| command.admission_recorded())
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -12,0 +13,3 @@
++
++#[path = "cpu_challenger_league_frontier_opportunity_timing_tests.rs"]
++mod frontier_opportunity_timing_tests;

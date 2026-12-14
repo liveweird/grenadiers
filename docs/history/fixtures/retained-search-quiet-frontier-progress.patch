@@ -1,0 +1,133 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -180,0 +181 @@
++    with_quiet_frontier_escape_progress,
+--- a/core/src/cpu/experimental/quiet_frontier_escape_development.rs
++++ b/core/src/cpu/experimental/quiet_frontier_escape_development.rs
+@@ -11 +11 @@
+-use super::scoring::score_diagnostic;
++use super::scoring::{reverses_committed_progress, score_diagnostic};
+@@ -24,0 +25 @@
++    ReversesProgress,
+@@ -50,0 +52 @@
++    pub progress_vetoes: u64,
+@@ -53,0 +56,6 @@
++#[derive(Clone, Copy)]
++enum Mode {
++    Open,
++    PreserveProgress,
++}
++
+@@ -55 +63 @@
+-    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static MODE: Cell<Option<Mode>> = const { Cell::new(None) };
+@@ -64 +72 @@
+-        ENABLED.with(|enabled| enabled.set(false));
++        MODE.with(|mode| mode.set(None));
+@@ -74 +82,14 @@
+-    ENABLED.with(|enabled| {
++    with_mode(Mode::Open, operation)
++}
++
++pub fn with_quiet_frontier_escape_progress<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFrontierEscapeDevelopmentSummary) {
++    with_mode(Mode::PreserveProgress, operation)
++}
++
++fn with_mode<T>(
++    mode: Mode,
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFrontierEscapeDevelopmentSummary) {
++    MODE.with(|active| {
+@@ -76 +97 @@
+-            !enabled.replace(true),
++            active.get().is_none(),
+@@ -78,0 +100 @@
++        active.set(Some(mode));
+@@ -149 +171,8 @@
+-    let outcome = map_outcome(proof.outcome);
++    let reverses_progress = proof.outcome == ProofOutcome::Selected
++        && matches!(MODE.with(Cell::get), Some(Mode::PreserveProgress))
++        && reverses_committed_progress(selected.score, original.score);
++    let (selected, outcome) = if reverses_progress {
++        (original, QuietFrontierEscapeOutcome::ReversesProgress)
++    } else {
++        (selected, map_outcome(proof.outcome))
++    };
+@@ -177,0 +207,3 @@
++        summary.progress_vetoes = summary
++            .progress_vetoes
++            .saturating_add(u64::from(reverses_progress));
+@@ -191 +223 @@
+-    ENABLED.with(Cell::get)
++    MODE.with(Cell::get).is_some()
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -22,0 +23,4 @@
++}
++
++pub(super) fn reverses_committed_progress(candidate: Score, original: Score) -> bool {
++    original.worst_committed_progress > 0 && candidate.worst_committed_progress < 0
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
+@@ -5 +5 @@
+-    with_quiet_frontier_escape_development,
++    with_quiet_frontier_escape_development, with_quiet_frontier_escape_progress,
+@@ -65 +65 @@
+-    ($name:ident, $map:literal) => {
++    ($name:ident, $map:literal, $progress:literal) => {
+@@ -69 +69 @@
+-            quiet_frontier_map($map);
++            quiet_frontier_map($map, $progress);
+@@ -74,8 +74,17 @@
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map11, 11);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map17, 17);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map23, 23);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map29, 29);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map31, 31);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map37, 37);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map41, 41);
+-quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map43, 43);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map11, 11, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map17, 17, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map23, 23, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map29, 29, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map31, 31, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map37, 37, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map41, 41, false);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map43, 43, false);
++
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map11, 11, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map17, 17, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map23, 23, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map29, 29, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map31, 31, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map37, 37, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map41, 41, true);
++quiet_frontier_map_test!(selected_quiet_frontier_progress_development_map43, 43, true);
+@@ -115 +124 @@
+-fn quiet_frontier_map(arena_seed: u8) {
++fn quiet_frontier_map(arena_seed: u8, preserve_progress: bool) {
+@@ -117,2 +126,6 @@
+-        let (captured, frontier) =
+-            with_quiet_frontier_escape_development(|| capture_combined(case));
++        let run_case = || capture_combined(case);
++        let (captured, frontier) = if preserve_progress {
++            with_quiet_frontier_escape_progress(run_case)
++        } else {
++            with_quiet_frontier_escape_development(run_case)
++        };
+@@ -125,0 +139 @@
++            "progressVetoes": frontier.progress_vetoes,
+@@ -128 +142,6 @@
+-        println!("GRENADIERS_CPU_QUIET_FRONTIER_ESCAPE_DEVELOPMENT={report}");
++        let scope = if preserve_progress {
++            "PROGRESS"
++        } else {
++            "ESCAPE"
++        };
++        println!("GRENADIERS_CPU_QUIET_FRONTIER_{scope}_DEVELOPMENT={report}");
+@@ -133 +152 @@
+-        assert!(frontier.selected <= frontier.attempted);
++        assert!(frontier.selected + frontier.progress_vetoes <= frontier.attempted);

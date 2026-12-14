@@ -1,0 +1,151 @@
+--- a/core/src/cpu/experimental/lair_lateral_witness.rs
++++ b/core/src/cpu/experimental/lair_lateral_witness.rs
+@@ -15,0 +16,7 @@
++pub struct LairMovementWitnessStep {
++    pub first: Tick,
++    pub last: Tick,
++    pub direction: Direction,
++    pub hold: u8,
++}
++
+@@ -18,4 +25 @@
+-    first: Tick,
+-    last: Tick,
+-    direction: Direction,
+-    hold: u8,
++    steps: Vec<LairMovementWitnessStep>,
+@@ -44,2 +48,27 @@
+-    assert!(matches!(hold, 3 | 12));
+-    assert!(last.0.checked_sub(first.0).is_some_and(|span| span <= 48));
++    with_lair_movement_witness(
++        seat,
++        &[LairMovementWitnessStep {
++            first,
++            last,
++            direction,
++            hold,
++        }],
++        operation,
++    )
++}
++
++pub fn with_lair_movement_witness<T>(
++    seat: SeatId,
++    steps: &[LairMovementWitnessStep],
++    operation: impl FnOnce() -> T,
++) -> (T, LairLateralWitness) {
++    assert!((1..=3).contains(&steps.len()));
++    assert!(steps.iter().all(|step| {
++        matches!(step.hold, 3 | 12)
++            && step
++                .last
++                .0
++                .checked_sub(step.first.0)
++                .is_some_and(|span| span <= 48)
++    }));
++    assert!(steps.windows(2).all(|pair| pair[0].last < pair[1].first));
+@@ -52,4 +81 @@
+-                first,
+-                last,
+-                direction,
+-                hold,
++                steps: steps.to_vec(),
+@@ -76,2 +102,10 @@
+-    let Some(trial) = ACTIVE.with(|active| active.borrow().as_ref().map(|(trial, _)| *trial))
+-    else {
++    let Some(trial) = ACTIVE.with(|active| {
++        let current = active.borrow();
++        let (trial, _) = current.as_ref()?;
++        (trial.seat == parts.recipient).then_some(())?;
++        trial
++            .steps
++            .iter()
++            .find(|step| (step.first..=step.last).contains(&parts.tick))
++            .copied()
++    }) else {
+@@ -80,4 +114 @@
+-    if parts.recipient != trial.seat
+-        || parts.tick < trial.first
+-        || parts.tick > trial.last
+-        || origin.is_some()
++    if origin.is_some()
+@@ -132 +163 @@
+-        ObservedActor::Visible(actor) if actor.seat == trial.seat => Some(actor.position),
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor.position),
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -38 +38,3 @@
+-pub use lair_lateral_witness::{LairLateralWitness, with_lair_lateral_witness};
++pub use lair_lateral_witness::{
++    LairLateralWitness, LairMovementWitnessStep, with_lair_lateral_witness, with_lair_movement_witness,
++};
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -4 +4,3 @@
+-    cpu::experimental::with_lair_lateral_witness,
++    cpu::experimental::{
++        LairMovementWitnessStep, with_lair_lateral_witness, with_lair_movement_witness,
++    },
+@@ -268,0 +271,62 @@
++#[test]
++#[ignore = "opt-in Map67 two-direction turn through real owner admission"]
++fn selected_current_mob_branch_bend() {
++    let case = EvaluationCase {
++        label: "current-mob-branch-bend",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 67,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::BombRetreat,
++    };
++    let native = || {
++        capture(820..=1250, || {
++            run(case, FULL_ROUND_CAP).expect("fixed native round")
++        })
++    };
++    let (control, baseline) = native();
++    assert_run(&control);
++    assert_eq!(baseline.eliminated_at, Some(1119));
++    emit("ordinary", None, &control, &baseline, None);
++
++    let approach = LairMovementWitnessStep {
++        first: Tick(822),
++        last: Tick(852),
++        direction: Direction::South,
++        hold: 12,
++    };
++    for (label, direction, through) in [
++        ("west-once", Direction::West, 867),
++        ("west-repeat", Direction::West, 912),
++        ("east-repeat", Direction::East, 912),
++    ] {
++        let turn = LairMovementWitnessStep {
++            first: Tick(867),
++            last: Tick(through),
++            direction,
++            hold: 12,
++        };
++        let ((trial, trace), witness) =
++            with_lair_movement_witness(FOCAL, &[approach, turn], native);
++        assert_run(&trial);
++        emit(label, Some(Tick(through)), &trial, &trace, Some(&witness));
++        if label == "west-repeat" {
++            let expected = [822, 837, 852, 867, 882, 897, 912];
++            assert_eq!(witness.certified, expected.map(Tick));
++            assert_eq!(trace.eliminated_at, None);
++            assert_eq!(
++                trial.measurement.deterministic.round_result.as_deref(),
++                Some("Winner(Two)")
++            );
++            for (at, direction) in expected
++                .into_iter()
++                .zip(["South", "South", "South", "West", "West", "West", "West"])
++            {
++                assert!(trace.moves.iter().any(|movement| {
++                    movement.accepted_at == at && movement.direction.as_deref() == Some(direction)
++                }));
++            }
++        }
++    }
++}
++

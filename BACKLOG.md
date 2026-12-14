@@ -64,6 +64,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     gets Seat Two out of the original Map 41 pursuit with ordinary East leases
     starting at 837. Starting at 849 is too late. Test when public pursuit geometry
     can select the earlier move and screen the impact on the other live cases.
+    The [branch-entry trace](docs/history/cpu-current-mob-branch-choice-2026-12-14.md)
+    finds Map 67 enters its northern branch at basis 822. Straight East and South
+    detours still die to the pursuers. Choosing South and then sustaining West
+    at the next junction wins the native round. Test whether a bounded search
+    for better exits can select that route from normal observations.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

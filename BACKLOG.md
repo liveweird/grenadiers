@@ -99,6 +99,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [combat-turn probe](docs/history/cpu-map29-combat-turn-2026-12-14.md)
     finds four southward turns that clear the corridor in all modeled
     branches. Recheck the South–East route at each real command.
+    The [Map 37 contact audit](docs/history/cpu-map37-reactive-contact-2026-12-14.md)
+    locates a separate oscillation in one frontier tile after the last
+    of eight bombs. Check why plants are refused and whether the east
+    corridor provides a longer safe escape.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

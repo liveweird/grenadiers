@@ -1,0 +1,615 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_completed_turn.rs
+@@ -0,0 +1,282 @@
++use std::cell::RefCell;
++
++use crate::cpu::{MemoryKey, VisibleActor, WorkBudget};
++use crate::game::types::{TICKS_PER_SECOND, UNITS_PER_CELL};
++use crate::game::{Direction, EntityId, Position, SpeedLevel, Tick};
++
++const OBSERVATION_CADENCE: u64 = 3;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierCompletedTurnArm {
++    CostOnly,
++    RequireCompletedTurn,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FrontierCompletedTurnResult {
++    Qualified,
++    MissingHistory,
++    WrongBasis,
++    Gap,
++    SpeedChanged,
++    Teleported,
++    HeadingMismatch,
++    NoForwardProgress,
++    ImpossibleTravel,
++    OffCenter,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FrontierCompletedTurnWitness {
++    pub earlier_tick: Tick,
++    pub later_tick: Tick,
++    pub earlier_position: Position,
++    pub later_position: Position,
++    pub heading: Direction,
++    pub candidate: Direction,
++    pub result: FrontierCompletedTurnResult,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct FrontierCompletedTurnSummary {
++    pub history_units: u64,
++    pub classifications: u64,
++    pub classify_units: u64,
++    pub vetoes: u64,
++    pub work_exhausted: u64,
++    pub first_qualified: Option<FrontierCompletedTurnWitness>,
++    pub first_veto: Option<FrontierCompletedTurnWitness>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct Pose {
++    key: MemoryKey,
++    actor: EntityId,
++    tick: Tick,
++    position: Position,
++    heading: Direction,
++    speed: SpeedLevel,
++    last_teleport: Option<Tick>,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(super) struct PoseHistory {
++    earlier: Option<Pose>,
++    later: Option<Pose>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct CompletedTurnBasis {
++    earlier: Pose,
++    later: Pose,
++}
++
++struct State {
++    arm: FrontierCompletedTurnArm,
++    summary: FrontierCompletedTurnSummary,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_frontier_completed_turn<T>(
++    arm: FrontierCompletedTurnArm,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierCompletedTurnSummary) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "completed-turn filter cannot nest"
++        );
++        *state.borrow_mut() = Some(State {
++            arm,
++            summary: FrontierCompletedTurnSummary::default(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().as_ref().unwrap().summary);
++    drop(guard);
++    (result, summary)
++}
++
++#[doc(hidden)]
++pub fn with_frontier_completed_turn_cost<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierCompletedTurnSummary) {
++    with_frontier_completed_turn(FrontierCompletedTurnArm::CostOnly, operation)
++}
++
++pub(super) fn observe(
++    history: &mut PoseHistory,
++    key: MemoryKey,
++    tick: Tick,
++    actor: &VisibleActor,
++    work: &mut WorkBudget,
++) {
++    if !active() {
++        return;
++    }
++    if !actor.alive || actor.seat != key.cpu_seat {
++        *history = PoseHistory::default();
++        return;
++    }
++    if work.try_take(1).is_err() {
++        *history = PoseHistory::default();
++        count(|summary| summary.work_exhausted = summary.work_exhausted.saturating_add(1));
++        return;
++    }
++    count(|summary| summary.history_units = summary.history_units.saturating_add(1));
++    let pose = Pose {
++        key,
++        actor: actor.id,
++        tick,
++        position: actor.position,
++        heading: actor.heading,
++        speed: actor.speed,
++        last_teleport: actor.last_teleport_tick,
++    };
++    history.earlier = history.later;
++    history.later = Some(pose);
++}
++
++pub(super) fn basis(history: PoseHistory) -> Option<CompletedTurnBasis> {
++    Some(CompletedTurnBasis {
++        earlier: history.earlier?,
++        later: history.later?,
++    })
++}
++
++pub(super) enum Gate {
++    Allow,
++    Veto,
++    WorkExhausted,
++}
++
++pub(super) fn classify(
++    basis: Option<CompletedTurnBasis>,
++    direction: Direction,
++    work: &mut WorkBudget,
++) -> Gate {
++    if !active() {
++        return Gate::Allow;
++    }
++    if work.try_take(1).is_err() {
++        count(|summary| summary.work_exhausted = summary.work_exhausted.saturating_add(1));
++        return Gate::WorkExhausted;
++    }
++    count(|summary| {
++        summary.classifications = summary.classifications.saturating_add(1);
++        summary.classify_units = summary.classify_units.saturating_add(1);
++    });
++    let Some(basis) = basis else {
++        return finish(None, direction, FrontierCompletedTurnResult::MissingHistory);
++    };
++    let result = result(basis, direction);
++    finish(Some(basis), direction, result)
++}
++
++fn finish(
++    basis: Option<CompletedTurnBasis>,
++    direction: Direction,
++    result: FrontierCompletedTurnResult,
++) -> Gate {
++    let witness = basis.map(|basis| FrontierCompletedTurnWitness {
++        earlier_tick: basis.earlier.tick,
++        later_tick: basis.later.tick,
++        earlier_position: basis.earlier.position,
++        later_position: basis.later.position,
++        heading: basis.later.heading,
++        candidate: direction,
++        result,
++    });
++    let qualified = result == FrontierCompletedTurnResult::Qualified;
++    let cost_only = STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        if qualified && state.summary.first_qualified.is_none() {
++            state.summary.first_qualified = witness;
++        }
++        if !qualified {
++            state.summary.vetoes = state.summary.vetoes.saturating_add(1);
++            if state.summary.first_veto.is_none() {
++                state.summary.first_veto = witness;
++            }
++        }
++        state.arm == FrontierCompletedTurnArm::CostOnly
++    });
++    if qualified || cost_only {
++        Gate::Allow
++    } else {
++        Gate::Veto
++    }
++}
++
++fn result(basis: CompletedTurnBasis, direction: Direction) -> FrontierCompletedTurnResult {
++    let earlier = basis.earlier;
++    let later = basis.later;
++    if earlier.key != later.key || earlier.actor != later.actor {
++        return FrontierCompletedTurnResult::WrongBasis;
++    }
++    if later.tick.0.checked_sub(earlier.tick.0) != Some(OBSERVATION_CADENCE) {
++        return FrontierCompletedTurnResult::Gap;
++    }
++    if earlier.speed != later.speed {
++        return FrontierCompletedTurnResult::SpeedChanged;
++    }
++    if earlier.last_teleport != later.last_teleport
++        || later
++            .last_teleport
++            .is_some_and(|teleport| teleport > earlier.tick)
++    {
++        return FrontierCompletedTurnResult::Teleported;
++    }
++    if later.heading != direction {
++        return FrontierCompletedTurnResult::HeadingMismatch;
++    }
++    let dx = i64::from(later.position.x) - i64::from(earlier.position.x);
++    let dy = i64::from(later.position.y) - i64::from(earlier.position.y);
++    let forward = match direction {
++        Direction::North => -dy,
++        Direction::East => dx,
++        Direction::South => dy,
++        Direction::West => -dx,
++    };
++    if forward <= 0 {
++        return FrontierCompletedTurnResult::NoForwardProgress;
++    }
++    let travel_numerator =
++        u64::from(later.speed.units_per_second()).saturating_mul(OBSERVATION_CADENCE);
++    let tick_rate = u64::from(TICKS_PER_SECOND);
++    let max_travel = travel_numerator.saturating_add(tick_rate.saturating_sub(1)) / tick_rate;
++    if dx.unsigned_abs().saturating_add(dy.unsigned_abs()) > max_travel {
++        return FrontierCompletedTurnResult::ImpossibleTravel;
++    }
++    let transverse = match direction {
++        Direction::North | Direction::South => later.position.x,
++        Direction::East | Direction::West => later.position.y,
++    };
++    if transverse.rem_euclid(UNITS_PER_CELL) != UNITS_PER_CELL / 2 {
++        return FrontierCompletedTurnResult::OffCenter;
++    }
++    FrontierCompletedTurnResult::Qualified
++}
++
++fn active() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++fn count(update: impl FnOnce(&mut FrontierCompletedTurnSummary)) {
++    STATE.with(|state| update(&mut state.borrow_mut().as_mut().unwrap().summary));
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/frontier_completed_turn_tests.rs
+@@ -0,0 +1,117 @@
++use crate::cpu::{MemoryKey, UnknownActorFacts, VisibleActor, WorkBudget, WorldId};
++use crate::game::{Direction, EntityId, Position, SeatId, SpeedLevel, Tick};
++
++use super::frontier_completed_turn::{
++    FrontierCompletedTurnArm, FrontierCompletedTurnResult, Gate, PoseHistory, basis, classify,
++    observe, with_frontier_completed_turn,
++};
++
++fn key() -> MemoryKey {
++    MemoryKey {
++        world: WorldId {
++            room_instance: 17,
++            physical_round: 4,
++        },
++        cpu_seat: SeatId::Two,
++    }
++}
++
++fn actor(position: Position, heading: Direction) -> VisibleActor {
++    VisibleActor {
++        id: EntityId(2),
++        seat: SeatId::Two,
++        position,
++        heading,
++        speed: SpeedLevel::Base,
++        alive: true,
++        bomb_capacity: 1,
++        bomb_range: 2,
++        live_bomb_count: 0,
++        equipment: None,
++        weapon: None,
++        effects: Vec::new(),
++        damage_grace_remaining_ticks: 0,
++        voluntary_actions_frozen: false,
++        last_teleport_tick: None,
++        unknown: UnknownActorFacts::ALL,
++    }
++}
++
++fn classify_pair(
++    earlier_tick: u64,
++    earlier: VisibleActor,
++    later_tick: u64,
++    later: VisibleActor,
++    direction: Direction,
++) -> (Gate, super::FrontierCompletedTurnSummary) {
++    with_frontier_completed_turn(FrontierCompletedTurnArm::RequireCompletedTurn, || {
++        let mut history = PoseHistory::default();
++        let mut work = WorkBudget::new(8);
++        observe(&mut history, key(), Tick(earlier_tick), &earlier, &mut work);
++        observe(&mut history, key(), Tick(later_tick), &later, &mut work);
++        classify(basis(history), direction, &mut work)
++    })
++}
++
++#[test]
++fn accepts_forward_step_after_perpendicular_centering_correction() {
++    let earlier = actor(Position { x: 1_953, y: 2_445 }, Direction::North);
++    let later = actor(Position { x: 1_992, y: 2_560 }, Direction::East);
++    let (gate, summary) = classify_pair(1_953, earlier, 1_956, later, Direction::East);
++    assert!(matches!(gate, Gate::Allow));
++    assert_eq!(summary.history_units, 2);
++    assert_eq!(summary.classify_units, 1);
++    assert_eq!(
++        summary.first_qualified.unwrap().result,
++        FrontierCompletedTurnResult::Qualified
++    );
++}
++
++#[test]
++fn rejects_mismatched_heading_and_observation_gap() {
++    let earlier = actor(Position { x: 1_953, y: 2_445 }, Direction::North);
++    let north = actor(Position { x: 1_992, y: 2_560 }, Direction::North);
++    let (gate, summary) = classify_pair(10, earlier.clone(), 13, north, Direction::East);
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(
++        summary.first_veto.unwrap().result,
++        FrontierCompletedTurnResult::HeadingMismatch
++    );
++
++    let east = actor(Position { x: 1_992, y: 2_560 }, Direction::East);
++    let (gate, summary) = classify_pair(10, earlier, 14, east, Direction::East);
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(
++        summary.first_veto.unwrap().result,
++        FrontierCompletedTurnResult::Gap
++    );
++}
++
++#[test]
++fn rejects_zero_motion_and_non_recipient_sample() {
++    let still = actor(Position { x: 1_992, y: 2_560 }, Direction::East);
++    let (gate, summary) = classify_pair(10, still.clone(), 13, still, Direction::East);
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(
++        summary.first_veto.unwrap().result,
++        FrontierCompletedTurnResult::NoForwardProgress
++    );
++
++    let own = actor(Position { x: 1_953, y: 2_445 }, Direction::North);
++    let mut rival = actor(Position { x: 1_992, y: 2_560 }, Direction::East);
++    rival.seat = SeatId::One;
++    let (gate, summary) = classify_pair(10, own, 13, rival, Direction::East);
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(summary.history_units, 1);
++    assert_eq!(summary.first_veto, None);
++}
++
++#[test]
++fn cost_only_charges_but_does_not_veto() {
++    let (gate, summary) = with_frontier_completed_turn(FrontierCompletedTurnArm::CostOnly, || {
++        classify(None, Direction::East, &mut WorkBudget::new(1))
++    });
++    assert!(matches!(gate, Gate::Allow));
++    assert_eq!(summary.classify_units, 1);
++    assert_eq!(summary.vetoes, 1);
++}
+--- a/core/src/cpu/experimental/history.rs
++++ b/core/src/cpu/experimental/history.rs
+@@ -69,0 +70 @@
++    completed_turn_poses: super::frontier_completed_turn::PoseHistory,
+@@ -87,0 +89 @@
++            completed_turn_poses: super::frontier_completed_turn::PoseHistory::default(),
+@@ -98,0 +101 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -103,0 +107 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -119,0 +124 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -132,0 +138 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -137,0 +144 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -151,0 +159 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -156,0 +165 @@
++            self.completed_turn_poses = super::frontier_completed_turn::PoseHistory::default();
+@@ -163,0 +173,7 @@
++            work,
++        );
++        super::frontier_completed_turn::observe(
++            &mut self.completed_turn_poses,
++            self.key,
++            parts.tick,
++            &own,
+@@ -200,0 +217,6 @@
++    }
++
++    pub(super) fn completed_turn_basis(
++        &self,
++    ) -> Option<super::frontier_completed_turn::CompletedTurnBasis> {
++        super::frontier_completed_turn::basis(self.completed_turn_poses)
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -2 +1,0 @@
+-
+@@ -22,0 +22 @@
++mod frontier_completed_turn;
+@@ -83 +83,2 @@
+-
++use crate::cpu::{Intent, Observation, WorkBudget};
++use crate::game::Tick;
+@@ -120,0 +122,5 @@
++};
++#[doc(hidden)]
++pub use frontier_completed_turn::{
++    FrontierCompletedTurnArm, FrontierCompletedTurnResult, FrontierCompletedTurnSummary,
++    FrontierCompletedTurnWitness, with_frontier_completed_turn, with_frontier_completed_turn_cost,
+@@ -218,4 +223,0 @@
+-
+-use crate::cpu::{Intent, Observation, WorkBudget};
+-use crate::game::Tick;
+-
+@@ -228 +229,0 @@
+-
+@@ -236 +236,0 @@
+-
+@@ -245 +244,0 @@
+-
+@@ -259 +257,0 @@
+-
+@@ -349,0 +348,2 @@
++mod frontier_completed_turn_tests;
++#[cfg(test)]
+--- a/core/src/cpu/experimental/quiet_frontier_escape_development.rs
++++ b/core/src/cpu/experimental/quiet_frontier_escape_development.rs
+@@ -175,0 +176,15 @@
++    match super::frontier_completed_turn::classify(scene.completed_turn_basis, direction, work) {
++        super::frontier_completed_turn::Gate::Allow => {}
++        super::frontier_completed_turn::Gate::Veto => {
++            add_work(before, *work);
++            return Some(original);
++        }
++        super::frontier_completed_turn::Gate::WorkExhausted => {
++            add_work(before, *work);
++            SUMMARY.with(|summary| {
++                let mut summary = summary.borrow_mut();
++                summary.work_exhausted = summary.work_exhausted.saturating_add(1);
++            });
++            return Some(original);
++        }
++    }
+--- a/core/src/cpu/experimental/scene.rs
++++ b/core/src/cpu/experimental/scene.rs
+@@ -39,0 +40 @@
++    pub(super) completed_turn_basis: Option<super::frontier_completed_turn::CompletedTurnBasis>,
+@@ -181,0 +183 @@
++            completed_turn_basis: history.completed_turn_basis(),
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_completed_turn_tests.rs
+@@ -0,0 +1,111 @@
++use grenadiers_core::cpu::experimental::{FrontierCompletedTurnArm, with_frontier_completed_turn};
++
++use super::{CASES, Captured, FrozenArm, FrozenCase, assert_arm, capture, json, league_case};
++
++struct FilterPin {
++    result: FrozenArm,
++    first_selected_execution: Option<u64>,
++    first_qualified_observed: Option<u64>,
++    vetoes: u64,
++}
++
++const FILTER_PINS: [FilterPin; 3] = [
++    FilterPin {
++        result: FrozenArm {
++            result: "Draw(Timeout)",
++            updates: 10_800,
++            fingerprint: "c6fe5b7e62ea6c8f",
++        },
++        first_selected_execution: Some(4_603),
++        first_qualified_observed: Some(4_602),
++        vetoes: 5,
++    },
++    FilterPin {
++        result: CASES[1].control,
++        first_selected_execution: None,
++        first_qualified_observed: None,
++        vetoes: 24,
++    },
++    FilterPin {
++        result: CASES[2].treatment,
++        first_selected_execution: Some(1_957),
++        first_qualified_observed: Some(1_956),
++        vetoes: 0,
++    },
++];
++
++#[test]
++#[ignore = "opt-in completed-turn pilot on three retained frontier outcomes"]
++fn selected_frontier_completed_turn_pilot() {
++    let rows = CASES.map(|spec| {
++        let case = league_case(spec);
++        let (cost_control, cost) =
++            with_frontier_completed_turn(FrontierCompletedTurnArm::CostOnly, || capture(case, true));
++        let (filtered, filter) =
++            with_frontier_completed_turn(FrontierCompletedTurnArm::RequireCompletedTurn, || {
++                capture(case, true)
++            });
++        println!(
++            "GRENADIERS_CPU_FRONTIER_COMPLETED_TURN={}",
++            json!({
++                "case": [spec.arena_seed, format!("{:?}", spec.focal_seat), 101, format!("{:?}", spec.reference)],
++                "originalExecution": spec.execution,
++                "costOnly": project(spec, &cost_control),
++                "filter": project(spec, &filtered),
++                "costScope": format!("{cost:?}"),
++                "filterScope": format!("{filter:?}"),
++            }),
++        );
++        (spec, cost_control, filtered, filter)
++    });
++    for ((spec, cost_control, filtered, scope), pin) in rows.iter().zip(FILTER_PINS) {
++        assert_arm(cost_control, spec.treatment);
++        assert_arm(filtered, pin.result);
++        assert_eq!(
++            filtered
++                .frontier
++                .and_then(|scope| scope.first)
++                .map(|witness| witness.execution_tick.0),
++            pin.first_selected_execution,
++        );
++        assert_eq!(
++            scope.first_qualified.map(|witness| witness.later_tick.0),
++            pin.first_qualified_observed,
++        );
++        assert_eq!(scope.vetoes, pin.vetoes);
++    }
++}
++
++fn project(spec: FrozenCase, captured: &Captured) -> serde_json::Value {
++    let owner = if captured.report.focal_seat == "one" {
++        1
++    } else {
++        2
++    };
++    let plant_at_original_execution = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == spec.execution)
++        .is_some_and(|step| {
++            step.events.iter().any(|event| {
++                event.kind == "bombPlaced"
++                    && event
++                        .bomb
++                        .as_ref()
++                        .is_some_and(|bomb| bomb.owner == owner && bomb.cell == spec.plant_cell)
++            })
++        });
++    let first_selected = captured
++        .frontier
++        .and_then(|summary| summary.first)
++        .map(|witness| format!("{witness:?}"));
++    json!({
++        "result": captured.report.round_result,
++        "fingerprint": captured.report.physical_subset_fingerprint,
++        "updates": captured.report.running_updates,
++        "firstSelected": first_selected,
++        "plantAtOriginalExecution": plant_at_original_execution,
++        "focalWork": captured.report.sides[usize::from(owner == 2)].controller_work,
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_opportunity_timing_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_opportunity_timing_tests.rs
+@@ -15,0 +16,2 @@
++#[path = "cpu_challenger_league_frontier_completed_turn_tests.rs"]
++mod completed_turn_tests;

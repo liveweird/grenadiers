@@ -1,0 +1,620 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -303,0 +304,14 @@
++    if super::rival_turn_guard::rejects(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        &branches,
++        work,
++    ) {
++        super::stall_candidates::reject_program("rival_turn_plant_guard");
++        return Ok(None);
++    }
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -54,0 +55 @@
++mod rival_turn_guard;
+@@ -154,0 +156,5 @@
++};
++#[doc(hidden)]
++pub use rival_turn_guard::{
++    RivalTurnGuardOrderOutcome, RivalTurnGuardOrderWitness, RivalTurnGuardSample,
++    RivalTurnGuardSummary, with_rival_turn_plant_guard,
+--- /dev/null
++++ b/core/src/cpu/experimental/rival_turn_guard.rs
+@@ -0,0 +1,389 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::{BlastKind, CellId, Direction, Position, Tick};
++
++use super::duel::DuelMotion;
++use super::navigation::StrategicGoal;
++use super::pair::MovementOrder;
++use super::program::{BendProgram, OwnProgram, RivalProgram};
++use super::rollout::{BranchResult, rollout_branch};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan, Objective};
++
++const MAX_PROOF_WORK: u32 = 12_288;
++const MAX_SAMPLES: usize = 16;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RivalTurnGuardOrderOutcome {
++    Completed {
++        own_endpoint: Position,
++    },
++    Rejected {
++        stage: &'static str,
++        offset: u64,
++        own_position: Position,
++        own_alive: bool,
++    },
++    Error(NoPlan),
++    Unclassified,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnGuardOrderWitness {
++    pub order: &'static str,
++    pub outcome: RivalTurnGuardOrderOutcome,
++    pub work: u32,
++    pub model_updates: u32,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnGuardSample {
++    pub execution: Tick,
++    pub own_position: Position,
++    pub own_heading: Direction,
++    pub rival_position: Position,
++    pub rival_heading: Direction,
++    pub own_root: Direction,
++    pub own_end_offset: u8,
++    pub original_refuge: Position,
++    pub rival_root: Direction,
++    pub rival_turn: Direction,
++    pub rival_switch_offset: u8,
++    pub rival_end_offset: u8,
++    pub junction: CellId,
++    pub modeled_residual: u16,
++    pub work: u32,
++    pub model_updates: u32,
++    pub orders: [RivalTurnGuardOrderWitness; 2],
++    pub vetoed: bool,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct RivalTurnGuardSummary {
++    pub attempted: u32,
++    pub vetoed: u32,
++    pub safe: u32,
++    pub unsupported: u32,
++    pub exhausted: u32,
++    pub work: u64,
++    pub samples: Vec<RivalTurnGuardSample>,
++}
++
++#[derive(Default)]
++struct State {
++    summary: RivalTurnGuardSummary,
++    proving: bool,
++    rejection: Option<Rejection>,
++}
++
++#[derive(Clone, Copy)]
++struct Rejection {
++    stage: &'static str,
++    offset: u64,
++    own_position: Position,
++    own_alive: bool,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_rival_turn_plant_guard<T>(operation: impl FnOnce() -> T) -> (T, RivalTurnGuardSummary) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|state| *state.borrow_mut() = None);
++        }
++    }
++    STATE.with(|state| {
++        assert!(
++            state.borrow_mut().replace(State::default()).is_none(),
++            "rival-turn plant guard cannot nest"
++        );
++    });
++    let reset = Reset;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow_mut().take().unwrap().summary);
++    drop(reset);
++    (result, summary)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn rejects(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution: Tick,
++    own_program: OwnProgram,
++    retreat: Direction,
++    goal: StrategicGoal,
++    branches: &[BranchResult],
++    work: &mut WorkBudget,
++) -> bool {
++    let Some(own) = scoped_candidate(observation, scene, own_program, goal) else {
++        return false;
++    };
++    update(|summary| summary.attempted = summary.attempted.saturating_add(1));
++    let allowance = work
++        .remaining()
++        .min(MAX_PROOF_WORK)
++        .min(work.remaining() / 2);
++    let mut proof_work = WorkBudget::new(allowance);
++    let Ok(branch_reads) = u32::try_from(branches.len()) else {
++        finish_refusal(work, proof_work, Some(NoPlan::WorkExhausted));
++        return false;
++    };
++    if proof_work.try_take(branch_reads).is_err() {
++        finish_refusal(work, proof_work, Some(NoPlan::WorkExhausted));
++        return false;
++    }
++    let Some(first) = branches.first() else {
++        finish_refusal(work, proof_work, None);
++        return false;
++    };
++    if branches
++        .iter()
++        .any(|branch| branch.own_endpoint != first.own_endpoint)
++    {
++        finish_refusal(work, proof_work, None);
++        return false;
++    }
++    let refuge = first.own_endpoint;
++    let derived = super::rival_turn_geometry::derive(observation, scene, &mut proof_work);
++    let Ok(Some(derived)) = derived else {
++        finish_refusal(work, proof_work, derived.err());
++        return false;
++    };
++    let mut cache = ScenarioCache::default();
++    let mut proof = Diagnostics::default();
++    let mut orders = Vec::with_capacity(2);
++    for (name, order) in [
++        ("ownFirst", MovementOrder::OwnFirst),
++        ("rivalFirst", MovementOrder::RivalFirst),
++    ] {
++        let before_work = proof_work.spent();
++        let before_updates = proof.model_updates;
++        begin_order();
++        let result = rollout_branch(
++            observation,
++            scene,
++            empty,
++            execution,
++            own_program,
++            RivalProgram::Bend(derived.bend),
++            retreat,
++            order,
++            false,
++            goal.target,
++            &mut cache,
++            &mut proof_work,
++            &mut proof,
++        );
++        let rejection = end_order();
++        orders.push(RivalTurnGuardOrderWitness {
++            order: name,
++            outcome: classify(result, rejection),
++            work: proof_work.spent().saturating_sub(before_work),
++            model_updates: proof.model_updates.saturating_sub(before_updates),
++        });
++    }
++    let [first, second]: [RivalTurnGuardOrderWitness; 2] = orders.try_into().unwrap();
++    let vetoed = lethal(first.outcome) && lethal(second.outcome);
++    let spent = proof_work.spent();
++    charge_original(work, spent);
++    update(|summary| {
++        summary.work = summary.work.saturating_add(u64::from(spent));
++        if vetoed {
++            summary.vetoed = summary.vetoed.saturating_add(1);
++        } else if matches!(first.outcome, RivalTurnGuardOrderOutcome::Completed { .. })
++            && matches!(second.outcome, RivalTurnGuardOrderOutcome::Completed { .. })
++        {
++            summary.safe = summary.safe.saturating_add(1);
++        } else if matches!(
++            first.outcome,
++            RivalTurnGuardOrderOutcome::Error(NoPlan::WorkExhausted)
++        ) || matches!(
++            second.outcome,
++            RivalTurnGuardOrderOutcome::Error(NoPlan::WorkExhausted)
++        ) {
++            summary.exhausted = summary.exhausted.saturating_add(1);
++        } else {
++            summary.unsupported = summary.unsupported.saturating_add(1);
++        }
++        if summary.samples.len() < MAX_SAMPLES {
++            summary.samples.push(RivalTurnGuardSample {
++                execution,
++                own_position: scene.own.position,
++                own_heading: scene.own.heading,
++                rival_position: scene.rival.position,
++                rival_heading: scene.rival.heading,
++                own_root: own.root,
++                own_end_offset: own.end_offset,
++                original_refuge: refuge,
++                rival_root: derived.bend.root,
++                rival_turn: derived.bend.turn,
++                rival_switch_offset: derived.bend.switch_offset,
++                rival_end_offset: derived.bend.end_offset,
++                junction: derived.junction,
++                modeled_residual: derived.modeled_residual,
++                work: spent,
++                model_updates: proof.model_updates,
++                orders: [first, second],
++                vetoed,
++            });
++        }
++    });
++    vetoed
++}
++
++fn scoped_candidate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    program: OwnProgram,
++    goal: StrategicGoal,
++) -> Option<BendProgram> {
++    if !STATE.with(|state| state.borrow().is_some())
++        || goal.objective != Objective::Rival
++        || !observation.parts().flames.is_empty()
++        || scene.own.live_bomb_count != 0
++        || scene.observed_owned_bomb
++    {
++        return None;
++    }
++    let OwnProgram::BentPlant(bend) = program else {
++        return None;
++    };
++    if bend.root != bend.turn
++        || bend.switch_offset != bend.end_offset
++        || !matches!(bend.root, Direction::North | Direction::South)
++        || !heads_toward(scene.own.position, scene.rival.position, bend.root)
++        || !matches!(scene.rival.heading, Direction::East | Direction::West)
++        || !heads_toward(
++            scene.rival.position,
++            scene.own.position,
++            scene.rival.heading,
++        )
++    {
++        return None;
++    }
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return None;
++    };
++    let [bomb] = bombs.as_slice() else {
++        return None;
++    };
++    if bomb.owner != scene.rival.id
++        || bomb.blast != BlastKind::Standard
++        || !matches!(
++            bomb.trigger,
++            ObservedBombTrigger::Timed {
++                remaining_ticks: 1..,
++                paused: false
++            }
++        )
++    {
++        return None;
++    }
++    Some(bend)
++}
++
++fn heads_toward(from: Position, to: Position, heading: Direction) -> bool {
++    matches!(heading, Direction::North if to.y < from.y)
++        || matches!(heading, Direction::South if to.y > from.y)
++        || matches!(heading, Direction::West if to.x < from.x)
++        || matches!(heading, Direction::East if to.x > from.x)
++}
++
++fn finish_refusal(work: &mut WorkBudget, proof: WorkBudget, error: Option<NoPlan>) {
++    let spent = proof.spent();
++    charge_original(work, spent);
++    update(|summary| {
++        summary.work = summary.work.saturating_add(u64::from(spent));
++        if error == Some(NoPlan::WorkExhausted) {
++            summary.exhausted = summary.exhausted.saturating_add(1);
++        } else {
++            summary.unsupported = summary.unsupported.saturating_add(1);
++        }
++    });
++}
++
++fn charge_original(work: &mut WorkBudget, spent: u32) {
++    work.try_take(spent)
++        .expect("rival-turn proof is capped by remaining decision work");
++}
++
++fn begin_order() {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.proving = true;
++        state.rejection = None;
++    });
++}
++
++fn end_order() -> Option<Rejection> {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.proving = false;
++        state.rejection.take()
++    })
++}
++
++pub(super) fn record_rejection(stage: &'static str, offset: u64, duel: &DuelMotion) -> bool {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return false;
++        };
++        if !state.proving || state.rejection.is_some() {
++            return false;
++        }
++        state.rejection = Some(Rejection {
++            stage,
++            offset,
++            own_position: duel.own.position,
++            own_alive: duel.own_alive,
++        });
++        true
++    })
++}
++
++fn classify(
++    result: Result<Option<BranchResult>, NoPlan>,
++    rejection: Option<Rejection>,
++) -> RivalTurnGuardOrderOutcome {
++    match (result, rejection) {
++        (Ok(Some(branch)), _) => RivalTurnGuardOrderOutcome::Completed {
++            own_endpoint: branch.own_endpoint,
++        },
++        (Ok(None), Some(rejection)) => RivalTurnGuardOrderOutcome::Rejected {
++            stage: rejection.stage,
++            offset: rejection.offset,
++            own_position: rejection.own_position,
++            own_alive: rejection.own_alive,
++        },
++        (Ok(None), None) => RivalTurnGuardOrderOutcome::Unclassified,
++        (Err(error), _) => RivalTurnGuardOrderOutcome::Error(error),
++    }
++}
++
++fn lethal(outcome: RivalTurnGuardOrderOutcome) -> bool {
++    matches!(
++        outcome,
++        RivalTurnGuardOrderOutcome::Rejected {
++            own_alive: false,
++            ..
++        }
++    )
++}
++
++fn update(operation: impl FnOnce(&mut RivalTurnGuardSummary)) {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            operation(&mut state.summary);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -272 +272,3 @@
+-    if super::rival_turn_probe::record_rejection(stage, offset, duel) {
++    if super::rival_turn_probe::record_rejection(stage, offset, duel)
++        || super::rival_turn_guard::record_rejection(stage, offset, duel)
++    {
+@@ -396 +397,0 @@
+-
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -19,0 +20,2 @@
++#[path = "cpu_challenger_league_map43_rival_turn_guard_tests.rs"]
++mod map43_rival_turn_guard;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
+@@ -0,0 +1,184 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        NoPlan, RivalTurnGuardOrderOutcome, RivalTurnGuardSummary, with_rival_turn_plant_guard,
++    },
++    game::{SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::{
++    Arm, Captured, Focal, LeagueCase, ReferenceProfile, assert_ordinary, capture_league_case,
++    projection,
++};
++
++#[derive(Clone, Copy)]
++struct Case {
++    label: &'static str,
++    map: u8,
++    seat: SeatId,
++    reference: ReferenceProfile,
++    control: &'static str,
++}
++
++const CASES: [Case; 3] = [
++    Case {
++        label: "map43-hard70",
++        map: 43,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++        control: "f6772ec8301fe6a1",
++    },
++    Case {
++        label: "map43-standard62",
++        map: 43,
++        seat: SeatId::Two,
++        reference: ReferenceProfile::Standard62,
++        control: "f918693b110a71bd",
++    },
++    Case {
++        label: "map31-reactive",
++        map: 31,
++        seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        control: "1a3c24a0d1e07dca",
++    },
++];
++
++#[test]
++#[ignore = "opt-in board-derived rival turn plant safety comparison"]
++fn selected_rival_turn_plant_guard_native() {
++    for frozen in CASES {
++        assert_eq!(compare(frozen, 101), compare(frozen, 211));
++    }
++}
++
++fn compare(frozen: Case, seed: u8) -> (String, String, u64) {
++    let case = LeagueCase {
++        label: frozen.label,
++        arena_seed: frozen.map,
++        simulation_seed: seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: frozen.seat,
++        reference: frozen.reference,
++    };
++    let control = capture_league_case(case, Arm::Guarded);
++    let (trial, summary) = with_rival_turn_plant_guard(|| capture_league_case(case, Arm::Guarded));
++    let side = usize::from(frozen.seat == SeatId::Two);
++    let controller_work = trial.report.sides[side]
++        .controller_work
++        .expect("Search controller work");
++    let divergence = projection::divergence(&control, &trial);
++    println!(
++        "GRENADIERS_CPU_RIVAL_TURN_PLANT_GUARD={}",
++        json!({
++            "case": frozen.label,
++            "seed": seed,
++            "guard": {"attempted": summary.attempted, "vetoed": summary.vetoed, "safe": summary.safe,
++                "unsupported": summary.unsupported, "exhausted": summary.exhausted,
++                "work": summary.work, "samples": format!("{:?}", summary.samples)},
++            "controlFingerprint": control.report.physical_subset_fingerprint,
++            "fingerprint": trial.report.physical_subset_fingerprint,
++            "result": trial.report.round_result,
++            "runningUpdates": trial.report.running_updates,
++            "divergence": divergence,
++            "terminal": projection::terminal(&trial),
++        "plantWindow": (frozen.label == "map43-hard70").then(|| plant_window(&trial)),
++            "controllerWork": controller_work,
++            "stalls": trial.report.sides[side].finite_wait_metrics,
++        })
++    );
++    assert_ordinary(&control);
++    assert_ordinary(&trial);
++    assert_eq!(control.report.physical_subset_fingerprint, frozen.control);
++    assert!(summary.vetoed <= summary.attempted);
++    assert!(summary.work <= controller_work);
++    if frozen.label == "map43-hard70" {
++        assert_exhaustion_case(&trial, &summary, divergence);
++    } else {
++        assert_eq!(summary.attempted, 0);
++        assert_eq!(summary.work, 0);
++        assert_eq!(trial.native.steps, control.native.steps);
++        assert_eq!(trial.native.inputs, control.native.inputs);
++    }
++    (
++        trial.report.physical_subset_fingerprint,
++        trial.report.round_result.expect("terminal result"),
++        trial.report.running_updates,
++    )
++}
++
++fn assert_exhaustion_case(trial: &Captured, summary: &RivalTurnGuardSummary, divergence: Value) {
++    assert_eq!(summary.attempted, 4);
++    assert_eq!(summary.vetoed, 3);
++    assert_eq!(summary.exhausted, 1);
++    assert_eq!(summary.safe + summary.unsupported, 0);
++    assert_eq!(summary.work, 34_821);
++    let times = summary
++        .samples
++        .iter()
++        .map(|sample| sample.execution)
++        .collect::<Vec<_>>();
++    assert_eq!(times, [Tick(4_060), Tick(4_066), Tick(4_069), Tick(4_072)]);
++    assert!(summary.samples[..3].iter().all(|sample| sample.vetoed));
++    let final_attempt = &summary.samples[3];
++    assert!(!final_attempt.vetoed);
++    assert!(matches!(
++        final_attempt.orders[0].outcome,
++        RivalTurnGuardOrderOutcome::Rejected {
++            offset: 180,
++            own_alive: false,
++            ..
++        }
++    ));
++    assert_eq!(
++        final_attempt.orders[1].outcome,
++        RivalTurnGuardOrderOutcome::Error(NoPlan::WorkExhausted)
++    );
++    assert_eq!(final_attempt.orders[1].model_updates, 180);
++    assert_eq!(divergence["firstAdmittedInput"], 4_059);
++    assert_eq!(divergence["firstPhysicalStep"], 4_060);
++    assert_eq!(trial.report.physical_subset_fingerprint, "e826e541592952fb");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.report.running_updates, 4_072);
++    let terminal = projection::terminal(trial);
++    assert_eq!(terminal["deathTick"], 4_252);
++    let events = terminal["final"]["events"].as_array().unwrap();
++    let bomb = &events
++        .iter()
++        .find(|event| event["kind"] == "bombDetonated")
++        .unwrap()["bomb"];
++    assert_eq!(bomb["owner"], 2);
++    assert_eq!(bomb["cell"], json!([9, 8]));
++    assert_eq!(bomb["placedAt"], 4_072);
++}
++
++fn plant_window(trial: &Captured) -> Value {
++    let rows = serde_json::to_value(&trial.commands).expect("command witness serialization");
++    let commands = rows
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter_map(|row| {
++            let tick = row["observedTick"].as_u64()?.checked_add(1)?;
++            if !(4_057..=4_120).contains(&tick) {
++                return None;
++            }
++            let step = trial.native.steps.iter().find(|step| step.tick == tick)?;
++            Some(json!({
++                "tick": tick,
++                "actors": step.actors,
++                "selected": row["selected"],
++                "movement": row["movement"],
++                "manual": row["manual"],
++                "bombAccepted": row["bombAccepted"],
++                "visibleBombs": row["visibleBombs"],
++                "visibleFlames": row["visibleFlames"],
++                "renewal": row["core"]["renewal"],
++                "work": row["core"]["workSpent"],
++            }))
++        })
++        .collect::<Vec<_>>();
++    json!(commands)
++}

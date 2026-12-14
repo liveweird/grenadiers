@@ -83,8 +83,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     delay the self-bomb death by six or nine updates. The
     [rival turn probe](docs/history/cpu-map43-rival-turn-2026-12-14.md)
     predicts Search's death in both movement orders when the rival turns
-    into the escape lane. Test whether a paid check can prevent that loss
-    while preserving the other wins.
+    into the escape lane. The [paid guard and cache trial](docs/history/cpu-map43-rival-turn-guard-2026-12-14.md)
+    vetoes four plants and still loses when Hard70 reverses into the lane
+    after the next plant. Test a short reversal derived from the visible
+    junction. Audit the earlier plant-first wins that become route draws,
+    starting with Map 17 Seat Two against Standard62 and Map 29 Seat Two
+    against Hard70.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

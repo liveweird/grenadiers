@@ -1,0 +1,654 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_protected_egress.rs
+@@ -0,0 +1,400 @@
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::routing::{PulseRequest, RouteMode, certify_protected_lair_pulse, pit_clear};
++use crate::cpu::survival::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin};
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::types::UNITS_PER_CELL;
++use crate::game::{CellId, Direction, MobView, Position, SeatId, Terrain, Tick};
++
++const EXTRA_WORK_LIMIT: u32 = 16_384;
++const MAX_THREAT_DISTANCE: u32 = 3 * UNITS_PER_CELL as u32;
++
++#[path = "hard70_protected_egress_scope.rs"]
++mod scope;
++pub use scope::{
++    Hard70ProtectedEgressAttempt, Hard70ProtectedEgressFailure, Hard70ProtectedEgressSummary,
++    Hard70ProtectedHoldAttempt, with_hard70_protected_egress,
++};
++use scope::{enabled, record};
++
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn try_protected_egress(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    origin: Option<&PlantEscapeOrigin>,
++    mut plan: LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    let parts = observation.parts();
++    if !enabled(parts.recipient)
++        || parts.rules.version != 10
++        || origin.is_some()
++        || plan.survival.control.intent.movement != MovementIntent::Stop
++        || plan.survival.control.intent.manual.is_some()
++        || plan.survival.execution.is_some()
++    {
++        return plan;
++    }
++    let Some(actor) = parts.actors.iter().find_map(|candidate| match candidate {
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++        _ => None,
++    }) else {
++        return plan;
++    };
++    if !actor.alive || actor.voluntary_actions_frozen {
++        return plan;
++    }
++    let mut extra = WorkBudget::new(work.remaining().min(EXTRA_WORK_LIMIT));
++    let Some(effect_work) = u32::try_from(actor.effects.len()).ok() else {
++        return plan;
++    };
++    if extra.try_take(effect_work).is_err() {
++        return plan;
++    }
++    let Some(protected_until) =
++        crate::cpu::routing::spike_pits::damage_protected_until_for_actor(actor, parts.tick)
++            .filter(|expiry| *expiry > parts.tick)
++    else {
++        let _ = work.try_take(extra.spent());
++        return plan;
++    };
++    let candidate = candidate(observation, actor.position, &mut extra);
++    let Some((direction, runway_cells, side_exits)) = candidate else {
++        return finish(
++            plan,
++            attempt(parts.tick, parts.recipient, protected_until),
++            Hard70ProtectedEgressFailure::NoCandidate,
++            extra,
++            work,
++        );
++    };
++    let mut attempt = attempt(parts.tick, parts.recipient, protected_until);
++    attempt.direction = Some(direction);
++    attempt.runway_cells = runway_cells;
++    attempt.side_exits = side_exits;
++    let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
++        return finish(
++            plan,
++            attempt,
++            Hard70ProtectedEgressFailure::Forecast,
++            extra,
++            work,
++        );
++    };
++    let Ok(hazards) = forecast(
++        observation,
++        history,
++        None,
++        ForecastLimits::default(),
++        &mut extra,
++    ) else {
++        return finish(
++            plan,
++            attempt,
++            Hard70ProtectedEgressFailure::Forecast,
++            extra,
++            work,
++        );
++    };
++    let mut selected = None;
++    for (index, hold_ticks) in [12, 6, 3].into_iter().enumerate() {
++        let hold = prove_hold(
++            observation,
++            &hazards,
++            settled_stop_tick,
++            actor.position,
++            direction,
++            end,
++            hold_ticks,
++            &mut extra,
++        );
++        attempt.hold_attempts[index] = Some(Hard70ProtectedHoldAttempt {
++            hold_ticks,
++            failure: hold.as_ref().err().copied(),
++        });
++        if let Ok(value) = hold {
++            selected = Some((hold_ticks, value));
++            break;
++        }
++    }
++    let Some((hold_ticks, (lease, contact))) = selected else {
++        let failure = attempt
++            .hold_attempts
++            .iter()
++            .rev()
++            .flatten()
++            .find_map(|hold| hold.failure)
++            .unwrap_or(Hard70ProtectedEgressFailure::Pulse);
++        return finish(plan, attempt, failure, extra, work);
++    };
++    attempt.selected = true;
++    attempt.selected_hold = Some(hold_ticks);
++    attempt.work = extra.spent();
++    if work.try_take(extra.spent()).is_err() {
++        return plan;
++    }
++    plan.survival.control.intent.movement = MovementIntent::Direction(direction);
++    plan.survival.control.hold_ticks = hold_ticks;
++    plan.survival.lease = Some(lease);
++    plan.contact = Some(contact);
++    record(attempt);
++    plan
++}
++
++fn attempt(tick: Tick, seat: SeatId, protected_until: Tick) -> Hard70ProtectedEgressAttempt {
++    Hard70ProtectedEgressAttempt {
++        tick,
++        seat,
++        direction: None,
++        protected_until,
++        runway_cells: 0,
++        side_exits: 0,
++        hold_attempts: [None; 3],
++        selected_hold: None,
++        selected: false,
++        failure: None,
++        work: 0,
++    }
++}
++
++fn finish(
++    plan: LairSurvivalPlan,
++    mut attempt: Hard70ProtectedEgressAttempt,
++    failure: Hard70ProtectedEgressFailure,
++    extra: WorkBudget,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    attempt.failure = Some(failure);
++    attempt.work = extra.spent();
++    let _ = work.try_take(extra.spent());
++    record(attempt);
++    plan
++}
++
++#[allow(clippy::too_many_arguments)]
++fn prove_hold(
++    observation: &Observation,
++    hazards: &crate::cpu::forecast::HazardForecast,
++    settled_stop_tick: Tick,
++    actor: Position,
++    direction: Direction,
++    end: u64,
++    hold_ticks: u8,
++    work: &mut WorkBudget,
++) -> Result<
++    (crate::cpu::routing::PulseLease, crate::cpu::MobContactLease),
++    Hard70ProtectedEgressFailure,
++> {
++    let until = end
++        .checked_add(u64::from(hold_ticks) + 9)
++        .ok_or(Hard70ProtectedEgressFailure::Forecast)?;
++    let (lease, contact) = certify_protected_lair_pulse(
++        observation,
++        hazards,
++        PulseRequest {
++            movement: MovementIntent::Direction(direction),
++            hold_ticks,
++            start_window: TickWindow {
++                start: Tick(observation.parts().tick.0 + 1),
++                end: Tick(end),
++            },
++            stopped_safe_until: Tick(until),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick,
++        },
++        work,
++    )
++    .map_err(|_| Hard70ProtectedEgressFailure::Pulse)?;
++    if !pit_clear(observation, &lease, work).unwrap_or(false) {
++        return Err(Hard70ProtectedEgressFailure::Pit);
++    }
++    let endpoint = lease.pose_after(hold_ticks);
++    work.try_take(
++        u32::try_from(observation.parts().actors.len().saturating_mul(8)).unwrap_or(u32::MAX),
++    )
++    .map_err(|_| Hard70ProtectedEgressFailure::Rival)?;
++    if !crate::cpu::survival::visible_rivals_allow_bounds(observation, actor, endpoint) {
++        return Err(Hard70ProtectedEgressFailure::Rival);
++    }
++    progresses(actor, endpoint, direction)
++        .then_some((lease, contact))
++        .ok_or(Hard70ProtectedEgressFailure::NoProgress)
++}
++
++fn candidate(
++    observation: &Observation,
++    actor: Position,
++    work: &mut WorkBudget,
++) -> Option<(Direction, u8, u8)> {
++    let mobs = observation.respawn_lairs()?.mobs();
++    work.try_take(u32::try_from(mobs.len()).ok()?).ok()?;
++    let threat = mobs
++        .iter()
++        .filter(|mob| !mob.frozen && (approaches(*mob, actor) || overlaps(*mob, actor)))
++        .min_by_key(|mob| (distance(mob.position, actor), mob.id))?;
++    if distance(threat.position, actor) > MAX_THREAT_DISTANCE {
++        return None;
++    }
++    let directions = [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ];
++    let layers = observation
++        .parts()
++        .arena
++        .blocks
++        .len()
++        .checked_add(observation.parts().oil.len())?
++        .checked_add(observation.spike_pits()?.pits().len())?
++        .checked_add(match &observation.parts().bombs {
++            BombKnowledge::Visible(bombs) => bombs.len(),
++            BombKnowledge::Unavailable => return None,
++        })?
++        .checked_add(1)?;
++    work.try_take(u32::try_from(24_usize.checked_mul(layers)?).ok()?)
++        .ok()?;
++    let cell = actor.cell()?;
++    directions
++        .into_iter()
++        .filter_map(|direction| {
++            let runway = runway(observation, cell, direction);
++            let exits = side_exits(observation, cell, direction, runway);
++            (runway >= 2 && exits > 0).then_some((direction, runway, exits))
++        })
++        .max_by_key(|(direction, runway, exits)| {
++            (
++                away_gain(threat.position, actor, *direction),
++                *exits,
++                *runway,
++                rank(*direction),
++            )
++        })
++}
++
++fn approaches(mob: &MobView, actor: Position) -> bool {
++    let next = match mob.heading {
++        Direction::North => Position {
++            y: mob.position.y - 1,
++            ..mob.position
++        },
++        Direction::East => Position {
++            x: mob.position.x + 1,
++            ..mob.position
++        },
++        Direction::South => Position {
++            y: mob.position.y + 1,
++            ..mob.position
++        },
++        Direction::West => Position {
++            x: mob.position.x - 1,
++            ..mob.position
++        },
++    };
++    distance(next, actor) < distance(mob.position, actor)
++}
++
++fn overlaps(mob: &MobView, actor: Position) -> bool {
++    let contact = crate::game::types::HALF_FOOTPRINT * 2;
++    (mob.position.x - actor.x).abs() < contact && (mob.position.y - actor.y).abs() < contact
++}
++
++fn runway(observation: &Observation, start: CellId, direction: Direction) -> u8 {
++    (1..=4)
++        .take_while(|offset| {
++            step(start, direction, *offset).is_some_and(|cell| open(observation, cell))
++        })
++        .count() as u8
++}
++
++fn side_exits(observation: &Observation, start: CellId, direction: Direction, runway: u8) -> u8 {
++    let sides = match direction {
++        Direction::North | Direction::South => [Direction::East, Direction::West],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    };
++    let mut exits = 0_u8;
++    for offset in 1..=u16::from(runway) {
++        let Some(cell) = step(start, direction, offset) else {
++            continue;
++        };
++        for side in sides {
++            if step(cell, side, 1).is_some_and(|cell| open(observation, cell)) {
++                exits = exits.saturating_add(1);
++            }
++        }
++    }
++    exits
++}
++
++fn open(observation: &Observation, cell: CellId) -> bool {
++    let parts = observation.parts();
++    parts
++        .arena
++        .index(cell)
++        .is_some_and(|index| parts.arena.terrain[index] == Terrain::Floor)
++        && !parts.arena.blocks.contains(&cell)
++        && !parts.oil.iter().any(|oil| oil.cell == cell)
++        && !observation
++            .spike_pits()
++            .is_some_and(|pits| pits.pits().iter().any(|pit| pit.cell == cell))
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs)
++            if !bombs.iter().any(|bomb| bomb.cell == cell))
++}
++
++fn step(cell: CellId, direction: Direction, offset: u16) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(offset)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(offset)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(offset)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(offset)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++fn distance(left: Position, right: Position) -> u32 {
++    left.x
++        .abs_diff(right.x)
++        .saturating_add(left.y.abs_diff(right.y))
++}
++
++fn away_gain(mob: Position, actor: Position, direction: Direction) -> u32 {
++    step(actor.cell().unwrap_or(CellId::new(0, 0)), direction, 1)
++        .map(Position::center)
++        .map_or(0, |next| {
++            distance(mob, next).saturating_sub(distance(mob, actor))
++        })
++}
++
++const fn rank(direction: Direction) -> u8 {
++    match direction {
++        Direction::East => 4,
++        Direction::South => 3,
++        Direction::West => 2,
++        Direction::North => 1,
++    }
++}
++
++fn progresses(
++    start: Position,
++    bounds: crate::cpu::routing::PoseBounds,
++    direction: Direction,
++) -> bool {
++    match direction {
++        Direction::North => bounds.max().y < start.y,
++        Direction::East => bounds.min().x > start.x,
++        Direction::South => bounds.min().y > start.y,
++        Direction::West => bounds.max().x < start.x,
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/hard70_protected_egress_scope.rs
+@@ -0,0 +1,102 @@
++use std::cell::RefCell;
++
++use crate::game::{Direction, SeatId, Tick};
++
++const MAX_ATTEMPTS: usize = 96;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Hard70ProtectedEgressFailure {
++    NoCandidate,
++    Forecast,
++    Pulse,
++    Pit,
++    Rival,
++    NoProgress,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard70ProtectedEgressAttempt {
++    pub tick: Tick,
++    pub seat: SeatId,
++    pub direction: Option<Direction>,
++    pub protected_until: Tick,
++    pub runway_cells: u8,
++    pub side_exits: u8,
++    pub hold_attempts: [Option<Hard70ProtectedHoldAttempt>; 3],
++    pub selected_hold: Option<u8>,
++    pub selected: bool,
++    pub failure: Option<Hard70ProtectedEgressFailure>,
++    pub work: u32,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard70ProtectedHoldAttempt {
++    pub hold_ticks: u8,
++    pub failure: Option<Hard70ProtectedEgressFailure>,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Hard70ProtectedEgressSummary {
++    pub attempts: Vec<Hard70ProtectedEgressAttempt>,
++    pub attempted: u64,
++    pub selected: u64,
++}
++
++struct Active {
++    seat: Option<SeatId>,
++    summary: Hard70ProtectedEgressSummary,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub fn with_hard70_protected_egress<T>(
++    seat: Option<SeatId>,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedEgressSummary) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        assert!(active.is_none(), "protected egress scope cannot be nested");
++        *active = Some(Active {
++            seat,
++            summary: Hard70ProtectedEgressSummary::default(),
++        });
++    });
++    let scope = Scope;
++    let value = operation();
++    let summary = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope").summary);
++    drop(scope);
++    (value, summary)
++}
++
++pub(super) fn enabled(seat: SeatId) -> bool {
++    ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.seat.is_none_or(|selected| selected == seat))
++    })
++}
++
++pub(super) fn record(attempt: Hard70ProtectedEgressAttempt) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let summary = &mut active.as_mut().expect("active scope").summary;
++        summary.attempted = summary.attempted.saturating_add(1);
++        if attempt.selected {
++            summary.selected = summary.selected.saturating_add(1);
++        }
++        if summary.attempts.len() < MAX_ATTEMPTS {
++            summary.attempts.push(attempt);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++mod hard70_protected_egress;
+@@ -41,0 +43,5 @@
++};
++pub(crate) use hard70_protected_egress::try_protected_egress;
++pub use hard70_protected_egress::{
++    Hard70ProtectedEgressAttempt, Hard70ProtectedEgressFailure, Hard70ProtectedEgressSummary,
++    Hard70ProtectedHoldAttempt, with_hard70_protected_egress,
+--- a/core/src/cpu/survival/compatibility.rs
++++ b/core/src/cpu/survival/compatibility.rs
+@@ -70 +70 @@
+-pub(super) fn visible_rivals_allow_bounds(
++pub(crate) fn visible_rivals_allow_bounds(
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -71,0 +72,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) use compatibility::visible_rivals_allow_bounds;
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -84 +84 @@
+-    super::reactive_plant::plan_hard_reactive_with_modes(
++    let ordinary = super::reactive_plant::plan_hard_reactive_with_modes(
+@@ -93 +93,13 @@
+-    )
++    );
++    #[cfg(feature = "cpu-experiments")]
++    let ordinary = ordinary.map(|plan| {
++        crate::cpu::experimental::try_protected_egress(
++            observation,
++            history,
++            settled_stop_tick,
++            origin,
++            plan,
++            work,
++        )
++    });
++    ordinary
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -32 +31,0 @@
+-const LAST: u64 = 1_744;
+@@ -35,0 +35,2 @@
++    last: u64,
++    probe_audits: bool,
+@@ -65 +66,6 @@
+-    if parts.recipient != SeatId::Four || !(FIRST..=LAST).contains(&parts.tick.0) {
++    let (last, probe_audits) = ACTIVE.with(|active| {
++        let active = active.borrow();
++        let active = active.as_ref().unwrap();
++        (active.last, active.probe_audits)
++    });
++    if parts.recipient != SeatId::Four || !(FIRST..=last).contains(&parts.tick.0) {
+@@ -78,2 +84,2 @@
+-    let route = routes::assess(&witness, focal.damage_grace_remaining_ticks);
+-    let protected_contact = protected_contact::assess(&witness, focal);
++    let route = probe_audits.then(|| routes::assess(&witness, focal.damage_grace_remaining_ticks));
++    let protected_contact = probe_audits.then(|| protected_contact::assess(&witness, focal));
+@@ -115 +121 @@
+-    if seat == SeatId::Four && (FIRST..=LAST).contains(&tick) {
++    if seat == SeatId::Four {
+@@ -117,2 +123,7 @@
+-            active.borrow_mut().as_mut().unwrap().actions.push(json!({
+-            "preOperationLifecycleTick": tick, "action": format!("{action:?}")}))
++            let mut active = active.borrow_mut();
++            let active = active.as_mut().unwrap();
++            if (FIRST..=active.last).contains(&tick) {
++                active.actions.push(json!({
++                    "preOperationLifecycleTick": tick, "action": format!("{action:?}"),
++                }));
++            }
+@@ -138 +149 @@
+-        if (FIRST..=LAST).contains(&state.tick().0) {
++        if (FIRST..=active.last).contains(&state.tick().0) {
+@@ -160,0 +172,7 @@
++    let (evidence, active) = capture(1_744, true);
++    assert_native(&evidence);
++    assert_eq!(eliminated_at(&active), Some(1_744));
++    println!("{MARKER}{}", projection_value(active, evidence));
++}
++
++fn capture(last: u64, probe_audits: bool) -> (EpisodeEvidence, Active) {
+@@ -165,0 +184,2 @@
++                    last,
++                    probe_audits,
+@@ -190 +209,0 @@
+-    assert_native(&evidence);
+@@ -197,10 +216,12 @@
+-    assert_eq!(
+-        active
+-            .terminal
+-            .as_ref()
+-            .and_then(|value| value["tick"].as_u64()),
+-        Some(1_744)
+-    );
+-    println!(
+-        "{MARKER}{}",
+-        json!({"case": {"arenaSeed": 29,
++    (evidence, active)
++}
++
++fn eliminated_at(active: &Active) -> Option<u64> {
++    active
++        .terminal
++        .as_ref()
++        .and_then(|value| value["tick"].as_u64())
++}
++
++fn projection_value(active: Active, evidence: EpisodeEvidence) -> Value {
++    json!({"case": {"arenaSeed": 29,
+@@ -212,2 +233,25 @@
+-        "native": evidence.measurement.deterministic,
+-        "semantics": "observation and offline proofs only; no command substitution"})
++        "native": evidence.measurement.deterministic})
++}
++
++#[test]
++#[ignore = "opt-in protected egress departure through actual native dispatch"]
++fn selected_current_mob_map29_protected_egress() {
++    use grenadiers_core::cpu::experimental::with_hard70_protected_egress;
++
++    let (control, baseline) = capture(1_850, false);
++    let ((candidate, observed), summary) =
++        with_hard70_protected_egress(Some(SeatId::Four), || capture(1_850, false));
++    assert_native(&control);
++    assert_eq!(eliminated_at(&baseline), Some(1_744));
++    assert_faithful_replay(&candidate);
++    let alternate_actions = observed.actions != baseline.actions;
++    let elimination = eliminated_at(&observed);
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_MAP29_PROTECTED_EGRESS={}",
++        json!({
++            "control": projection_value(baseline, control),
++            "candidate": projection_value(observed, candidate),
++            "policy": format!("{summary:?}"),
++            "focalInputDiverged": alternate_actions,
++            "focalEliminatedAt": elimination,
++        })
+@@ -220,0 +265,5 @@
++    assert_faithful_replay(evidence);
++}
++
++fn assert_faithful_replay(evidence: &EpisodeEvidence) {
++    let report = &evidence.measurement.deterministic;

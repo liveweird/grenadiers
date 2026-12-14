@@ -1,0 +1,112 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_refuge_development.rs
+@@ -0,0 +1,90 @@
++use grenadiers_core::cpu::experimental::{
++    Hard70PassivePickupRefugeSummary, with_hard70_passive_pickup_refuge,
++};
++use serde_json::json;
++
++use super::super::{LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, run};
++use super::{authentic_hard70_case, move_progress_development_tests};
++
++macro_rules! passive_refuge_map_test {
++    ($(($name:ident, $seed:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in authentic Hard70 passive-refuge 96-case benchmark shard"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, run_case);
++        }
++    )+};
++}
++
++passive_refuge_map_test!(
++    (selected_hard70_passive_refuge_development_map_11, 11),
++    (selected_hard70_passive_refuge_development_map_17, 17),
++    (selected_hard70_passive_refuge_development_map_23, 23),
++    (selected_hard70_passive_refuge_development_map_29, 29),
++    (selected_hard70_passive_refuge_development_map_31, 31),
++    (selected_hard70_passive_refuge_development_map_37, 37),
++    (selected_hard70_passive_refuge_development_map_41, 41),
++    (selected_hard70_passive_refuge_development_map_43, 43),
++);
++
++fn run_case(source: LeagueCase) {
++    let case = authentic_hard70_case(source);
++    let (report, scope) = with_hard70_passive_pickup_refuge(case.focal_seat, || {
++        run(case, LEAGUE_UPDATE_CAP).expect("fixed authentic Hard70 passive-refuge case")
++    });
++    assert_authentic(&report, scope);
++    let focal = usize::from(report.focal_seat == "two");
++    let side = &report.sides[focal];
++    println!(
++        "GRENADIERS_CPU_HARD70_PASSIVE_REFUGE_DEVELOPMENT={}",
++        json!({
++            "case": {
++                "label": report.case_label,
++                "arenaSeed": report.arena_seed,
++                "simulationSeed": report.simulation_seed,
++                "focalSeed": report.focal_seed,
++                "referenceSeed": report.reference_seed,
++                "focalSeat": report.focal_seat,
++                "referenceSeat": report.reference_seat,
++                "referenceIdentity": report.reference_identity,
++            },
++            "physical": {
++                "roundResult": report.round_result,
++                "terminal": report.terminal,
++                "censored": report.censored,
++                "runningUpdates": report.running_updates,
++                "fingerprint": report.physical_subset_fingerprint,
++            },
++            "workAndStalls": {
++                "controllerWork": side.controller_work,
++                "rawStationaryUpdates": side.raw_stationary_updates,
++                "finiteWaitMetrics": side.finite_wait_metrics,
++                "queue": report.queue,
++                "nonExemptStallMetricsAvailable": report.non_exempt_stall_metrics_available,
++                "finiteWaitMetricsAvailable": report.finite_wait_metrics_available,
++            },
++            "passiveRefuge": {
++                "observedCutoff": scope.observed_cutoff.map(|tick| tick.0),
++                "plannerAttempts": scope.planner_attempts,
++                "eligiblePlanners": scope.eligible_planners,
++                "allowedRefugeContacts": scope.allowed_refuge_contacts,
++                "deniedRefugeContacts": scope.denied_refuge_contacts,
++                "relaxedPulses": scope.relaxed_pulses,
++                "firstAllowedContact": scope.first_allowed_contact.map(|row| format!("{row:?}")),
++            },
++            "report": report,
++        })
++    );
++}
++
++fn assert_authentic(report: &LeagueReport, scope: Hard70PassivePickupRefugeSummary) {
++    move_progress_development_tests::assert_ordinary(report);
++    assert_eq!(report.focal, super::super::Focal::Hard70);
++    assert_eq!(report.queue.failed + report.queue.dropped, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert!(scope.eligible_planners <= scope.planner_attempts);
++    assert_eq!(
++        scope.first_allowed_contact.is_some(),
++        scope.allowed_refuge_contacts > 0
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -16,0 +17,2 @@
++#[path = "cpu_challenger_league_hard70_passive_refuge_development.rs"]
++mod hard70_passive_refuge_development;
+@@ -101 +103,7 @@
+-    let (report, lateral) = run_strongest(LeagueCase {
++    let (report, lateral) = run_strongest(authentic_hard70_case(case));
++    assert_eq!(lateral.selected, 0);
++    emit(report, lateral, None);
++}
++
++fn authentic_hard70_case(case: LeagueCase) -> LeagueCase {
++    LeagueCase {
+@@ -108,3 +116 @@
+-    });
+-    assert_eq!(lateral.selected, 0);
+-    emit(report, lateral, None);
++    }

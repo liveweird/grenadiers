@@ -1,0 +1,723 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -32,0 +33 @@
++pub use crate::cpu::routing::certify_protected_lair_pulse;
+--- a/core/src/cpu/lair_contact.rs
++++ b/core/src/cpu/lair_contact.rs
+@@ -21,0 +22,5 @@
++#[path = "lair_contact_lease.rs"]
++mod lease;
++#[cfg(feature = "cpu-experiments")]
++#[path = "lair_contact_protection.rs"]
++mod protection;
+@@ -89,0 +95 @@
++    protected_until: Option<Tick>,
+@@ -104,83 +109,0 @@
+-}
+-
+-impl MobContactLease {
+-    pub(crate) const fn new(envelope: MobContactEnvelope, safe_until: Tick) -> Self {
+-        Self {
+-            envelope,
+-            safe_until,
+-        }
+-    }
+-
+-    pub(crate) fn certify_route(
+-        observation: &Observation,
+-        route: &RouteCertificate,
+-        work: &mut WorkBudget,
+-    ) -> Result<Self, RouteFailure> {
+-        let envelope = MobContactEnvelope::new(observation, work).map_err(route_failure)?;
+-        let basis = route.basis_tick();
+-        let last = route
+-            .survive_until()
+-            .0
+-            .checked_sub(1)
+-            .ok_or(RouteFailure::InvalidRequest)?;
+-        let first_route_tick = basis.0.checked_add(1).ok_or(RouteFailure::InvalidRequest)?;
+-        for first in route.start_window().start.0..route.start_window().end.0 {
+-            let lane = route
+-                .lane(Tick(first))
+-                .ok_or(RouteFailure::InvalidRequest)?;
+-            let mut previous = lane.pose_at(basis).ok_or(RouteFailure::InvalidRequest)?.0;
+-            let mut stationary_end = None;
+-            for tick in first_route_tick..=last {
+-                let tick = Tick(tick);
+-                let current = lane.pose_at(tick).ok_or(RouteFailure::InvalidRequest)?.0;
+-                if current == previous {
+-                    stationary_end = Some(tick);
+-                } else {
+-                    if let Some(end) = stationary_end.take()
+-                        && !envelope
+-                            .stationary_is_clear_until(previous, end, work)
+-                            .map_err(route_failure)?
+-                    {
+-                        return Err(RouteFailure::NoRoute);
+-                    }
+-                    if !envelope
+-                        .sweep_is_clear(tick, &[MovementSegment::new(previous, current)], work)
+-                        .map_err(route_failure)?
+-                    {
+-                        return Err(RouteFailure::NoRoute);
+-                    }
+-                }
+-                previous = current;
+-            }
+-            if let Some(end) = stationary_end
+-                && !envelope
+-                    .stationary_is_clear_until(previous, end, work)
+-                    .map_err(route_failure)?
+-            {
+-                return Err(RouteFailure::NoRoute);
+-            }
+-        }
+-        Ok(Self::new(envelope, route.survive_until()))
+-    }
+-
+-    #[must_use]
+-    pub const fn safe_until(&self) -> Tick {
+-        self.safe_until
+-    }
+-
+-    pub fn observation_fits(&self, current: &Observation, work: &mut WorkBudget) -> bool {
+-        matches!(
+-            self.envelope.contains(current, self.safe_until, work),
+-            Ok(true)
+-        )
+-    }
+-}
+-
+-fn route_failure(error: ContactEnvelopeError) -> RouteFailure {
+-    match error {
+-        ContactEnvelopeError::WorkExhausted => RouteFailure::WorkExhausted,
+-        ContactEnvelopeError::Capacity => RouteFailure::Capacity,
+-        ContactEnvelopeError::Unsupported | ContactEnvelopeError::InvalidTime => {
+-            RouteFailure::InvalidRequest
+-        }
+-    }
+@@ -213,0 +137 @@
++            protected_until: None,
+@@ -216,0 +141,10 @@
++    }
++
++    #[cfg(feature = "cpu-experiments")]
++    pub(crate) fn new_protected(
++        observation: &Observation,
++        work: &mut WorkBudget,
++    ) -> Result<Self, ContactEnvelopeError> {
++        let mut envelope = Self::new(observation, work)?;
++        envelope.protected_until = protection::observed_expiry(observation, work)?;
++        Ok(envelope)
+@@ -239,0 +174,3 @@
++        if self.protected_until.is_some_and(|expiry| tick < expiry) {
++            return Ok(true);
++        }
+@@ -295,0 +233,6 @@
++            return Ok(false);
++        }
++        #[cfg(feature = "cpu-experiments")]
++        if let Some(expiry) = self.protected_until
++            && !protection::observation_covers(current, expiry, work)?
++        {
+--- /dev/null
++++ b/core/src/cpu/lair_contact_lease.rs
+@@ -0,0 +1,89 @@
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{MovementSegment, Tick};
++
++use super::{
++    ContactEnvelopeError, MobContactEnvelope, MobContactLease, RouteCertificate, RouteFailure,
++};
++
++impl MobContactLease {
++    pub(crate) const fn new(envelope: MobContactEnvelope, safe_until: Tick) -> Self {
++        Self {
++            envelope,
++            safe_until,
++        }
++    }
++
++    pub(crate) fn certify_route(
++        observation: &Observation,
++        route: &RouteCertificate,
++        work: &mut WorkBudget,
++    ) -> Result<Self, RouteFailure> {
++        let envelope = MobContactEnvelope::new(observation, work).map_err(route_failure)?;
++        let basis = route.basis_tick();
++        let last = route
++            .survive_until()
++            .0
++            .checked_sub(1)
++            .ok_or(RouteFailure::InvalidRequest)?;
++        let first_route_tick = basis.0.checked_add(1).ok_or(RouteFailure::InvalidRequest)?;
++        for first in route.start_window().start.0..route.start_window().end.0 {
++            let lane = route
++                .lane(Tick(first))
++                .ok_or(RouteFailure::InvalidRequest)?;
++            let mut previous = lane.pose_at(basis).ok_or(RouteFailure::InvalidRequest)?.0;
++            let mut stationary_end = None;
++            for tick in first_route_tick..=last {
++                let tick = Tick(tick);
++                let current = lane.pose_at(tick).ok_or(RouteFailure::InvalidRequest)?.0;
++                if current == previous {
++                    stationary_end = Some(tick);
++                } else {
++                    if let Some(end) = stationary_end.take()
++                        && !envelope
++                            .stationary_is_clear_until(previous, end, work)
++                            .map_err(route_failure)?
++                    {
++                        return Err(RouteFailure::NoRoute);
++                    }
++                    if !envelope
++                        .sweep_is_clear(tick, &[MovementSegment::new(previous, current)], work)
++                        .map_err(route_failure)?
++                    {
++                        return Err(RouteFailure::NoRoute);
++                    }
++                }
++                previous = current;
++            }
++            if let Some(end) = stationary_end
++                && !envelope
++                    .stationary_is_clear_until(previous, end, work)
++                    .map_err(route_failure)?
++            {
++                return Err(RouteFailure::NoRoute);
++            }
++        }
++        Ok(Self::new(envelope, route.survive_until()))
++    }
++
++    #[must_use]
++    pub const fn safe_until(&self) -> Tick {
++        self.safe_until
++    }
++
++    pub fn observation_fits(&self, current: &Observation, work: &mut WorkBudget) -> bool {
++        matches!(
++            self.envelope.contains(current, self.safe_until, work),
++            Ok(true)
++        )
++    }
++}
++
++fn route_failure(error: ContactEnvelopeError) -> RouteFailure {
++    match error {
++        ContactEnvelopeError::WorkExhausted => RouteFailure::WorkExhausted,
++        ContactEnvelopeError::Capacity => RouteFailure::Capacity,
++        ContactEnvelopeError::Unsupported | ContactEnvelopeError::InvalidTime => {
++            RouteFailure::InvalidRequest
++        }
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/lair_contact_protection.rs
+@@ -0,0 +1,243 @@
++use crate::cpu::{Observation, ObservedActor, WorkBudget};
++use crate::game::Tick;
++
++use super::{ContactEnvelopeError, take_work};
++
++pub(super) fn observed_expiry(
++    observation: &Observation,
++    work: &mut WorkBudget,
++) -> Result<Option<Tick>, ContactEnvelopeError> {
++    let actor = observation
++        .parts()
++        .actors
++        .iter()
++        .find_map(|actor| match actor {
++            ObservedActor::Visible(actor) if actor.seat == observation.parts().recipient => {
++                Some(actor)
++            }
++            _ => None,
++        })
++        .ok_or(ContactEnvelopeError::Unsupported)?;
++    take_work(work, actor.effects.len())?;
++    Ok(
++        crate::cpu::routing::spike_pits::damage_protected_until_for_actor(
++            actor,
++            observation.parts().tick,
++        ),
++    )
++}
++
++pub(super) fn observation_covers(
++    observation: &Observation,
++    expected_expiry: Tick,
++    work: &mut WorkBudget,
++) -> Result<bool, ContactEnvelopeError> {
++    if observation.parts().tick >= expected_expiry {
++        return Ok(true);
++    }
++    Ok(observed_expiry(observation, work)?.is_some_and(|expiry| expiry >= expected_expiry))
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++    use crate::cpu::lair_contact::tests::{mob, observation};
++    use crate::cpu::routing::{
++        PulseRequest, RouteFailure, RouteMode, certify_lair_pulse, certify_protected_lair_pulse,
++    };
++    use crate::cpu::survival::WORK_ALLOWANCE;
++    use crate::cpu::{
++        MemoryKey, MovementIntent, ObservedActor, ObservedEffect, ObservedFlame, ObservedPickup,
++    };
++    use crate::game::{
++        CellId, Direction, EffectKind, Equipment, MovementSegment, PickupKind, Position, Tick,
++    };
++
++    use super::super::MobContactEnvelope;
++    use super::*;
++
++    fn update_actor(
++        observation: &mut Observation,
++        update: impl FnOnce(&mut crate::cpu::VisibleActor),
++    ) {
++        let environment = observation.environment().unwrap().clone();
++        let lairs = observation.lairs().unwrap().clone();
++        let mut parts = observation.clone().into_parts();
++        let recipient = parts.recipient;
++        let actor = parts
++            .actors
++            .iter_mut()
++            .find_map(|actor| match actor {
++                ObservedActor::Visible(actor) if actor.seat == recipient => Some(actor),
++                _ => None,
++            })
++            .unwrap();
++        update(actor);
++        *observation = Observation::new_rules_v8(parts, environment, lairs).unwrap();
++    }
++
++    fn update_tick(observation: &mut Observation, tick: Tick) {
++        let environment = observation.environment().unwrap().clone();
++        let lairs = observation.lairs().unwrap().clone();
++        let mut parts = observation.clone().into_parts();
++        parts.tick = tick;
++        *observation = Observation::new_rules_v8(parts, environment, lairs).unwrap();
++    }
++
++    #[test]
++    fn protection_is_exclusive_and_equipped_heart_is_not_protection() {
++        let position = Position::center(CellId::new(1, 1));
++        let mut protected = observation(vec![mob(10, position)], Tick(200));
++        update_actor(&mut protected, |actor| {
++            actor.damage_grace_remaining_ticks = 2;
++        });
++        let envelope =
++            MobContactEnvelope::new_protected(&protected, &mut WorkBudget::new(100)).unwrap();
++        let segment = [MovementSegment::new(position, position)];
++        assert_eq!(
++            envelope.sweep_is_clear(Tick(101), &segment, &mut WorkBudget::new(100)),
++            Ok(true)
++        );
++        assert_eq!(
++            envelope.sweep_is_clear(Tick(102), &segment, &mut WorkBudget::new(100)),
++            Ok(false)
++        );
++
++        let mut heart = observation(vec![mob(10, position)], Tick(200));
++        update_actor(&mut heart, |actor| {
++            actor.equipment = Some(Equipment::Heart);
++        });
++        let envelope =
++            MobContactEnvelope::new_protected(&heart, &mut WorkBudget::new(100)).unwrap();
++        assert_eq!(
++            envelope.sweep_is_clear(Tick(101), &segment, &mut WorkBudget::new(100)),
++            Ok(false)
++        );
++    }
++
++    #[test]
++    fn lease_rejects_protection_that_no_longer_covers_the_bound_expiry() {
++        let mut basis = observation(Vec::new(), Tick(200));
++        update_actor(&mut basis, |actor| {
++            actor.effects.push(ObservedEffect {
++                kind: EffectKind::Shield,
++                remaining_ticks: 10,
++            });
++        });
++        let envelope =
++            MobContactEnvelope::new_protected(&basis, &mut WorkBudget::new(100)).unwrap();
++        let mut current = basis.clone();
++        update_tick(&mut current, Tick(103));
++        update_actor(&mut current, |actor| {
++            actor.effects[0].remaining_ticks = 6;
++        });
++        assert_eq!(
++            envelope.contains(&current, Tick(120), &mut WorkBudget::new(100)),
++            Ok(false)
++        );
++        update_actor(&mut current, |actor| {
++            actor.effects[0].remaining_ticks = 7;
++        });
++        assert_eq!(
++            envelope.contains(&current, Tick(120), &mut WorkBudget::new(100)),
++            Ok(true)
++        );
++    }
++
++    #[test]
++    fn no_public_protection_preserves_the_ordinary_envelope_and_work() {
++        let position = Position::center(CellId::new(1, 1));
++        let observation = observation(vec![mob(10, position)], Tick(200));
++        let mut ordinary_work = WorkBudget::new(100);
++        let ordinary = MobContactEnvelope::new(&observation, &mut ordinary_work).unwrap();
++        let mut protected_work = WorkBudget::new(100);
++        let protected =
++            MobContactEnvelope::new_protected(&observation, &mut protected_work).unwrap();
++        assert_eq!(ordinary, protected);
++        assert_eq!(ordinary_work.spent(), protected_work.spent());
++
++        let segment = [MovementSegment::new(position, position)];
++        let mut ordinary_work = WorkBudget::new(100);
++        let mut protected_work = WorkBudget::new(100);
++        assert_eq!(
++            ordinary.sweep_is_clear(Tick(101), &segment, &mut ordinary_work),
++            protected.sweep_is_clear(Tick(101), &segment, &mut protected_work)
++        );
++        assert_eq!(ordinary_work.spent(), protected_work.spent());
++    }
++
++    fn pulse_outcomes(
++        basis: &Observation,
++        safe_until: Tick,
++    ) -> (Result<(), RouteFailure>, Result<(), RouteFailure>) {
++        let tick = basis.parts().tick;
++        let key = MemoryKey {
++            world: basis.parts().world,
++            cpu_seat: basis.parts().recipient,
++        };
++        let mut history = ObservedHazardMemory::new(key);
++        history.observe(basis).unwrap();
++        let mut work = WorkBudget::new(WORK_ALLOWANCE);
++        let hazards = forecast(basis, &history, None, ForecastLimits::default(), &mut work)
++            .expect("simple public forecast");
++        let request = PulseRequest {
++            movement: MovementIntent::Direction(Direction::East),
++            hold_ticks: 3,
++            start_window: TickWindow {
++                start: Tick(tick.0 + 1),
++                end: Tick(tick.0 + 8),
++            },
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick: tick,
++            stopped_safe_until: safe_until,
++        };
++        let mut protected_work = work;
++        (
++            certify_lair_pulse(basis, &hazards, request, &mut work).map(|_| ()),
++            certify_protected_lair_pulse(basis, &hazards, request, &mut protected_work).map(|_| ()),
++        )
++    }
++
++    #[test]
++    fn protected_pulse_refuses_a_stopped_suffix_crossing_grace_expiry() {
++        let position = Position::center(CellId::new(1, 1));
++        let mut basis = observation(vec![mob(10, position)], Tick(200));
++        update_actor(&mut basis, |actor| actor.damage_grace_remaining_ticks = 20);
++        assert_eq!(
++            pulse_outcomes(&basis, Tick(120)),
++            (Err(RouteFailure::NoRoute), Ok(()))
++        );
++        assert_eq!(
++            pulse_outcomes(&basis, Tick(121)),
++            (Err(RouteFailure::NoRoute), Err(RouteFailure::NoRoute))
++        );
++    }
++
++    #[test]
++    fn protected_pulse_preserves_flame_and_teleporter_rejections() {
++        let cell = CellId::new(1, 1);
++        let mut basis = observation(Vec::new(), Tick(200));
++        update_actor(&mut basis, |actor| actor.damage_grace_remaining_ticks = 20);
++        let environment = basis.environment().unwrap().clone();
++        let lairs = basis.lairs().unwrap().clone();
++        let mut flame = basis.clone().into_parts();
++        flame.flames.push(ObservedFlame {
++            cell,
++            remaining_ticks: 25,
++        });
++        let flame = Observation::new_rules_v8(flame, environment.clone(), lairs.clone()).unwrap();
++
++        let mut teleporter = basis.into_parts();
++        teleporter.pickups.push(ObservedPickup {
++            cell,
++            kind: PickupKind::Teleporter,
++        });
++        let teleporter = Observation::new_rules_v8(teleporter, environment, lairs).unwrap();
++
++        for basis in [flame, teleporter] {
++            let (ordinary, protected) = pulse_outcomes(&basis, Tick(120));
++            assert!(ordinary.is_err());
++            assert_eq!(ordinary, protected);
++        }
++    }
++}
+--- a/core/src/cpu/routing/mod.rs
++++ b/core/src/cpu/routing/mod.rs
+@@ -35 +35 @@
+-mod spike_pits;
++pub(crate) mod spike_pits;
+@@ -76,0 +77,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub use pulse::certify_protected_lair_pulse;
+--- a/core/src/cpu/routing/pulse.rs
++++ b/core/src/cpu/routing/pulse.rs
+@@ -9,0 +10,2 @@
++#[cfg(feature = "cpu-experiments")]
++use super::pulse_support::protected_contact_envelope;
+@@ -84,0 +87,23 @@
++    Ok((
++        lease,
++        MobContactLease::new(envelope, request.stopped_safe_until),
++    ))
++}
++
++#[cfg(feature = "cpu-experiments")]
++pub fn certify_protected_lair_pulse(
++    observation: &Observation,
++    forecast: &HazardForecast,
++    request: PulseRequest,
++    work: &mut WorkBudget,
++) -> Result<(PulseLease, MobContactLease), RouteFailure> {
++    let envelope = protected_contact_envelope(observation, request, work)?;
++    let lease = certify_pulse_inner(
++        observation,
++        forecast,
++        request,
++        None,
++        PickupSafety::Reject,
++        Some(&envelope),
++        work,
++    )?;
+--- a/core/src/cpu/routing/pulse_support.rs
++++ b/core/src/cpu/routing/pulse_support.rs
+@@ -21,0 +22,9 @@
++    validate_contact_envelope(envelope, observation, request, work)
++}
++
++fn validate_contact_envelope(
++    envelope: MobContactEnvelope,
++    observation: &Observation,
++    request: PulseRequest,
++    work: &mut WorkBudget,
++) -> Result<MobContactEnvelope, RouteFailure> {
+@@ -34,0 +44,10 @@
++}
++
++#[cfg(feature = "cpu-experiments")]
++pub(super) fn protected_contact_envelope(
++    observation: &Observation,
++    request: PulseRequest,
++    work: &mut WorkBudget,
++) -> Result<MobContactEnvelope, RouteFailure> {
++    let envelope = MobContactEnvelope::new_protected(observation, work).map_err(contact_failure)?;
++    validate_contact_envelope(envelope, observation, request, work)
+--- a/core/src/cpu/routing/spike_pits.rs
++++ b/core/src/cpu/routing/spike_pits.rs
+@@ -278 +278 @@
+-fn damage_protected_until(observation: &Observation) -> Option<Tick> {
++pub(crate) fn damage_protected_until(observation: &Observation) -> Option<Tick> {
+@@ -291 +291,7 @@
+-    let basis = observation.parts().tick.0;
++    damage_protected_until_for_actor(actor, observation.parts().tick)
++}
++
++pub(crate) fn damage_protected_until_for_actor(
++    actor: &crate::cpu::VisibleActor,
++    basis: Tick,
++) -> Option<Tick> {
+@@ -301 +307 @@
+-        .filter_map(|remaining| basis.checked_add(remaining).map(Tick))
++        .filter_map(|remaining| basis.0.checked_add(remaining).map(Tick))
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -24,0 +25,2 @@
++#[path = "current_mob_protected_contact.rs"]
++mod protected_contact;
+@@ -76,0 +79 @@
++    let protected_contact = protected_contact::assess(&witness, focal);
+@@ -101 +104,2 @@
+-            "offlineFiniteEastRoute": route}));
++            "offlineFiniteEastRoute": route,
++            "offlineProtectedContactComparison": protected_contact}));
+@@ -209 +213 @@
+-        "semantics": "observation only; no finite probes or command substitution"})
++        "semantics": "observation and offline proofs only; no command substitution"})
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_contact.rs
+@@ -0,0 +1,169 @@
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, MobContactLease, VisibleActor, WorkBudget,
++        experimental::certify_protected_lair_pulse,
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{PulseLease, PulseRequest, RouteFailure, RouteMode, certify_lair_pulse},
++        survival::WORK_ALLOWANCE,
++    },
++    game::{Direction, Position, Tick},
++};
++use serde_json::{Value, json};
++
++use crate::game::rooms::cpu::PlannedResultWitness;
++
++const BASES: [u64; 7] = [1_683, 1_686, 1_689, 1_692, 1_704, 1_713, 1_716];
++const HOLDS: [u8; 3] = [12, 6, 3];
++const PROTECTION_EXPIRY: u64 = 1_744;
++const FIRST_UNPROTECTED_UPDATE: u64 = 1_745;
++
++pub(super) fn assess(witness: &PlannedResultWitness<'_>, actor: &VisibleActor) -> Value {
++    let observation = witness.basis.observation;
++    let basis = observation.parts().tick.0;
++    if !BASES.contains(&basis) {
++        return json!({"status": "notSelectedForProtectedContactComparison"});
++    }
++    let comparisons = HOLDS
++        .into_iter()
++        .map(|hold_ticks| compare(witness, actor.position, hold_ticks))
++        .collect::<Vec<_>>();
++    let bombs = match &observation.parts().bombs {
++        BombKnowledge::Unavailable => json!("unavailable"),
++        BombKnowledge::Visible(bombs) => json!(
++            bombs
++                .iter()
++                .map(|bomb| json!({
++                    "id": bomb.id.0, "owner": bomb.owner.0,
++                    "cell": [bomb.cell.column, bomb.cell.row], "range": bomb.range,
++                    "trigger": format!("{:?}", bomb.trigger),
++                }))
++                .collect::<Vec<_>>()
++        ),
++    };
++    json!({
++        "status": "assessedOfflineOnly",
++        "basis": basis,
++        "equipment": format!("{:?}", actor.equipment),
++        "damageGraceRemainingTicks": actor.damage_grace_remaining_ticks,
++        "effects": actor.effects.iter().map(|effect| json!({
++            "kind": format!("{:?}", effect.kind), "remainingTicks": effect.remaining_ticks,
++        })).collect::<Vec<_>>(),
++        "publicHazards": {"bombs": bombs,
++            "flames": observation.parts().flames.iter().map(|flame| json!({
++                "cell": [flame.cell.column, flame.cell.row],
++                "remainingTicks": flame.remaining_ticks,
++            })).collect::<Vec<_>>()},
++        "comparisons": comparisons,
++        "guardSemantics": "pulse validation, contact punch, teleporter, hazard, pit trajectory and suffix checks; downstream movement eligibility and admission are outside this audit",
++    })
++}
++
++fn compare(witness: &PlannedResultWitness<'_>, initial: Position, hold_ticks: u8) -> Value {
++    let basis = witness.basis.observation.parts().tick.0;
++    let canonical = basis + 17 + u64::from(hold_ticks);
++    json!({
++        "movement": "East",
++        "holdTicks": hold_ticks,
++        "canonicalMinimum": compare_horizon(witness, initial, hold_ticks, canonical),
++        "throughProtectionExpiry": compare_horizon(
++            witness, initial, hold_ticks, PROTECTION_EXPIRY,
++        ),
++        "throughFirstUnprotectedUpdate": compare_horizon(
++            witness, initial, hold_ticks, FIRST_UNPROTECTED_UPDATE,
++        ),
++        "protectionExpiryBelowCanonicalMinimum": PROTECTION_EXPIRY < canonical,
++    })
++}
++
++fn compare_horizon(
++    witness: &PlannedResultWitness<'_>,
++    initial: Position,
++    hold_ticks: u8,
++    stopped_safe_until: u64,
++) -> Value {
++    let observation = witness.basis.observation;
++    let basis = observation.parts().tick.0;
++    let window = TickWindow {
++        start: Tick(basis + 1),
++        end: Tick(basis + 8),
++    };
++    let request = PulseRequest {
++        movement: grenadiers_core::cpu::MovementIntent::Direction(Direction::East),
++        hold_ticks,
++        start_window: window,
++        stopped_safe_until: Tick(stopped_safe_until),
++        mode: RouteMode::CertifiedOnly,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++    };
++
++    let mut legacy_work = WorkBudget::new(WORK_ALLOWANCE);
++    let legacy_forecast = forecast(
++        observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut legacy_work,
++    )
++    .expect("captured legacy basis forecasts");
++    let legacy_forecast_work = legacy_work.spent();
++    let legacy = certify_lair_pulse(observation, &legacy_forecast, request, &mut legacy_work);
++
++    let mut protected_work = WorkBudget::new(WORK_ALLOWANCE);
++    let protected_forecast = forecast(
++        observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut protected_work,
++    )
++    .expect("captured protected basis forecasts");
++    assert_eq!(legacy_forecast, protected_forecast);
++    let protected_forecast_work = protected_work.spent();
++    let protected = certify_protected_lair_pulse(
++        observation,
++        &protected_forecast,
++        request,
++        &mut protected_work,
++    );
++
++    json!({
++        "startWindow": {"start": window.start.0, "endExclusive": window.end.0},
++        "stoppedSafeUntil": stopped_safe_until,
++        "mode": "CertifiedOnly",
++        "forecastHorizon": legacy_forecast.horizon_end().0,
++        "legacy": {"forecastWork": legacy_forecast_work, "totalWork": legacy_work.spent(),
++            "result": result_value(legacy, initial, hold_ticks)},
++        "protected": {"forecastWork": protected_forecast_work,
++            "totalWork": protected_work.spent(),
++            "result": result_value(protected, initial, hold_ticks)},
++    })
++}
++
++fn result_value(
++    result: Result<(PulseLease, MobContactLease), RouteFailure>,
++    initial: Position,
++    hold_ticks: u8,
++) -> Value {
++    match result {
++        Ok((lease, contact)) => {
++            let endpoint = lease.pose_after(hold_ticks);
++            json!({
++                "outcome": "certified",
++                "safeUntil": lease.safe_until().0,
++                "assurance": format!("{:?}", lease.assurance()),
++                "endpoint": {"min": point(endpoint.min()), "max": point(endpoint.max()),
++                    "headingMask": endpoint.heading_mask()},
++                "endpointDelta": {"min": [endpoint.min().x - initial.x,
++                    endpoint.min().y - initial.y], "max": [endpoint.max().x - initial.x,
++                    endpoint.max().y - initial.y]},
++                "contact": format!("{contact:?}"),
++            })
++        }
++        Err(error) => json!({"outcome": "rejected", "routeFailure": format!("{error:?}")}),
++    }
++}
++
++fn point(position: Position) -> Value {
++    json!({"x": position.x, "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row])})
++}

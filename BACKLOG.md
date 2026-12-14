@@ -101,7 +101,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     branches. The [rechecked South–East route](docs/history/cpu-map29-combat-route-2026-12-14.md)
     gets Search into the neighboring lane. The match still draws with
     the same stationary count and more work. Keep the development
-    control and look for productive choices after leaving the lane.
+    control. The [attack-lane trace](docs/history/cpu-map29-attack-lane-2026-12-14.md)
+    finds the early bomb screened by a wall. A West move toward a
+    clear firing tile fails the ordinary Counter forecast by
+    stopping in blast overlap. Check a longer, fully modeled
+    movement through that tile.
     The [Map 37 contact audit](docs/history/cpu-map37-reactive-contact-2026-12-14.md)
     locates a separate oscillation in one frontier tile after the last
     of eight bombs. The [plant probe](docs/history/cpu-map37-frontier-plant-2026-12-14.md)

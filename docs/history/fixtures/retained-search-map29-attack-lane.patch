@@ -1,0 +1,1558 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/attack_shape.rs
+@@ -0,0 +1,192 @@
++use std::cell::RefCell;
++
++use crate::cpu::Observation;
++use crate::game::Tick;
++
++use super::attack_shape_types::{
++    AttackShapeBranchDraft, AttackShapeCandidateDraft, AttackShapeCapture, AttackShapeDecisionDraft,
++};
++use super::evaluation::Completed;
++use super::pair::MovementOrder;
++use super::program::{OwnProgram, RivalProgram};
++use super::rollout::BranchResult;
++use super::scene::TacticalScene;
++use super::{NoPlan, Objective};
++
++const MAX_EXECUTIONS: usize = 24;
++const MAX_CANDIDATES: usize = 32;
++const MAX_BRANCHES: usize = 6;
++
++struct State {
++    executions: Vec<u64>,
++    output: AttackShapeCapture,
++    decision: Option<AttackShapeDecisionDraft>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_attack_shape_diagnostic<T>(
++    executions: &[u64],
++    operation: impl FnOnce() -> T,
++) -> (T, AttackShapeCapture) {
++    assert!(!executions.is_empty() && executions.len() <= MAX_EXECUTIONS);
++    assert!(executions.windows(2).all(|pair| pair[0] < pair[1]));
++    STATE.with(|state| {
++        assert!(
++            state.borrow().is_none(),
++            "attack-shape scope cannot be nested"
++        );
++        *state.borrow_mut() = Some(State {
++            executions: executions.to_vec(),
++            output: AttackShapeCapture::default(),
++            decision: None,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let output = STATE.with(|state| state.borrow_mut().take().expect("active scope").output);
++    drop(guard);
++    (result, output)
++}
++
++pub(super) fn begin_decision(execution_tick: Tick) {
++    with_state(|state| {
++        if state.executions.binary_search(&execution_tick.0).is_err() {
++            return;
++        }
++        assert!(state.decision.is_none());
++        state.decision = Some(AttackShapeDecisionDraft {
++            execution_tick,
++            objective: Objective::None,
++            candidates_truncated: false,
++            candidates: Vec::new(),
++            current: None,
++        });
++    });
++}
++
++pub(super) fn begin_program(program: OwnProgram, expected_branches: usize) {
++    with_state(|state| {
++        let Some(decision) = state.decision.as_mut() else {
++            return;
++        };
++        assert!(decision.current.is_none());
++        decision.current = Some(AttackShapeCandidateDraft {
++            program,
++            normal_result: Err(NoPlan::NoCompletedCandidate),
++            expected_branches,
++            branches_truncated: false,
++            branches: Vec::new(),
++        });
++    });
++}
++
++pub(super) fn branch(rival: RivalProgram, order: MovementOrder, result: BranchResult) {
++    with_state(|state| {
++        let Some(candidate) = state
++            .decision
++            .as_mut()
++            .and_then(|decision| decision.current.as_mut())
++        else {
++            return;
++        };
++        if candidate.branches.len() < MAX_BRANCHES {
++            candidate.branches.push(AttackShapeBranchDraft {
++                rival,
++                order,
++                result,
++            });
++        } else {
++            candidate.branches_truncated = true;
++        }
++    });
++}
++
++pub(super) fn finish_program(result: &Result<Option<Completed>, NoPlan>) {
++    with_state(|state| {
++        let Some(decision) = state.decision.as_mut() else {
++            return;
++        };
++        let Some(mut candidate) = decision.current.take() else {
++            return;
++        };
++        if candidate.branches.is_empty() {
++            return;
++        }
++        candidate.branches_truncated = branches_truncated(
++            candidate.branches.len(),
++            candidate.expected_branches,
++            candidate.branches_truncated,
++        );
++        candidate.normal_result = result.map(|completed| completed.is_some());
++        if decision.candidates.len() < MAX_CANDIDATES {
++            decision.candidates.push(candidate);
++        } else {
++            decision.candidates_truncated = true;
++        }
++    });
++}
++
++pub(super) fn finish_decision(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    objective: Objective,
++) {
++    let draft = STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return None;
++        };
++        let Some(mut decision) = state.decision.take() else {
++            return None;
++        };
++        assert_eq!(decision.execution_tick, execution_tick);
++        assert!(decision.current.is_none());
++        decision.objective = objective;
++        Some(decision)
++    });
++    let Some(draft) = draft else {
++        return;
++    };
++    let witness = super::attack_shape_geometry::analyze(observation, scene, draft);
++    with_state(|state| {
++        if state.output.decisions.len() < state.executions.len() {
++            state.output.decisions.push(witness);
++        } else {
++            state.output.overflowed = true;
++        }
++    });
++}
++
++fn with_state(operation: impl FnOnce(&mut State)) {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            operation(state);
++        }
++    });
++}
++
++pub(super) const fn branches_truncated(
++    actual: usize,
++    expected: usize,
++    storage_truncated: bool,
++) -> bool {
++    storage_truncated || actual != expected
++}
++
++#[cfg(test)]
++pub(super) fn active() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/attack_shape_geometry.rs
+@@ -0,0 +1,400 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::survival::ObservedBlastGeometry;
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{BlastKind, CellId, Position};
++
++use super::attack_shape_types::*;
++use super::navigation::{TerrainField, adjacent, directions, is_open};
++use super::program::OwnProgram;
++use super::scene::TacticalScene;
++use super::{NoPlan, Objective};
++
++const WORK_CAP: u32 = 65_536;
++
++#[derive(Clone)]
++struct ThreatShape {
++    direct: AttackShapeValue<bool>,
++    exits: AttackShapeValue<Vec<AttackShapeExit>>,
++}
++
++pub(super) struct Analysis<'a> {
++    pub(super) observation: &'a Observation,
++    pub(super) scene: &'a TacticalScene,
++    geometry: ObservedBlastGeometry<'a>,
++    pub(super) blocked: BTreeSet<CellId>,
++    work: WorkBudget,
++    pub(super) exhausted: bool,
++    fields: Vec<(CellId, TerrainField)>,
++    shapes: Vec<((CellId, u16), ThreatShape)>,
++    pub(super) observed_firing: Option<(u16, AttackShapeValue<Vec<CellId>>)>,
++}
++
++pub(super) fn analyze(
++    observation: &Observation,
++    scene: &TacticalScene,
++    draft: AttackShapeDecisionDraft,
++) -> AttackShapeDecision {
++    let execution_tick = draft.execution_tick;
++    if draft.objective != Objective::Rival
++        || !super::attack_shape_geometry_helpers::quiet(observation)
++    {
++        return super::attack_shape_geometry_helpers::decision(
++            execution_tick,
++            AttackShapeDecisionStatus::Ineligible,
++            WORK_CAP,
++            0,
++            Vec::new(),
++            false,
++        );
++    }
++    if !observation.parts().oil.is_empty() {
++        return super::attack_shape_geometry_helpers::decision(
++            execution_tick,
++            AttackShapeDecisionStatus::Unsupported,
++            WORK_CAP,
++            0,
++            Vec::new(),
++            false,
++        );
++    }
++    let mut work = WorkBudget::new(WORK_CAP);
++    if work
++        .try_take(u32::try_from(observation.parts().arena.blocks.len()).unwrap_or(u32::MAX))
++        .is_err()
++    {
++        return super::attack_shape_geometry_helpers::decision(
++            execution_tick,
++            AttackShapeDecisionStatus::WorkExhausted,
++            WORK_CAP,
++            work.spent(),
++            Vec::new(),
++            true,
++        );
++    }
++    let blocked = observation.parts().arena.blocks.iter().copied().collect();
++    let Some(geometry) = ObservedBlastGeometry::new(observation, &mut work) else {
++        let truncated = draft.candidates_truncated;
++        return super::attack_shape_geometry_helpers::decision(
++            execution_tick,
++            AttackShapeDecisionStatus::Unsupported,
++            WORK_CAP,
++            work.spent(),
++            Vec::new(),
++            truncated,
++        );
++    };
++    let mut analysis = Analysis {
++        observation,
++        scene,
++        geometry,
++        blocked,
++        work,
++        exhausted: false,
++        fields: Vec::new(),
++        shapes: Vec::new(),
++        observed_firing: None,
++    };
++    let mut candidates = Vec::new();
++    let mut truncated = draft.candidates_truncated;
++    for candidate in draft.candidates {
++        if !analysis.take(1) {
++            truncated = true;
++            break;
++        }
++        candidates.push(analysis.candidate(candidate));
++    }
++    let status = if analysis.exhausted {
++        AttackShapeDecisionStatus::WorkExhausted
++    } else {
++        AttackShapeDecisionStatus::Analyzed
++    };
++    super::attack_shape_geometry_helpers::decision(
++        execution_tick,
++        status,
++        WORK_CAP,
++        analysis.work.spent(),
++        candidates,
++        truncated,
++    )
++}
++
++impl Analysis<'_> {
++    fn candidate(&mut self, draft: AttackShapeCandidateDraft) -> AttackShapeCandidate {
++        let is_plant = matches!(
++            draft.program,
++            OwnProgram::Plant(_) | OwnProgram::BentPlant(_)
++        );
++        let source = if is_plant {
++            AttackShapeRangeSource::ActualBranchPlacement
++        } else {
++            AttackShapeRangeSource::ObservedCurrentRange
++        };
++        let mut branches = Vec::new();
++        let mut truncated = draft.branches_truncated;
++        for branch in draft.branches {
++            if !self.take(1) {
++                truncated = true;
++                break;
++            }
++            branches.push(if is_plant {
++                self.plant_branch(branch)
++            } else {
++                self.move_branch(branch)
++            });
++        }
++        let worst = super::attack_shape_geometry_helpers::worst_progress(&branches, truncated);
++        AttackShapeCandidate {
++            program: draft.program.into(),
++            normal_result: draft.normal_result,
++            range_source: source,
++            worst_committed_alignment_progress: worst,
++            branches_truncated: truncated,
++            branches,
++        }
++    }
++
++    fn plant_branch(&mut self, draft: AttackShapeBranchDraft) -> AttackShapeBranch {
++        let Some(cell) = draft.result.own_bomb_cell else {
++            return self.unknown_branch(draft, AttackShapeUnknown::MissingPlacement, None);
++        };
++        let Some(range) = draft.result.own_bomb_range else {
++            return self.unknown_branch(draft, AttackShapeUnknown::MissingPlacement, Some(cell));
++        };
++        let shape = self.threat_shape(cell, range);
++        let (distance, progress) = self
++            .alignment(cell, draft.result.own_committed_endpoint)
++            .unwrap_or_else(|unknown| {
++                (
++                    AttackShapeValue::Unknown(unknown),
++                    AttackShapeValue::Unknown(unknown),
++                )
++            });
++        AttackShapeBranch {
++            rival: super::attack_shape_geometry_helpers::rival_name(draft.rival),
++            movement_order: super::attack_shape_geometry_helpers::order_name(draft.order),
++            committed_endpoint: draft.result.own_committed_endpoint,
++            firing_cell: AttackShapeValue::Known(cell),
++            range: AttackShapeValue::Known(range),
++            direct_observed_footprint_threat: shape.direct,
++            firing_distance_units: distance,
++            committed_alignment_progress: progress,
++            adjacent_exits: shape.exits,
++            exit_coverage_is_geometry_only: true,
++        }
++    }
++
++    fn move_branch(&mut self, draft: AttackShapeBranchDraft) -> AttackShapeBranch {
++        let range = self.scene.own.bomb_range;
++        let firing = super::attack_shape_geometry_helpers::observed_firing_cells(self, range);
++        let (cell, distance, progress) = match firing {
++            AttackShapeValue::Known(cells) => {
++                match self.nearest_alignment(&cells, draft.result.own_committed_endpoint) {
++                    Ok(values) => values,
++                    Err(unknown) => (
++                        AttackShapeValue::Unknown(unknown),
++                        AttackShapeValue::Unknown(unknown),
++                        AttackShapeValue::Unknown(unknown),
++                    ),
++                }
++            }
++            AttackShapeValue::Unknown(unknown) => (
++                AttackShapeValue::Unknown(unknown),
++                AttackShapeValue::Unknown(unknown),
++                AttackShapeValue::Unknown(unknown),
++            ),
++        };
++        AttackShapeBranch {
++            rival: super::attack_shape_geometry_helpers::rival_name(draft.rival),
++            movement_order: super::attack_shape_geometry_helpers::order_name(draft.order),
++            committed_endpoint: draft.result.own_committed_endpoint,
++            firing_cell: cell,
++            range: AttackShapeValue::Known(range),
++            direct_observed_footprint_threat: AttackShapeValue::Unknown(
++                AttackShapeUnknown::MissingPlacement,
++            ),
++            firing_distance_units: distance,
++            committed_alignment_progress: progress,
++            adjacent_exits: AttackShapeValue::Unknown(AttackShapeUnknown::MissingPlacement),
++            exit_coverage_is_geometry_only: true,
++        }
++    }
++
++    fn unknown_branch(
++        &self,
++        draft: AttackShapeBranchDraft,
++        unknown: AttackShapeUnknown,
++        cell: Option<CellId>,
++    ) -> AttackShapeBranch {
++        AttackShapeBranch {
++            rival: super::attack_shape_geometry_helpers::rival_name(draft.rival),
++            movement_order: super::attack_shape_geometry_helpers::order_name(draft.order),
++            committed_endpoint: draft.result.own_committed_endpoint,
++            firing_cell: cell.map_or(AttackShapeValue::Unknown(unknown), AttackShapeValue::Known),
++            range: AttackShapeValue::Unknown(unknown),
++            direct_observed_footprint_threat: AttackShapeValue::Unknown(unknown),
++            firing_distance_units: AttackShapeValue::Unknown(unknown),
++            committed_alignment_progress: AttackShapeValue::Unknown(unknown),
++            adjacent_exits: AttackShapeValue::Unknown(unknown),
++            exit_coverage_is_geometry_only: true,
++        }
++    }
++
++    fn threat_shape(&mut self, cell: CellId, range: u16) -> ThreatShape {
++        if !self.take(self.shapes.len()) {
++            return ThreatShape {
++                direct: AttackShapeValue::Unknown(AttackShapeUnknown::WorkExhausted),
++                exits: AttackShapeValue::Unknown(AttackShapeUnknown::WorkExhausted),
++            };
++        }
++        if let Some((_, shape)) = self.shapes.iter().find(|(key, _)| *key == (cell, range)) {
++            return shape.clone();
++        }
++        let direct = self.threatens(cell, range, self.scene.rival.position);
++        let exits = self.exit_coverage(cell, range);
++        let shape = ThreatShape { direct, exits };
++        self.shapes.push(((cell, range), shape.clone()));
++        shape
++    }
++
++    fn exit_coverage(
++        &mut self,
++        firing: CellId,
++        range: u16,
++    ) -> AttackShapeValue<Vec<AttackShapeExit>> {
++        let rival =
++            match super::attack_shape_geometry_helpers::centered_cell(self.scene.rival.position) {
++                Ok(cell) => cell,
++                Err(unknown) => return AttackShapeValue::Unknown(unknown),
++            };
++        let mut exits = Vec::with_capacity(4);
++        for direction in directions() {
++            if !self.take(1) {
++                return AttackShapeValue::Unknown(AttackShapeUnknown::WorkExhausted);
++            }
++            let cell = adjacent(rival, direction)
++                .filter(|cell| self.observation.parts().arena.index(*cell).is_some());
++            let open = cell
++                .is_some_and(|cell| is_open(&self.observation.parts().arena, &self.blocked, cell));
++            let covered = if open {
++                self.threatens(firing, range, Position::center(cell.expect("open cell")))
++            } else {
++                AttackShapeValue::Unknown(AttackShapeUnknown::ClosedExit)
++            };
++            exits.push(AttackShapeExit {
++                direction,
++                cell,
++                open,
++                geometry_covered: covered,
++            });
++        }
++        AttackShapeValue::Known(exits)
++    }
++
++    pub(super) fn threatens(
++        &mut self,
++        firing: CellId,
++        range: u16,
++        target: Position,
++    ) -> AttackShapeValue<bool> {
++        self.geometry
++            .threatens_position(firing, range, BlastKind::Standard, target, &mut self.work)
++            .map_or_else(
++                || {
++                    self.exhausted = true;
++                    AttackShapeValue::Unknown(AttackShapeUnknown::WorkExhausted)
++                },
++                AttackShapeValue::Known,
++            )
++    }
++
++    fn alignment(
++        &mut self,
++        cell: CellId,
++        committed: Position,
++    ) -> Result<(AttackShapeValue<u32>, AttackShapeValue<i64>), AttackShapeUnknown> {
++        let (start, end) = self.costs(cell, self.scene.own.position, committed)?;
++        if start == u32::MAX || end == u32::MAX {
++            return Err(AttackShapeUnknown::Unreachable);
++        }
++        Ok((
++            AttackShapeValue::Known(start),
++            AttackShapeValue::Known(i64::from(start) - i64::from(end)),
++        ))
++    }
++
++    fn nearest_alignment(
++        &mut self,
++        cells: &[CellId],
++        committed: Position,
++    ) -> Result<
++        (
++            AttackShapeValue<CellId>,
++            AttackShapeValue<u32>,
++            AttackShapeValue<i64>,
++        ),
++        AttackShapeUnknown,
++    > {
++        let mut start_best: Option<(u32, CellId)> = None;
++        let mut end_best = u32::MAX;
++        for &cell in cells {
++            if !self.take(1) {
++                return Err(AttackShapeUnknown::WorkExhausted);
++            }
++            let (start, end) = self.costs(cell, self.scene.own.position, committed)?;
++            if start != u32::MAX && start_best.is_none_or(|best| (start, cell) < best) {
++                start_best = Some((start, cell));
++            }
++            end_best = end_best.min(end);
++        }
++        let Some((start, cell)) = start_best else {
++            return Err(AttackShapeUnknown::Unreachable);
++        };
++        if end_best == u32::MAX {
++            return Err(AttackShapeUnknown::Unreachable);
++        }
++        Ok((
++            AttackShapeValue::Known(cell),
++            AttackShapeValue::Known(start),
++            AttackShapeValue::Known(i64::from(start) - i64::from(end_best)),
++        ))
++    }
++
++    fn costs(
++        &mut self,
++        firing: CellId,
++        start: Position,
++        end: Position,
++    ) -> Result<(u32, u32), AttackShapeUnknown> {
++        if !self.take(self.fields.len().saturating_add(5)) {
++            return Err(AttackShapeUnknown::WorkExhausted);
++        }
++        let index = if let Some(index) = self.fields.iter().position(|(cell, _)| *cell == firing) {
++            index
++        } else {
++            let field =
++                TerrainField::new(self.observation, Position::center(firing), &mut self.work)
++                    .map_err(|error| match error {
++                        NoPlan::WorkExhausted => {
++                            self.exhausted = true;
++                            AttackShapeUnknown::WorkExhausted
++                        }
++                        _ => AttackShapeUnknown::Unsupported,
++                    })?;
++            self.fields.push((firing, field));
++            self.fields.len() - 1
++        };
++        let field = &self.fields[index].1;
++        Ok((field.cost(start), field.cost(end)))
++    }
++
++    pub(super) fn take(&mut self, count: usize) -> bool {
++        let units = u32::try_from(count).unwrap_or(u32::MAX);
++        if self.work.try_take(units).is_ok() {
++            true
++        } else {
++            self.exhausted = true;
++            false
++        }
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/attack_shape_geometry_helpers.rs
+@@ -0,0 +1,150 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, Observation};
++use crate::game::geometry::position_overlaps_cell;
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{CellId, Position};
++
++use super::attack_shape_geometry::Analysis;
++use super::attack_shape_types::{
++    AttackShapeBranch, AttackShapeCandidate, AttackShapeDecision, AttackShapeDecisionStatus,
++    AttackShapeUnknown, AttackShapeValue,
++};
++use super::navigation::{adjacent, directions, is_open};
++use super::pair::MovementOrder;
++use super::program::RivalProgram;
++
++pub(super) fn decision(
++    execution_tick: crate::game::Tick,
++    status: AttackShapeDecisionStatus,
++    work_cap: u32,
++    charged_work: u32,
++    candidates: Vec<AttackShapeCandidate>,
++    candidates_truncated: bool,
++) -> AttackShapeDecision {
++    AttackShapeDecision {
++        execution_tick,
++        status,
++        work_cap,
++        charged_work,
++        candidates_truncated,
++        candidates,
++    }
++}
++
++pub(super) fn centered_cell(position: Position) -> Result<CellId, AttackShapeUnknown> {
++    let Some(cell) = position.cell() else {
++        return Err(AttackShapeUnknown::Unsupported);
++    };
++    if position == Position::center(cell) {
++        Ok(cell)
++    } else {
++        Err(AttackShapeUnknown::OffCenterRival)
++    }
++}
++
++pub(super) fn observed_firing_cells(
++    analysis: &mut Analysis<'_>,
++    range: u16,
++) -> AttackShapeValue<Vec<CellId>> {
++    if let Some((cached, cells)) = &analysis.observed_firing
++        && *cached == range
++    {
++        return cells.clone();
++    }
++    let cells = build_firing_cells(analysis, range);
++    analysis.observed_firing = Some((range, cells.clone()));
++    cells
++}
++
++pub(super) fn build_firing_cells(
++    analysis: &mut Analysis<'_>,
++    range: u16,
++) -> AttackShapeValue<Vec<CellId>> {
++    let position = analysis.scene.rival.position;
++    let min_column = (position.x - HALF_FOOTPRINT).div_euclid(UNITS_PER_CELL);
++    let max_column = (position.x + HALF_FOOTPRINT - 1).div_euclid(UNITS_PER_CELL);
++    let min_row = (position.y - HALF_FOOTPRINT).div_euclid(UNITS_PER_CELL);
++    let max_row = (position.y + HALF_FOOTPRINT - 1).div_euclid(UNITS_PER_CELL);
++    let mut nearby = BTreeSet::new();
++    for row in min_row..=max_row {
++        for column in min_column..=max_column {
++            let (Ok(column), Ok(row)) = (u16::try_from(column), u16::try_from(row)) else {
++                continue;
++            };
++            let target = CellId::new(column, row);
++            for direction in directions() {
++                let mut cell = Some(target);
++                for _ in 0..=range {
++                    if !analysis.take(1) {
++                        return AttackShapeValue::Unknown(AttackShapeUnknown::WorkExhausted);
++                    }
++                    let Some(value) = cell else {
++                        break;
++                    };
++                    nearby.insert(value);
++                    cell = adjacent(value, direction);
++                }
++            }
++        }
++    }
++    let mut firing = Vec::new();
++    for cell in nearby {
++        if !analysis.take(1) {
++            return AttackShapeValue::Unknown(AttackShapeUnknown::WorkExhausted);
++        }
++        if !position_overlaps_cell(position, cell)
++            && is_open(&analysis.observation.parts().arena, &analysis.blocked, cell)
++            && analysis.threatens(cell, range, position) == AttackShapeValue::Known(true)
++        {
++            firing.push(cell);
++        }
++    }
++    if firing.is_empty() {
++        AttackShapeValue::Unknown(AttackShapeUnknown::Unreachable)
++    } else {
++        AttackShapeValue::Known(firing)
++    }
++}
++
++pub(super) fn worst_progress(
++    branches: &[AttackShapeBranch],
++    truncated: bool,
++) -> AttackShapeValue<i64> {
++    if truncated {
++        return AttackShapeValue::Unknown(AttackShapeUnknown::Unsupported);
++    }
++    let mut worst = None;
++    for branch in branches {
++        match branch.committed_alignment_progress {
++            AttackShapeValue::Known(progress) => {
++                worst = Some(worst.map_or(progress, |value: i64| value.min(progress)));
++            }
++            AttackShapeValue::Unknown(unknown) => return AttackShapeValue::Unknown(unknown),
++        }
++    }
++    worst.map_or(
++        AttackShapeValue::Unknown(AttackShapeUnknown::Unsupported),
++        AttackShapeValue::Known,
++    )
++}
++
++pub(super) fn quiet(observation: &Observation) -> bool {
++    observation.parts().flames.is_empty()
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++pub(super) const fn rival_name(rival: RivalProgram) -> &'static str {
++    match rival {
++        RivalProgram::Continue => "continue",
++        RivalProgram::Counter => "counter",
++        RivalProgram::Stationary => "stationary",
++    }
++}
++
++pub(super) const fn order_name(order: MovementOrder) -> &'static str {
++    match order {
++        MovementOrder::OwnFirst => "own-first",
++        MovementOrder::RivalFirst => "rival-first",
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/attack_shape_tests.rs
+@@ -0,0 +1,98 @@
++use crate::cpu::WorkBudget;
++use crate::cpu::survival::ObservedBlastGeometry;
++use crate::game::{BlastKind, CellId, Position, Terrain};
++
++use super::attack_shape_geometry_helpers::centered_cell;
++use super::attack_shape_types::{
++    AttackShapeBranch, AttackShapeExit, AttackShapeUnknown, AttackShapeValue,
++};
++use super::tests::{observation, rebuild};
++use super::with_attack_shape_diagnostic;
++
++fn threatens(
++    observation: &crate::cpu::Observation,
++    firing: CellId,
++    target: Position,
++    limit: u32,
++) -> Option<bool> {
++    let mut work = WorkBudget::new(limit);
++    let geometry = ObservedBlastGeometry::new(observation, &mut work)?;
++    geometry.threatens_position(firing, 3, BlastKind::Standard, target, &mut work)
++}
++
++#[test]
++fn blast_alignment_distinguishes_an_open_lane_from_a_wall_screen() {
++    let firing = CellId::new(5, 5);
++    let target = Position::center(CellId::new(7, 5));
++    let open = observation(20);
++    assert_eq!(threatens(&open, firing, target, 10_000), Some(true));
++
++    let mut parts = open.into_parts();
++    let screen = CellId::new(6, 5);
++    let index = parts.arena.index(screen).expect("screen belongs to arena");
++    parts.arena.terrain[index] = Terrain::Wall;
++    let screened = rebuild(parts);
++    assert_eq!(threatens(&screened, firing, target, 10_000), Some(false));
++}
++
++#[test]
++fn exit_coverage_requires_an_exactly_centered_rival() {
++    let cell = CellId::new(7, 5);
++    assert_eq!(centered_cell(Position::center(cell)), Ok(cell));
++
++    let off_center = Position {
++        x: Position::center(cell).x + 1,
++        y: Position::center(cell).y,
++    };
++    assert_eq!(
++        centered_cell(off_center),
++        Err(AttackShapeUnknown::OffCenterRival)
++    );
++}
++
++#[test]
++fn blast_geometry_reports_unknown_when_diagnostic_budget_is_missing() {
++    let observed = observation(20);
++    assert_eq!(
++        threatens(
++            &observed,
++            CellId::new(5, 5),
++            Position::center(CellId::new(7, 5)),
++            0,
++        ),
++        None
++    );
++}
++
++#[test]
++fn diagnostic_scope_is_inactive_by_default_and_resets_after_use() {
++    assert!(!super::attack_shape::active());
++    let (_, capture) = with_attack_shape_diagnostic(&[21], || {
++        assert!(super::attack_shape::active());
++    });
++    assert!(capture.decisions.is_empty());
++    assert!(!super::attack_shape::active());
++}
++
++#[test]
++fn four_complete_quiet_branches_keep_known_worst_progress() {
++    let branch = |progress| AttackShapeBranch {
++        rival: "continue",
++        movement_order: "own-first",
++        committed_endpoint: Position::center(CellId::new(7, 7)),
++        firing_cell: AttackShapeValue::Known(CellId::new(5, 5)),
++        range: AttackShapeValue::Known(3),
++        direct_observed_footprint_threat: AttackShapeValue::Known(true),
++        firing_distance_units: AttackShapeValue::Known(1_024),
++        committed_alignment_progress: AttackShapeValue::Known(progress),
++        adjacent_exits: AttackShapeValue::Known(Vec::<AttackShapeExit>::new()),
++        exit_coverage_is_geometry_only: true,
++    };
++    let branches = vec![branch(10), branch(8), branch(12), branch(9)];
++
++    assert!(!super::attack_shape::branches_truncated(4, 4, false));
++    assert_eq!(
++        super::attack_shape_geometry_helpers::worst_progress(&branches, false),
++        AttackShapeValue::Known(8)
++    );
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/attack_shape_types.rs
+@@ -0,0 +1,170 @@
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::NoPlan;
++use super::pair::MovementOrder;
++use super::program::{BendProgram, OwnProgram, RivalProgram};
++use super::rollout::BranchResult;
++
++#[doc(hidden)]
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct AttackShapeCapture {
++    pub decisions: Vec<AttackShapeDecision>,
++    pub overflowed: bool,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AttackShapeDecisionStatus {
++    Analyzed,
++    Ineligible,
++    Unsupported,
++    WorkExhausted,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AttackShapeDecision {
++    pub execution_tick: Tick,
++    pub status: AttackShapeDecisionStatus,
++    pub work_cap: u32,
++    pub charged_work: u32,
++    pub candidates_truncated: bool,
++    pub candidates: Vec<AttackShapeCandidate>,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AttackShapeProgram {
++    Move {
++        root: Direction,
++    },
++    BentMove {
++        root: Direction,
++        turn: Direction,
++        switch_offset: u8,
++        end_offset: u8,
++    },
++    Plant {
++        root: Direction,
++    },
++    BentPlant {
++        root: Direction,
++        turn: Direction,
++        switch_offset: u8,
++        end_offset: u8,
++    },
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AttackShapeRangeSource {
++    ActualBranchPlacement,
++    ObservedCurrentRange,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AttackShapeUnknown {
++    MissingPlacement,
++    OffCenterRival,
++    ClosedExit,
++    Unreachable,
++    Unsupported,
++    WorkExhausted,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum AttackShapeValue<T> {
++    Known(T),
++    Unknown(AttackShapeUnknown),
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AttackShapeCandidate {
++    pub program: AttackShapeProgram,
++    pub normal_result: Result<bool, NoPlan>,
++    pub range_source: AttackShapeRangeSource,
++    pub worst_committed_alignment_progress: AttackShapeValue<i64>,
++    pub branches_truncated: bool,
++    pub branches: Vec<AttackShapeBranch>,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AttackShapeBranch {
++    pub rival: &'static str,
++    pub movement_order: &'static str,
++    pub committed_endpoint: Position,
++    pub firing_cell: AttackShapeValue<CellId>,
++    pub range: AttackShapeValue<u16>,
++    pub direct_observed_footprint_threat: AttackShapeValue<bool>,
++    pub firing_distance_units: AttackShapeValue<u32>,
++    pub committed_alignment_progress: AttackShapeValue<i64>,
++    pub adjacent_exits: AttackShapeValue<Vec<AttackShapeExit>>,
++    pub exit_coverage_is_geometry_only: bool,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AttackShapeExit {
++    pub direction: Direction,
++    pub cell: Option<CellId>,
++    pub open: bool,
++    pub geometry_covered: AttackShapeValue<bool>,
++}
++
++pub(super) struct AttackShapeDecisionDraft {
++    pub execution_tick: Tick,
++    pub objective: super::Objective,
++    pub candidates_truncated: bool,
++    pub candidates: Vec<AttackShapeCandidateDraft>,
++    pub current: Option<AttackShapeCandidateDraft>,
++}
++
++pub(super) struct AttackShapeCandidateDraft {
++    pub program: OwnProgram,
++    pub normal_result: Result<bool, NoPlan>,
++    pub expected_branches: usize,
++    pub branches_truncated: bool,
++    pub branches: Vec<AttackShapeBranchDraft>,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct AttackShapeBranchDraft {
++    pub rival: RivalProgram,
++    pub order: MovementOrder,
++    pub result: BranchResult,
++}
++
++impl From<OwnProgram> for AttackShapeProgram {
++    fn from(program: OwnProgram) -> Self {
++        match program {
++            OwnProgram::Move(root) => Self::Move { root },
++            OwnProgram::BentMove(bend) => Self::bent_move(bend),
++            OwnProgram::Plant(root) => Self::Plant { root },
++            OwnProgram::BentPlant(bend) => Self::bent_plant(bend),
++        }
++    }
++}
++
++impl AttackShapeProgram {
++    const fn bent_move(bend: BendProgram) -> Self {
++        Self::BentMove {
++            root: bend.root,
++            turn: bend.turn,
++            switch_offset: bend.switch_offset,
++            end_offset: bend.end_offset,
++        }
++    }
++
++    const fn bent_plant(bend: BendProgram) -> Self {
++        Self::BentPlant {
++            root: bend.root,
++            turn: bend.turn,
++            switch_offset: bend.switch_offset,
++            end_offset: bend.end_offset,
++        }
++    }
++}
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -141,0 +142,3 @@
++    let expected_shape_branches =
++        RivalProgram::hypotheses(has_observed_hazards(observation)).len() * 2;
++    super::attack_shape::begin_program(program, expected_shape_branches);
+@@ -156,0 +160 @@
++    super::attack_shape::finish_program(&result);
+@@ -223,0 +228 @@
++            super::attack_shape::branch(rival, order, result);
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -3,0 +4,6 @@
++mod attack_shape;
++mod attack_shape_geometry;
++mod attack_shape_geometry_helpers;
++#[cfg(test)]
++mod attack_shape_tests;
++mod attack_shape_types;
+@@ -73,0 +80,8 @@
++pub use attack_shape::with_attack_shape_diagnostic;
++#[doc(hidden)]
++pub use attack_shape_types::{
++    AttackShapeBranch, AttackShapeCandidate, AttackShapeCapture, AttackShapeDecision,
++    AttackShapeDecisionStatus, AttackShapeExit, AttackShapeProgram, AttackShapeRangeSource,
++    AttackShapeUnknown, AttackShapeValue,
++};
++#[doc(hidden)]
+@@ -270 +284,2 @@
+-                search::search(
++                attack_shape::begin_decision(_execution_tick);
++                let result = search::search(
+@@ -276 +291,8 @@
+-                )
++                );
++                attack_shape::finish_decision(
++                    observation,
++                    &scene,
++                    _execution_tick,
++                    result.2.objective,
++                );
++                result
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_attack_lane_evidence.rs
+@@ -0,0 +1,192 @@
++use grenadiers_core::cpu::experimental::{
++    AttackShapeCapture, Map29CombatRouteSummary, StallCandidateCapture, StallProgramOutcome,
++};
++use serde_json::{Value, json};
++
++use super::Captured;
++
++const EXECUTIONS: [u64; 12] = [
++    9_397, 9_400, 9_403, 9_406, 10_261, 10_264, 10_267, 10_270, 10_273, 10_276, 10_279, 10_282,
++];
++
++pub(super) fn attack_lane(
++    captured: &Captured,
++    candidates: Option<&StallCandidateCapture>,
++    shape: Option<&AttackShapeCapture>,
++) -> Value {
++    let commands = command_values(captured);
++    json!({
++        "requestedExecutions": EXECUTIONS,
++        "phases": EXECUTIONS.into_iter().map(|execution|
++            phase(captured, &commands, execution)).collect::<Vec<_>>(),
++        "namedGeometry": named_geometry(&commands),
++        "candidateTrace": candidates.map(candidate_trace),
++        "attackShape": shape.map(attack_shape),
++    })
++}
++
++fn attack_shape(capture: &AttackShapeCapture) -> Value {
++    json!({
++        "basis": "bounded read-only counterfactual diagnostic; branch futures are not controller input",
++        "overflowed": capture.overflowed,
++        "decisions": capture.decisions.iter().map(|decision| json!({
++            "execution": decision.execution_tick.0,
++            "status": format!("{:?}", decision.status),
++            "workCap": decision.work_cap,
++            "chargedWork": decision.charged_work,
++            "candidatesTruncated": decision.candidates_truncated,
++            "candidates": decision.candidates.iter().map(|candidate| json!({
++                "program": format!("{:?}", candidate.program),
++                "normalResult": format!("{:?}", candidate.normal_result),
++                "rangeSource": format!("{:?}", candidate.range_source),
++                "worstCommittedAlignmentProgress": format!("{:?}",
++                    candidate.worst_committed_alignment_progress),
++                "branchesTruncated": candidate.branches_truncated,
++                "branches": candidate.branches.iter().map(|branch| json!({
++                    "rival": branch.rival,
++                    "order": branch.movement_order,
++                    "committedEndpoint": [branch.committed_endpoint.x,
++                        branch.committed_endpoint.y],
++                    "firingCell": format!("{:?}", branch.firing_cell),
++                    "range": format!("{:?}", branch.range),
++                    "directObservedFootprintThreat": format!("{:?}",
++                        branch.direct_observed_footprint_threat),
++                    "firingDistanceUnits": format!("{:?}", branch.firing_distance_units),
++                    "committedAlignmentProgress": format!("{:?}",
++                        branch.committed_alignment_progress),
++                    "adjacentExits": format!("{:?}", branch.adjacent_exits),
++                    "exitCoverageIsGeometryOnly": branch.exit_coverage_is_geometry_only,
++                })).collect::<Vec<_>>(),
++            })).collect::<Vec<_>>(),
++        })).collect::<Vec<_>>(),
++        "debug": format!("{capture:#?}"),
++    })
++}
++
++pub(super) fn route(route: &Map29CombatRouteSummary) -> Value {
++    json!({"attached": route.attached, "finished": route.finished,
++        "activeAtEnd": route.active_at_end, "overflowed": route.overflowed,
++        "decisions": format!("{:#?}", route.decisions)})
++}
++
++pub(super) fn assert_named_geometry(captured: &Captured) {
++    let commands = command_values(captured);
++    let geometry = named_geometry(&commands);
++    assert_eq!(geometry["bombOrigin"]["cell"], json!([8, 7]));
++    assert_eq!(geometry["northWall"]["cell"], json!([8, 6]));
++    assert_eq!(geometry["northWall"]["terrain"], "Wall");
++    assert_eq!(geometry["alignmentFloor"]["cell"], json!([7, 7]));
++    assert_eq!(geometry["alignmentFloor"]["terrain"], "Floor");
++}
++
++fn phase(captured: &Captured, commands: &[Value], execution: u64) -> Value {
++    let observed = execution - 1;
++    let command = commands
++        .iter()
++        .find(|row| row["observedTick"].as_u64() == Some(observed));
++    json!({
++        "observed": observed, "execution": execution,
++        "command": command.map(compact_command),
++        "drainedAtObserved": captured.native.inputs.iter()
++            .filter(|input| input.drained_at_tick == observed).collect::<Vec<_>>(),
++        "drainedAtExecution": captured.native.inputs.iter()
++            .filter(|input| input.drained_at_tick == execution).collect::<Vec<_>>(),
++        "physical": captured.native.steps.iter()
++            .filter(|step| observed <= step.tick && step.tick <= execution + 2)
++            .map(|step| json!({"tick": step.tick, "actors": step.actors,
++                "events": step.events})).collect::<Vec<_>>(),
++    })
++}
++
++fn compact_command(row: &Value) -> Value {
++    json!({
++        "observed": row["observedTick"], "position": row["position"],
++        "heading": row["heading"], "movement": row["movement"],
++        "manual": row["manual"], "refusal": row["refusal"],
++        "movementAccepted": row["movementAccepted"], "bombAccepted": row["bombAccepted"],
++        "visibleBombs": row["visibleBombs"], "visibleFlames": row["visibleFlames"],
++        "selected": row["selected"], "core": row["core"], "scene": row["scene"],
++    })
++}
++
++fn named_geometry(commands: &[Value]) -> Value {
++    let scene = commands
++        .iter()
++        .find(|row| row["observedTick"].as_u64() == Some(9_396))
++        .and_then(|row| row["scene"].as_array());
++    json!({
++        "basis": "public observed scene; blast occlusion is geometry evidence, not private forecast input",
++        "bombOrigin": scene.and_then(|scene| cell(scene, [8, 7])),
++        "northWall": scene.and_then(|scene| cell(scene, [8, 6])),
++        "alignmentFloor": scene.and_then(|scene| cell(scene, [7, 7])),
++        "rivalCorridorColumn": 7,
++    })
++}
++
++fn cell(scene: &[Value], expected: [u16; 2]) -> Option<Value> {
++    scene
++        .iter()
++        .find(|row| row["cell"] == json!(expected))
++        .cloned()
++}
++
++fn candidate_trace(capture: &StallCandidateCapture) -> Value {
++    let first_refusal = capture.decisions.iter().find(|row| row.proposal.is_err());
++    json!({
++        "overflowed": capture.overflowed,
++        "firstRefusal": first_refusal.map(|row| json!({"execution": row.execution_tick.0,
++            "reason": format!("{:?}", row.proposal.as_ref().err())})),
++        "decisions": capture.decisions.iter().map(|decision| json!({
++            "execution": decision.execution_tick.0,
++            "continuationPresent": decision.continuation_present,
++            "planningEntered": decision.planning_entered,
++            "approachFallbackEntered": decision.approach_fallback_entered,
++            "occupied": decision.occupied,
++            "proposal": format!("{:?}", decision.proposal),
++            "selected": decision.selected.map(|selected| format!("{selected:?}")),
++            "renewal": format!("{:?}", decision.renewal),
++            "workSpent": decision.work_spent,
++            "programs": decision.programs.iter().map(|program| json!({
++                "program": {"kind": program.program.kind,
++                    "root": format!("{:?}", program.program.root),
++                    "turn": program.program.turn.map(|turn| format!("{turn:?}")),
++                    "switchOffset": program.program.switch_offset,
++                    "endOffset": program.program.end_offset},
++                "work": {"before": program.work_before, "after": program.work_after},
++                "outcome": outcome(&program.outcome),
++                "branches": program.branches.iter().map(|branch| json!({
++                    "rival": branch.rival, "order": branch.movement_order,
++                    "outcome": branch.outcome, "stage": branch.stage, "offset": branch.offset,
++                    "ownPosition": branch.own_position.map(|position| [position.x, position.y]),
++                    "ownAlive": branch.own_alive, "win": branch.win,
++                    "demolition": branch.own_demolition, "upgrade": branch.own_upgrade,
++                    "committed": branch.own_committed_endpoint.map(|p| [p.x, p.y]),
++                    "twelveUpdate": branch.own_twelve_update_endpoint.map(|p| [p.x, p.y]),
++                    "final": branch.own_endpoint.map(|p| [p.x, p.y]),
++                    "placements": branch.placements.iter().map(|bomb| json!({
++                        "owner": bomb.owner.0, "cell": [bomb.cell.column, bomb.cell.row],
++                        "range": bomb.range, "placedAt": bomb.placed_at.0,
++                        "detonatesAt": bomb.detonates_at.0})).collect::<Vec<_>>(),
++                })).collect::<Vec<_>>(),
++            })).collect::<Vec<_>>(),
++        })).collect::<Vec<_>>(),
++    })
++}
++
++fn outcome(value: &StallProgramOutcome) -> Value {
++    match value {
++        StallProgramOutcome::Completed { score } => json!({"status": "completed", "score": score}),
++        StallProgramOutcome::Rejected { stage } => json!({"status": "rejected", "stage": stage}),
++        StallProgramOutcome::Error(error) => {
++            json!({"status": "error", "reason": format!("{error:?}")})
++        }
++    }
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .clone()
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_attack_lane_tests.rs
+@@ -0,0 +1,288 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        AttackShapeCapture, AttackShapeDecisionStatus, AttackShapeProgram, AttackShapeRangeSource,
++        AttackShapeUnknown, AttackShapeValue, Map29CombatRouteSummary, StallCandidateCapture,
++        StraightPlantEscapeSummary, capture_stall_candidates_at, with_attack_shape_diagnostic,
++        with_map29_combat_route, with_no_side_exit_straight_plant_escape,
++    },
++    game::{CellId, Direction, SeatId, Tick},
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_map29_attack_lane_evidence.rs"]
++mod evidence;
++
++const FINGERPRINT: &str = "4598dfb3041b234b";
++const EXECUTIONS: [u64; 12] = [
++    9_397, 9_400, 9_403, 9_406, 10_261, 10_264, 10_267, 10_270, 10_273, 10_276, 10_279, 10_282,
++];
++
++#[test]
++#[ignore = "opt-in read-only Map29 routed attack-lane diagnostic"]
++fn selected_map29_attack_lane_native_diagnostic() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = league_case(seed);
++    let ((control, control_escape), control_route) = routed(case);
++    let ((((trial, trial_escape), trial_route), candidates), shape) =
++        with_attack_shape_diagnostic(&EXECUTIONS, || {
++            capture_stall_candidates_at(&EXECUTIONS, || routed(case))
++        });
++    emit(
++        seed,
++        "CONTROL",
++        &control,
++        &control_escape,
++        &control_route,
++        None,
++        None,
++    );
++    emit(
++        seed,
++        "TRACE",
++        &trial,
++        &trial_escape,
++        &trial_route,
++        Some(&candidates),
++        Some(&shape),
++    );
++    assert_frozen(&control);
++    assert_frozen(&trial);
++    assert_read_only(
++        &control,
++        &trial,
++        &control_escape,
++        &trial_escape,
++        &control_route,
++        &trial_route,
++    );
++    assert!(!candidates.overflowed);
++    assert!(!shape.overflowed);
++    let planned: Vec<_> = EXECUTIONS
++        .into_iter()
++        .filter(|tick| *tick != 10_264)
++        .collect();
++    assert_eq!(
++        candidates
++            .decisions
++            .iter()
++            .map(|row| row.execution_tick.0)
++            .collect::<Vec<_>>(),
++        planned
++    );
++    assert!(
++        trial
++            .native
++            .inputs
++            .iter()
++            .any(|input| input.drained_at_tick == 10_263
++                && input.movement.as_deref() == Some("Stop"))
++    );
++    assert_shape(&shape, &planned);
++    evidence::assert_named_geometry(&trial);
++}
++
++fn assert_shape(shape: &AttackShapeCapture, planned: &[u64]) {
++    use AttackShapeDecisionStatus::{Analyzed, Ineligible};
++    use AttackShapeValue::{Known, Unknown};
++    use Direction::{East, North, West};
++
++    let executions: Vec<_> = shape
++        .decisions
++        .iter()
++        .map(|row| row.execution_tick.0)
++        .collect();
++    assert_eq!(executions, planned);
++    for row in &shape.decisions {
++        assert_eq!(row.work_cap, 65_536);
++        assert!(row.charged_work <= row.work_cap);
++        assert!(!row.candidates_truncated);
++        if row.execution_tick.0 >= 10_267 {
++            assert_eq!(row.status, Ineligible);
++            assert_eq!(row.charged_work, 0);
++            assert!(row.candidates.is_empty());
++        } else {
++            assert_eq!(row.status, Analyzed);
++        }
++    }
++
++    let decision = shape
++        .decisions
++        .iter()
++        .find(|row| row.execution_tick == Tick(9_406))
++        .unwrap();
++    let move_east = decision
++        .candidates
++        .iter()
++        .find(|row| row.program == AttackShapeProgram::Move { root: East })
++        .unwrap();
++    let move_west = decision
++        .candidates
++        .iter()
++        .find(|row| row.program == AttackShapeProgram::Move { root: West })
++        .unwrap();
++    let plant = decision
++        .candidates
++        .iter()
++        .find(|row| {
++            row.program
++                == AttackShapeProgram::BentPlant {
++                    root: East,
++                    turn: North,
++                    switch_offset: 21,
++                    end_offset: 60,
++                }
++        })
++        .unwrap();
++    for candidate in [move_east, plant] {
++        assert_eq!(candidate.normal_result, Ok(true));
++        assert_eq!(candidate.branches.len(), 4);
++        assert!(!candidate.branches_truncated);
++        assert_eq!(candidate.worst_committed_alignment_progress, Known(79));
++    }
++    assert_eq!(
++        move_east.range_source,
++        AttackShapeRangeSource::ObservedCurrentRange
++    );
++    assert_eq!(move_east.branches[0].firing_cell, Known(CellId::new(7, 7)));
++    assert_eq!(move_east.branches[0].firing_distance_units, Known(1_140));
++    assert_eq!(
++        plant.range_source,
++        AttackShapeRangeSource::ActualBranchPlacement
++    );
++    for branch in &plant.branches {
++        assert_eq!(branch.firing_cell, Known(CellId::new(8, 7)));
++        assert_eq!(branch.range, Known(3));
++        assert_eq!(branch.direct_observed_footprint_threat, Known(false));
++        assert_eq!(
++            branch.adjacent_exits,
++            Unknown(AttackShapeUnknown::OffCenterRival)
++        );
++    }
++    assert_eq!(move_west.normal_result, Ok(false));
++    assert!(move_west.branches_truncated);
++    assert_eq!(
++        move_west.branches[0].committed_alignment_progress,
++        Known(153)
++    );
++    assert_eq!(
++        move_west.worst_committed_alignment_progress,
++        Unknown(AttackShapeUnknown::Unsupported)
++    );
++}
++
++fn routed(
++    case: LeagueCase,
++) -> (
++    (Captured, StraightPlantEscapeSummary),
++    Map29CombatRouteSummary,
++) {
++    with_map29_combat_route(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    })
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map29-routed-attack-lane",
++        arena_seed: 29,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++    }
++}
++
++fn assert_frozen(captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.physical_subset_fingerprint, FINGERPRINT);
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(captured.report.running_updates, 10_800);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(|command| command.admission_recorded())
++    );
++}
++
++fn assert_read_only(
++    control: &Captured,
++    trial: &Captured,
++    control_escape: &StraightPlantEscapeSummary,
++    trial_escape: &StraightPlantEscapeSummary,
++    control_route: &Map29CombatRouteSummary,
++    trial_route: &Map29CombatRouteSummary,
++) {
++    assert_eq!(trial.native.inputs, control.native.inputs);
++    assert_eq!(trial.native.steps, control.native.steps);
++    assert_eq!(
++        serde_json::to_value(&trial.commands).unwrap(),
++        serde_json::to_value(&control.commands).unwrap()
++    );
++    assert_eq!(trial.report.sides[1].controller_work, Some(86_920_950));
++    assert_eq!(
++        trial.report.sides[1].controller_work,
++        control.report.sides[1].controller_work
++    );
++    assert_eq!(format!("{trial_escape:?}"), format!("{control_escape:?}"));
++    assert_eq!(format!("{trial_route:?}"), format!("{control_route:?}"));
++}
++
++fn emit(
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    escape: &StraightPlantEscapeSummary,
++    route: &Map29CombatRouteSummary,
++    candidates: Option<&StallCandidateCapture>,
++    shape: Option<&AttackShapeCapture>,
++) {
++    println!(
++        "GRENADIERS_CPU_MAP29_ATTACK_LANE_{label}={}",
++        json!({
++            "identity": {"map": 29, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "attackLane": evidence::attack_lane(captured, candidates, shape),
++            "route": evidence::route(route),
++            "opening": captured.breach.as_ref().map(projection::breach),
++            "escape": format!("{escape:?}"),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": captured.report.sides[1].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[1].finite_wait_metrics,
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -23,0 +24,2 @@
++#[path = "cpu_challenger_league_map29_attack_lane_tests.rs"]
++mod map29_attack_lane_tests;

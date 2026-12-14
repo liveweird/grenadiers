@@ -108,8 +108,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds ordinary escape certificates for all 40 trials across three maps.
     All fail contact authorization. The current reach bound covers every
     terminal refuge at all six bases with a mob in the current blast.
-    Start the earlier refuge screen on Map 67 at basis 807, where the bound
-    leaves room. Keep ordinary certification before changing scoring.
+    The [Map 67 fixed-refuge trial](docs/history/cpu-hard71-map67-fixed-refuge-2026-12-15.md)
+    finds both East-first routes at basis 807 stall behind Seat Four before
+    either can turn or reach contact certification. Check whether a certified
+    movement-only setup yields a fresh decision after the other player clears
+    the corridor. Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one

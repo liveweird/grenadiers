@@ -13,6 +13,7 @@ mod pressure_mode;
 mod teleporter_guidance;
 mod teleporter_guidance_v50;
 mod types;
+pub(crate) use types::{MobGraphIntent, MobGraphPhase};
 
 #[cfg(feature = "cpu-experiments")]
 pub(crate) use goals::pickup_value;

@@ -83,6 +83,23 @@ impl CpuProfile {
     pub const HARD_V69: Self = Self::profile(CpuPolicy::UtilityV69, CpuDifficulty::Hard);
     /// Hard69 tactics with a bounded fresh farming-opportunity comparison.
     pub const HARD_V70: Self = Self::profile(CpuPolicy::UtilityV70, CpuDifficulty::Hard);
+    /// Hard70 with bounded graph egress from visible mob pursuit. Unshipped and opt-in.
+    pub const HARD_V71: Self = Self::profile(CpuPolicy::UtilityV71, CpuDifficulty::Hard);
 
     pub const HARD_V57: Self = Self::profile(CpuPolicy::UtilityV57, CpuDifficulty::Hard);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hard71_graph_egress_is_opt_in_without_relabeling_hard70() {
+        assert_eq!(CpuProfile::HARD_V71.policy, CpuPolicy::UtilityV71);
+        assert_eq!(CpuProfile::HARD_V71.difficulty, CpuDifficulty::Hard);
+        assert_eq!(CpuProfile::HARD_V70.policy, CpuPolicy::UtilityV70);
+        assert_eq!(CpuProfile::HARD_V70.policy.version(), 70);
+        assert_eq!(CpuProfile::CURRENT.policy.version(), 16);
+        assert_eq!(CpuProfile::CURRENT_EASY.policy.version(), 16);
+    }
 }

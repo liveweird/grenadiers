@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## 1.3.83 — 2026-12-14
+
+- Help Hard CPU players escape approaching mobs by choosing open routes with onward turns. Keep their usual movement when a short detour cannot clear the pursuit safely.
 - Normalize the CPU lab interpreter path consistently across the frozen launcher and its supervised worker.
 
 ## 1.3.82 — 2026-12-12

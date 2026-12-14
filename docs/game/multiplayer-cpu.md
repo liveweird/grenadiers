@@ -1,12 +1,18 @@
 # Multiplayer CPU foundation
 
-The live environment CPU implementation uses policy68 on Easy, policy62 on Standard and policy70 on Hard for every live
+The live environment CPU implementation uses policy68 on Easy, policy62 on Standard and policy71 on Hard for every live
 two-to-four-seat gameplay21/rules10 room. The explicit generator6 construction retains policy60/61. Policy56/59 remains the archived replay30 pair and policy58
 remains the archived Hard identity for replay29, while
 the legacy multiplayer profiles remain policy17 for archived/reference paths. See the
 [board profile table](board-sizes.md). The
 [CPU contract guide](cpu-contracts.md) describes planner boundaries; the
 [roster runtime](multiplayer-runtime.md) supplies the certified publication seam.
+
+Hard71 can redirect a move into a dead end when a visible mob is approaching along a clear
+corridor. It chooses consecutive junctions from public walkable cells and proves each
+movement against the current hazards. An initial pulse whose endpoint bounds still overlap
+the entry tile must remain safe for one extra stopped publication interval. The extra check
+leaves the admitted movement window and stop timing unchanged.
 
 Hard70 adds a bounded fresh farming opportunity before distant pressure; see
 [fresh farming opportunity](cpu-contracts.md#fresh-farming-opportunity). It inherits Hard69
@@ -38,9 +44,11 @@ or a private arena/simulation random stream.
 
 `CpuProfile::CERTIFIED_CADENCE_V68_EASY` selects Utility68 for live Easy rooms; its planner
 retains Standard62 decisions and adds checked post-navigation pacing. `RECOVERY_V62_STANDARD`
-selects Utility62 for Standard; `HARD_V70` selects Utility70 for Hard with the same observation
-boundary. Private replay43 binds these profiles to generator7, pit-layout2, ContactV2, `SightEscapeV7` (navigation7)
-and `BasicUpgradeV1` (rewards1); archived replay42 retains navigation6/rewards1; replay41 retains navigation5 with rewards disabled, and replay39 retains the same CPU profiles with navigation3.
+selects Utility62 for Standard. `HARD_V71` selects Utility71 for Hard with the same observation
+boundary. Private Replay44 records Hard71 with generator7, pit-layout2, ContactV2,
+`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay43 retains the Hard70
+family with the same physics. Archived replay42 retains navigation6/rewards1, replay41
+retains navigation5 with rewards disabled, and replay39 retains navigation3.
 Archived replay38 retains Easy68/Standard62/Hard69.
 Archived replay37 retains Easy68/Standard62/Hard67.
 Archived replay36 retains Easy/Standard62 and Hard67.
@@ -73,7 +81,7 @@ These additional multiplayer guards do not change rules-5 admission semantics.
 
 ## Contact Punch routing
 
-CPU68/62/70 inherit CPU60/61’s routing guards. They do not intentionally emit the archived manual Equipment action or use an intentional
+CPU68/62/71 inherit CPU60/61’s routing guards. They do not intentionally emit the archived manual Equipment action or use an intentional
 contact-Punch tactic. Because ContactV2 can relocate a bomb on movement contact, every certified
 forward segment checks the immediate swept contact cells for a visible bomb or a forecasted
 punchable moving bomb. Any possible unmodelled relocation rejects that route. Exact retained
@@ -326,7 +334,7 @@ this projection API.
 
 ## Recovery and initial demolition
 
-CPU68/62/70 keep a checked escape through its complete own-bomb flame horizon. A nonfinal route
+CPU68/62/71 keep a checked escape through its complete own-bomb flame horizon. A nonfinal route
 anchor counts as reached when actual movement crosses it in the planned direction, avoiding an
 exact-coordinate stall. Stationary suffixes and every renewal remain charged and checked against
 fresh publications, contact hazards, equipment, pit state and the actual final physics update.

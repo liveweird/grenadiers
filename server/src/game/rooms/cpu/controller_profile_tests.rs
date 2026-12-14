@@ -6,13 +6,14 @@ use grenadiers_core::{
 };
 
 #[test]
-fn owned_combination_support_is_exactly_hard67_hard69_or_hard70() {
+fn owned_combination_support_is_exactly_the_certified_hard_profiles() {
     for (profile, expected) in [
         (CpuProfile::HARD_V65, false),
         (CpuProfile::HARD_V66, false),
         (CpuProfile::HARD_V67, true),
         (CpuProfile::HARD_V69, true),
         (CpuProfile::HARD_V70, true),
+        (CpuProfile::HARD_V71, true),
         (
             CpuProfile {
                 policy: CpuPolicy::UtilityV67,
@@ -117,6 +118,7 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
     assert!(controller(CpuProfile::HARD_V67).profile_supports(10));
     assert!(controller(CpuProfile::HARD_V69).profile_supports(10));
     assert!(controller(CpuProfile::HARD_V70).profile_supports(10));
+    assert!(controller(CpuProfile::HARD_V71).profile_supports(10));
     assert!(controller(CpuProfile::CERTIFIED_CADENCE_V68_EASY).profile_supports(10));
     for rules in 5..10 {
         assert!(!hard.profile_supports(rules));
@@ -223,6 +225,7 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
     assert!(controller(CpuProfile::HARD_V67).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V69).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V70).supports_refuge_handoff());
+    assert!(controller(CpuProfile::HARD_V71).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V37).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V39).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V41).supports_refuge_handoff());
@@ -286,6 +289,7 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
         CpuProfile::HARD_V67,
         CpuProfile::HARD_V69,
         CpuProfile::HARD_V70,
+        CpuProfile::HARD_V71,
     ] {
         let current = controller(profile);
         assert!(current.supports_contact_topology());

@@ -98,6 +98,14 @@ fn replay43_closes_sight_patrol_navigation_and_current_cpu_profiles() {
         let mut old_format = journal.clone();
         old_format.header.format_version = 42;
         assert_eq!(replay(&old_format), Err(ReplayError::InvalidHeader));
+
+        let mut replay44_format = journal.clone();
+        replay44_format.header.format_version = 44;
+        assert_eq!(replay(&replay44_format), Err(ReplayError::InvalidHeader));
+
+        let mut hard71_policy = journal.clone();
+        hard71_policy.header.cpu_policy_version = 71;
+        assert_eq!(replay(&hard71_policy), Err(ReplayError::InvalidHeader));
     }
 }
 

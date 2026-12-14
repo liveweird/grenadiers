@@ -33,6 +33,7 @@ pub(super) fn select(job: &PlanJob, plan: LairSurvivalPlan, work: &mut WorkBudge
             | CpuPolicy::UtilityV68
             | CpuPolicy::UtilityV69
             | CpuPolicy::UtilityV70
+            | CpuPolicy::UtilityV71
     ) {
         return ordinary(plan);
     }
@@ -59,6 +60,7 @@ pub(super) fn select(job: &PlanJob, plan: LairSurvivalPlan, work: &mut WorkBudge
             | CpuPolicy::UtilityV68
             | CpuPolicy::UtilityV69
             | CpuPolicy::UtilityV70
+            | CpuPolicy::UtilityV71
     ) {
         grenadiers_core::cpu::survival::select_teleporter_recovery_v50
     } else {

@@ -3,7 +3,7 @@ use super::{Context, HazardForecast, MovementIntent, PulseRequest, RouteFailure}
 const MAX_PULSE_TICKS: u8 = 12;
 pub(super) const MAX_CONDITIONAL_TICKS: u8 = 3;
 const MAX_ACCEPTED_AGE: u64 = 6;
-const STOPPED_PUBLICATION_TICKS: u64 = 3;
+pub(crate) const STOPPED_PUBLICATION_TICKS: u64 = 3;
 
 pub(super) fn validate_request(
     context: &Context<'_>,

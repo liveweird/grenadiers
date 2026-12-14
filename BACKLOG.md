@@ -98,7 +98,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     replaces the North–South loop with an East–West loop in the same tile.
     The [combat-turn probe](docs/history/cpu-map29-combat-turn-2026-12-14.md)
     finds four southward turns that clear the corridor in all modeled
-    branches. Recheck the South–East route at each real command.
+    branches. The [rechecked South–East route](docs/history/cpu-map29-combat-route-2026-12-14.md)
+    gets Search into the neighboring lane. The match still draws with
+    the same stationary count and more work. Keep the development
+    control and look for productive choices after leaving the lane.
     The [Map 37 contact audit](docs/history/cpu-map37-reactive-contact-2026-12-14.md)
     locates a separate oscillation in one frontier tile after the last
     of eight bombs. Check why plants are refused and whether the east

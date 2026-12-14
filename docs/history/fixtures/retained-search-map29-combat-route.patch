@@ -1,0 +1,900 @@
+--- a/core/src/cpu/experimental/combat_turn_probe.rs
++++ b/core/src/cpu/experimental/combat_turn_probe.rs
+@@ -290 +290 @@
+-fn enabled() -> bool {
++pub(super) fn enabled() -> bool {
+--- /dev/null
++++ b/core/src/cpu/experimental/combat_turn_route.rs
+@@ -0,0 +1,373 @@
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::geometry::position_overlaps_cell;
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++
++pub use super::combat_turn_route_scope::{
++    Map29CombatRouteDecisionLog, Map29CombatRouteFallback, Map29CombatRouteStage,
++    Map29CombatRouteSummary, with_map29_combat_route,
++};
++use super::combat_turn_route_scope::{active_route, attach, enabled, finish, push};
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan, Objective, SelectionKind};
++
++const START: Tick = Tick(9_349);
++const SWITCH: Tick = Tick(9_361);
++const PROGRAM_END: Tick = Tick(9_421);
++const ROUTE_DEADLINE: Tick = Tick(9_397);
++const START_POSITION: Position = Position { x: 7_680, y: 6_979 };
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    occupied: bool,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Completed {
++    let Some(route) = active_route() else {
++        if !enabled() || !anchor(observation, scene, execution_tick, goal, original) {
++            return original;
++        }
++        if super::short_combat_move::enabled() || super::combat_turn_probe::enabled() {
++            finish();
++            record_without_proof(
++                scene,
++                execution_tick,
++                original,
++                work.spent(),
++                Map29CombatRouteFallback::ConflictingScope,
++            );
++            return original;
++        }
++        return validate(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            original,
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++            Map29CombatRouteStage::Anchor,
++        );
++    };
++    if route.last_execution.0.checked_add(3).map(Tick) != Some(execution_tick) {
++        return finish_with_fallback(
++            scene,
++            execution_tick,
++            original,
++            work.spent(),
++            Map29CombatRouteFallback::CadenceGap,
++        );
++    }
++    let (origin_cleared, sideways_full) = clearance(scene.own.position);
++    if origin_cleared && sideways_full {
++        return finish_with_fallback(
++            scene,
++            execution_tick,
++            original,
++            work.spent(),
++            Map29CombatRouteFallback::Arrived,
++        );
++    }
++    if !context_matches(observation, scene, goal) {
++        return finish_with_fallback(
++            scene,
++            execution_tick,
++            original,
++            work.spent(),
++            Map29CombatRouteFallback::ContextChanged,
++        );
++    }
++    if occupied || !quiet(observation) {
++        return finish_with_fallback(
++            scene,
++            execution_tick,
++            original,
++            work.spent(),
++            Map29CombatRouteFallback::ForeignHazard,
++        );
++    }
++    if execution_tick >= ROUTE_DEADLINE {
++        return finish_with_fallback(
++            scene,
++            execution_tick,
++            original,
++            work.spent(),
++            Map29CombatRouteFallback::Deadline,
++        );
++    }
++    validate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        original,
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++        Map29CombatRouteStage::Revalidate,
++    )
++}
++
++pub(super) fn ordinary_unavailable(scene: &TacticalScene, execution_tick: Tick, work: u32) {
++    if active_route().is_none() {
++        return;
++    }
++    let (_, arrived) = clearance(scene.own.position);
++    finish();
++    push(Map29CombatRouteDecisionLog {
++        execution_tick,
++        stage: Map29CombatRouteStage::Finished,
++        fallback: if arrived {
++            Map29CombatRouteFallback::Arrived
++        } else {
++            Map29CombatRouteFallback::OrdinaryUnavailable
++        },
++        observed_position: scene.own.position,
++        original: None,
++        candidate: None,
++        original_intent: None,
++        candidate_intent: None,
++        original_score: None,
++        candidate_score: None,
++        candidate_result: None,
++        switch_at: SWITCH,
++        end_at: PROGRAM_END,
++        relative_switch: relative(execution_tick, SWITCH),
++        relative_end: relative(execution_tick, PROGRAM_END),
++        expected_intent: expected_intent(execution_tick),
++        selected_intent: None,
++        origin_cleared: clearance(scene.own.position).0,
++        sideways_tile_entered_fully: clearance(scene.own.position).1,
++        work_before: work,
++        work_after: work,
++        applied: false,
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++fn validate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++    stage: Map29CombatRouteStage,
++) -> Completed {
++    let before = work.spent();
++    let Some((switch_offset, end_offset)) = schedule(execution_tick) else {
++        return finish_with_fallback(
++            scene,
++            execution_tick,
++            original,
++            before,
++            Map29CombatRouteFallback::Deadline,
++        );
++    };
++    let program = OwnProgram::BentMove(BendProgram {
++        root: Direction::South,
++        turn: Direction::East,
++        switch_offset,
++        end_offset,
++    });
++    let evaluated = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let candidate = evaluated.as_ref().ok().and_then(|candidate| *candidate);
++    let original_score = score_diagnostic(original.score);
++    let candidate_score = candidate.map(|candidate| score_diagnostic(candidate.score));
++    let expected = expected_intent(execution_tick);
++    let selected = candidate.map(|candidate| candidate.proposal.intent.movement);
++    let applied = candidate.is_some_and(|candidate| {
++        candidate.proposal.intent.manual.is_none()
++            && Some(candidate.proposal.intent.movement) == expected
++    });
++    let fallback = match evaluated {
++        Ok(Some(_)) if applied => Map29CombatRouteFallback::None,
++        Ok(Some(_)) => Map29CombatRouteFallback::UnexpectedIntent,
++        Ok(None) => Map29CombatRouteFallback::ProofRejected,
++        Err(error) => Map29CombatRouteFallback::ProofError(error),
++    };
++    let (origin_cleared, sideways_full) = clearance(scene.own.position);
++    push(Map29CombatRouteDecisionLog {
++        execution_tick,
++        stage,
++        fallback,
++        observed_position: scene.own.position,
++        original: Some(original.selected),
++        candidate: candidate.map(|candidate| candidate.selected),
++        original_intent: Some(original.proposal.intent),
++        candidate_intent: candidate.map(|candidate| candidate.proposal.intent),
++        original_score: Some(original_score),
++        candidate_score,
++        candidate_result: Some(evaluated.map(|candidate| candidate.is_some())),
++        switch_at: SWITCH,
++        end_at: PROGRAM_END,
++        relative_switch: Some(switch_offset),
++        relative_end: Some(end_offset),
++        expected_intent: expected,
++        selected_intent: selected,
++        origin_cleared,
++        sideways_tile_entered_fully: sideways_full,
++        work_before: before,
++        work_after: work.spent(),
++        applied,
++    });
++    if applied {
++        diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++        attach(execution_tick, stage);
++        candidate.expect("applied route completed")
++    } else {
++        finish();
++        original
++    }
++}
++
++fn anchor(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++    original: Completed,
++) -> bool {
++    execution_tick == START
++        && observation.parts().tick == Tick(START.0 - 1)
++        && observation.parts().recipient == SeatId::Two
++        && scene.own.id == EntityId(2)
++        && scene.own.position == START_POSITION
++        && scene.own.heading == Direction::North
++        && context_matches(observation, scene, goal)
++        && quiet(observation)
++        && original.proposal.intent.manual.is_none()
++        && original.proposal.intent.movement == MovementIntent::Direction(Direction::South)
++        && original.selected.kind == SelectionKind::ProjectedMove
++        && original.selected.root == Some(Direction::South)
++}
++
++fn context_matches(observation: &Observation, scene: &TacticalScene, goal: StrategicGoal) -> bool {
++    observation.parts().recipient == SeatId::Two
++        && observation.parts().actors.len() == 2
++        && scene.own.id == EntityId(2)
++        && goal.objective == Objective::Rival
++        && goal.target.is_none()
++}
++
++fn quiet(observation: &Observation) -> bool {
++    observation.parts().flames.is_empty()
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++pub(super) fn schedule(tick: Tick) -> Option<(u8, u8)> {
++    Some((
++        relative(tick, SWITCH).unwrap_or(0),
++        relative(tick, PROGRAM_END)?,
++    ))
++}
++
++fn relative(from: Tick, to: Tick) -> Option<u8> {
++    u8::try_from(to.0.checked_sub(from.0)?).ok()
++}
++
++pub(super) fn expected_intent(tick: Tick) -> Option<MovementIntent> {
++    (tick < PROGRAM_END).then_some(MovementIntent::Direction(if tick < SWITCH {
++        Direction::South
++    } else {
++        Direction::East
++    }))
++}
++
++fn clearance(position: Position) -> (bool, bool) {
++    let origin = CellId::new(7, 6);
++    let junction = CellId::new(7, 7);
++    let origin_cleared = !position_overlaps_cell(position, origin);
++    let target_left = 8 * UNITS_PER_CELL;
++    let target_top = 7 * UNITS_PER_CELL;
++    let sideways_full = origin_cleared
++        && !position_overlaps_cell(position, junction)
++        && position.x - HALF_FOOTPRINT >= target_left
++        && position.y - HALF_FOOTPRINT >= target_top
++        && position.y + HALF_FOOTPRINT <= target_top + UNITS_PER_CELL;
++    (origin_cleared, sideways_full)
++}
++
++fn finish_with_fallback(
++    scene: &TacticalScene,
++    tick: Tick,
++    original: Completed,
++    work: u32,
++    fallback: Map29CombatRouteFallback,
++) -> Completed {
++    finish();
++    record_without_proof(scene, tick, original, work, fallback);
++    original
++}
++
++fn record_without_proof(
++    scene: &TacticalScene,
++    tick: Tick,
++    original: Completed,
++    work: u32,
++    fallback: Map29CombatRouteFallback,
++) {
++    let (origin_cleared, sideways_full) = clearance(scene.own.position);
++    push(Map29CombatRouteDecisionLog {
++        execution_tick: tick,
++        stage: Map29CombatRouteStage::Finished,
++        fallback,
++        observed_position: scene.own.position,
++        original: Some(original.selected),
++        candidate: None,
++        original_intent: Some(original.proposal.intent),
++        candidate_intent: None,
++        original_score: Some(score_diagnostic(original.score)),
++        candidate_score: None,
++        candidate_result: None,
++        switch_at: SWITCH,
++        end_at: PROGRAM_END,
++        relative_switch: relative(tick, SWITCH),
++        relative_end: relative(tick, PROGRAM_END),
++        expected_intent: expected_intent(tick),
++        selected_intent: Some(original.proposal.intent.movement),
++        origin_cleared,
++        sideways_tile_entered_fully: sideways_full,
++        work_before: work,
++        work_after: work,
++        applied: false,
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/combat_turn_route_scope.rs
+@@ -0,0 +1,150 @@
++use std::cell::RefCell;
++
++use crate::cpu::{Intent, MovementIntent};
++use crate::game::{Position, Tick};
++
++use super::{NoPlan, SelectedProgramDiagnostic};
++
++const MAX_LOGS: usize = 32;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map29CombatRouteStage {
++    Anchor,
++    Revalidate,
++    Finished,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map29CombatRouteFallback {
++    None,
++    ConflictingScope,
++    CadenceGap,
++    ContextChanged,
++    ForeignHazard,
++    Arrived,
++    Deadline,
++    OrdinaryUnavailable,
++    ProofRejected,
++    ProofError(NoPlan),
++    UnexpectedIntent,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map29CombatRouteDecisionLog {
++    pub execution_tick: Tick,
++    pub stage: Map29CombatRouteStage,
++    pub fallback: Map29CombatRouteFallback,
++    pub observed_position: Position,
++    pub original: Option<SelectedProgramDiagnostic>,
++    pub candidate: Option<SelectedProgramDiagnostic>,
++    pub original_intent: Option<Intent>,
++    pub candidate_intent: Option<Intent>,
++    pub original_score: Option<[i64; 6]>,
++    pub candidate_score: Option<[i64; 6]>,
++    pub candidate_result: Option<Result<bool, NoPlan>>,
++    pub switch_at: Tick,
++    pub end_at: Tick,
++    pub relative_switch: Option<u8>,
++    pub relative_end: Option<u8>,
++    pub expected_intent: Option<MovementIntent>,
++    pub selected_intent: Option<MovementIntent>,
++    pub origin_cleared: bool,
++    pub sideways_tile_entered_fully: bool,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub applied: bool,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Map29CombatRouteSummary {
++    pub attached: bool,
++    pub finished: bool,
++    pub active_at_end: bool,
++    pub overflowed: bool,
++    pub decisions: Vec<Map29CombatRouteDecisionLog>,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Route {
++    pub(super) last_execution: Tick,
++}
++
++#[derive(Default)]
++struct State {
++    route: Option<Route>,
++    summary: Map29CombatRouteSummary,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_map29_combat_route<T>(operation: impl FnOnce() -> T) -> (T, Map29CombatRouteSummary) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow_mut().replace(State::default()).is_none(),
++            "combat route cannot be nested"
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let mut state = STATE.with(|state| state.borrow_mut().take().expect("active route scope"));
++    state.summary.active_at_end = state.route.is_some();
++    drop(guard);
++    (result, state.summary)
++}
++
++pub(super) fn enabled() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++pub(super) fn active_route() -> Option<Route> {
++    STATE.with(|state| state.borrow().as_ref().and_then(|state| state.route))
++}
++
++pub(super) fn attach(execution_tick: Tick, stage: Map29CombatRouteStage) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active route scope");
++        state.route = Some(Route {
++            last_execution: execution_tick,
++        });
++        if matches!(stage, Map29CombatRouteStage::Anchor) {
++            state.summary.attached = true;
++        }
++    });
++}
++
++pub(super) fn finish() {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active route scope");
++        state.route = None;
++        state.summary.finished = true;
++    });
++}
++
++pub(super) fn push(log: Map29CombatRouteDecisionLog) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active route scope");
++        if state.summary.decisions.len() < MAX_LOGS {
++            state.summary.decisions.push(log);
++        } else {
++            state.summary.overflowed = true;
++        }
++    });
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/combat_turn_route_tests.rs
+@@ -0,0 +1,30 @@
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use crate::cpu::MovementIntent;
++use crate::game::{Direction, Tick};
++
++use super::combat_turn_route::{expected_intent, schedule};
++use super::combat_turn_route_scope::{enabled, with_map29_combat_route};
++
++#[test]
++fn relative_route_turns_east_at_the_absolute_switch() {
++    assert_eq!(schedule(Tick(9_349)), Some((12, 72)));
++    assert_eq!(schedule(Tick(9_361)), Some((0, 60)));
++    assert_eq!(
++        expected_intent(Tick(9_358)),
++        Some(MovementIntent::Direction(Direction::South))
++    );
++    assert_eq!(
++        expected_intent(Tick(9_361)),
++        Some(MovementIntent::Direction(Direction::East))
++    );
++}
++
++#[test]
++fn scope_resets_after_unwind() {
++    let panic = catch_unwind(AssertUnwindSafe(|| {
++        with_map29_combat_route(|| panic!("expected panic"));
++    }));
++    assert!(panic.is_err());
++    assert!(!enabled());
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -7,0 +8,4 @@
++mod combat_turn_route;
++mod combat_turn_route_scope;
++#[cfg(test)]
++mod combat_turn_route_tests;
+@@ -83,0 +88,5 @@
++#[doc(hidden)]
++pub use combat_turn_route::{
++    Map29CombatRouteDecisionLog, Map29CombatRouteFallback, Map29CombatRouteStage,
++    Map29CombatRouteSummary, with_map29_combat_route,
++};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -102,0 +103,14 @@
++        let original = super::combat_turn_route::replace(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            original,
++            retreat,
++            goal,
++            occupied,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
+@@ -115,0 +130,2 @@
++    } else {
++        super::combat_turn_route::ordinary_unavailable(scene, execution_tick, work.spent());
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_combat_route_tests.rs
+@@ -0,0 +1,287 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent,
++        experimental::{
++            Map29CombatRouteFallback, Map29CombatRouteSummary, with_map29_combat_route,
++            with_no_side_exit_straight_plant_escape,
++        },
++    },
++    game::{CellId, Position, SeatId, geometry::position_overlaps_cell},
++};
++use serde_json::{Value, json};
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++const START: u64 = 9_349;
++const WINDOW_END: u64 = 9_409;
++const ORIGIN: CellId = CellId { column: 7, row: 6 };
++const JUNCTION: CellId = CellId { column: 7, row: 7 };
++
++#[test]
++#[ignore = "opt-in Map29 rechecked combat route native comparison"]
++fn selected_map29_combat_route_native() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = league_case(seed);
++    let (control, _) =
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++    let ((trial, _), proof) = with_map29_combat_route(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    });
++    emit(seed, "CONTROL", &control, None, Value::Null);
++    emit(seed, "TRIAL", &trial, Some(&control), proof_json(&proof));
++    assert_match(&control);
++    assert_match(&trial);
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "ded37781d2b5582f"
++    );
++    assert_eq!(
++        control.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(control.report.running_updates, 10_800);
++    assert_prefix(&control, &trial);
++    check_reproof(&trial, &proof);
++    assert_result(&control, &trial, &proof);
++}
++
++fn assert_result(control: &Captured, trial: &Captured, proof: &Map29CombatRouteSummary) {
++    assert_eq!(trial.report.physical_subset_fingerprint, "4598dfb3041b234b");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.report.running_updates, 10_800);
++    assert_eq!(control.report.sides[1].controller_work, Some(79_818_431));
++    assert_eq!(trial.report.sides[1].controller_work, Some(86_920_950));
++    assert!(proof.finished);
++    assert_eq!(proof.decisions.len(), 9);
++    let (last, rechecked) = proof.decisions.split_last().unwrap();
++    assert!(rechecked.iter().all(|row| row.applied));
++    let executions: Vec<_> = rechecked.iter().map(|row| row.execution_tick.0).collect();
++    assert_eq!(executions, (9_349..=9_370).step_by(3).collect::<Vec<_>>());
++    assert_eq!(last.execution_tick.0, 9_376);
++    assert_eq!(last.fallback, Map29CombatRouteFallback::CadenceGap);
++    assert!(!last.applied && !last.sideways_tile_entered_fully);
++    assert!(trial.native.inputs.iter().any(|input| {
++        input.drained_at_tick == 9_372 && input.movement.as_deref() == Some("Stop")
++    }));
++    assert_eq!(
++        proof
++            .decisions
++            .iter()
++            .map(|row| row.work_after - row.work_before)
++            .sum::<u32>(),
++        57_340
++    );
++    let divergence = projection::divergence(control, trial);
++    assert_eq!(divergence["firstAdmittedInput"], 9_351);
++    assert_eq!(divergence["firstPhysicalStep"], 9_352);
++    let window = tactical_window(trial);
++    assert_eq!(window["originCleared"], 9_358);
++    assert_eq!(window["lateralCleared"], 9_381);
++}
++
++fn check_reproof(trial: &Captured, proof: &Map29CombatRouteSummary) {
++    assert!(proof.attached);
++    assert!(!proof.overflowed);
++    assert_eq!(proof.decisions.first().unwrap().execution_tick.0, START);
++    assert_eq!(proof.active_at_end, !proof.finished);
++    for row in &proof.decisions {
++        assert!(row.work_before <= row.work_after);
++        assert!(row.work_after <= 65_536);
++        if !row.applied {
++            assert_ne!(row.fallback, Map29CombatRouteFallback::None);
++            continue;
++        }
++        assert_eq!(row.fallback, Map29CombatRouteFallback::None);
++        assert_eq!(row.candidate_result, Some(Ok(true)));
++        assert_eq!(row.expected_intent, row.selected_intent);
++        assert!(
++            row.candidate_intent
++                .is_some_and(|intent| intent.manual.is_none())
++        );
++        assert!(row.work_before < row.work_after);
++        let Some(MovementIntent::Direction(direction)) = row.selected_intent else {
++            panic!("route must select explicit directional movement");
++        };
++        let drained_at = row.execution_tick.0 - 1;
++        let input = trial
++            .native
++            .inputs
++            .iter()
++            .find(|input| input.drained_at_tick == drained_at && input.kind == "movement")
++            .expect("validated route movement admitted at the ordinary drain");
++        assert_eq!(
++            input.movement.as_deref(),
++            Some(format!("{direction:?}").as_str())
++        );
++    }
++}
++
++fn proof_json(proof: &Map29CombatRouteSummary) -> Value {
++    json!({
++        "attached": proof.attached,
++        "finished": proof.finished,
++        "activeAtEnd": proof.active_at_end,
++        "overflowed": proof.overflowed,
++        "decisions": proof.decisions.iter().map(|row| json!({
++            "execution": row.execution_tick.0,
++            "stage": format!("{:?}", row.stage),
++            "fallback": format!("{:?}", row.fallback),
++            "observedPosition": [row.observed_position.x, row.observed_position.y],
++            "original": format!("{:?}", row.original),
++            "candidate": format!("{:?}", row.candidate),
++            "originalIntent": format!("{:?}", row.original_intent),
++            "candidateIntent": format!("{:?}", row.candidate_intent),
++            "originalScore": row.original_score,
++            "candidateScore": row.candidate_score,
++            "candidateResult": format!("{:?}", row.candidate_result),
++            "switchAt": row.switch_at.0,
++            "endAt": row.end_at.0,
++            "relativeSwitch": row.relative_switch,
++            "relativeEnd": row.relative_end,
++            "expectedIntent": format!("{:?}", row.expected_intent),
++            "selectedIntent": format!("{:?}", row.selected_intent),
++            "originCleared": row.origin_cleared,
++            "sidewaysTileEnteredFully": row.sideways_tile_entered_fully,
++            "workBefore": row.work_before,
++            "workAfter": row.work_after,
++            "applied": row.applied,
++        })).collect::<Vec<_>>(),
++    })
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map29-combat-route-native",
++        arena_seed: 29,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++    }
++}
++
++fn assert_match(captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++}
++
++fn assert_prefix(control: &Captured, trial: &Captured) {
++    let before_inputs = |captured: &Captured| {
++        captured
++            .native
++            .inputs
++            .partition_point(|input| input.drained_at_tick < START - 1)
++    };
++    let before_steps = |captured: &Captured| {
++        captured
++            .native
++            .steps
++            .partition_point(|step| step.tick < START)
++    };
++    assert_eq!(
++        control.native.inputs[..before_inputs(control)],
++        trial.native.inputs[..before_inputs(trial)]
++    );
++    assert_eq!(
++        control.native.steps[..before_steps(control)],
++        trial.native.steps[..before_steps(trial)]
++    );
++}
++
++fn tactical_window(captured: &Captured) -> Value {
++    let steps = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (START..=WINDOW_END).contains(&step.tick));
++    let mut origin_cleared = None;
++    let mut lateral_cleared = None;
++    let mut physical = Vec::new();
++    for step in steps {
++        let focal = &step.actors[1];
++        let position = Position {
++            x: focal.x,
++            y: focal.y,
++        };
++        let origin_clear = !position_overlaps_cell(position, ORIGIN);
++        let lateral_clear = origin_clear
++            && !position_overlaps_cell(position, JUNCTION)
++            && focal
++                .cell
++                .is_some_and(|[column, row]| column >= 8 && row == 7);
++        if origin_clear {
++            origin_cleared.get_or_insert(step.tick);
++        }
++        if lateral_clear {
++            lateral_cleared.get_or_insert(step.tick);
++        }
++        physical.push(
++            json!({"tick": step.tick, "focal": focal, "rival": step.actors[0],
++            "events": step.events}),
++        );
++    }
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let commands = commands
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| (START - 1..WINDOW_END).contains(&tick))
++        })
++        .collect::<Vec<_>>();
++    let inputs = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| (START - 1..WINDOW_END).contains(&input.drained_at_tick))
++        .collect::<Vec<_>>();
++    json!({"originCleared": origin_cleared, "lateralCleared": lateral_cleared,
++        "physical": physical, "commands": commands, "inputs": inputs})
++}
++
++fn emit(seed: u8, label: &str, captured: &Captured, control: Option<&Captured>, proof: Value) {
++    println!(
++        "GRENADIERS_CPU_MAP29_SEAT_TWO_HARD70_COMBAT_ROUTE_{label}={}",
++        json!({
++            "identity": {"map": 29, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "proof": proof,
++            "tacticalWindow": tactical_window(captured),
++            "divergence": control.map(|control| projection::divergence(control, captured)),
++            "terminal": projection::terminal(captured),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": captured.report.sides[1].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[1].finite_wait_metrics,
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -21,0 +22,4 @@
++#[path = "cpu_challenger_league_map29_combat_route_tests.rs"]
++mod map29_combat_route_tests;
++#[path = "cpu_challenger_league_map29_combat_turn_probe_tests.rs"]
++mod map29_combat_turn_probe_tests;
+@@ -30,2 +33,0 @@
+-#[path = "cpu_challenger_league_map29_combat_turn_probe_tests.rs"]
+-mod map29_combat_turn_probe_tests;

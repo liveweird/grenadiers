@@ -1,0 +1,215 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -161 +161,2 @@
+-    RivalTurnGuardSummary, with_cached_rival_turn_plant_guard, with_rival_turn_plant_guard,
++    RivalTurnGuardSummary, with_cached_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
++    with_rival_turn_plant_guard,
+--- a/core/src/cpu/experimental/rival_turn_geometry.rs
++++ b/core/src/cpu/experimental/rival_turn_geometry.rs
+@@ -24,0 +25,9 @@
++    derive_with_root(observation, scene, scene.rival.heading, work)
++}
++
++pub(super) fn derive_with_root(
++    observation: &Observation,
++    scene: &TacticalScene,
++    root: Direction,
++    work: &mut WorkBudget,
++) -> Result<Option<DerivedTurn>, NoPlan> {
+@@ -44 +52,0 @@
+-    let root = scene.rival.heading;
+--- a/core/src/cpu/experimental/rival_turn_guard.rs
++++ b/core/src/cpu/experimental/rival_turn_guard.rs
+@@ -16,0 +17,7 @@
++const MAX_REVERSE_DISTANCE: u32 = 1_024;
++
++struct Scope {
++    own: BendProgram,
++    rival_root: Direction,
++    reversed: bool,
++}
+@@ -30,4 +37,9 @@
+-    let Some(own) = scoped_candidate(observation, scene, own_program, goal) else {
+-        return false;
+-    };
+-    update(|summary| summary.attempted = summary.attempted.saturating_add(1));
++    let Some(scope) = scoped_candidate(observation, scene, own_program, goal) else {
++        return false;
++    };
++    update(|summary| {
++        summary.attempted = summary.attempted.saturating_add(1);
++        if scope.reversed {
++            summary.reverse_attempts = summary.reverse_attempts.saturating_add(1);
++        }
++    });
+@@ -59 +71,6 @@
+-    let derived = super::rival_turn_geometry::derive(observation, scene, &mut proof_work);
++    let derived = super::rival_turn_geometry::derive_with_root(
++        observation,
++        scene,
++        scope.rival_root,
++        &mut proof_work,
++    );
+@@ -65 +82 @@
+-    let orders = if cache_mode() == Some(CacheMode::Shared) {
++    let orders = if matches!(cache_mode(), Some(CacheMode::Shared | CacheMode::Reverse)) {
+@@ -124,2 +141,2 @@
+-            own_root: own.root,
+-            own_end_offset: own.end_offset,
++            own_root: scope.own.root,
++            own_end_offset: scope.own.end_offset,
+@@ -195 +212 @@
+-) -> Option<BendProgram> {
++) -> Option<Scope> {
+@@ -212,5 +228,0 @@
+-        || !heads_toward(
+-            scene.rival.position,
+-            scene.own.position,
+-            scene.rival.heading,
+-        )
+@@ -238 +250,35 @@
+-    Some(bend)
++    let approaching = heads_toward(
++        scene.rival.position,
++        scene.own.position,
++        scene.rival.heading,
++    );
++    if approaching {
++        return Some(Scope {
++            own: bend,
++            rival_root: scene.rival.heading,
++            reversed: false,
++        });
++    }
++    if cache_mode() != Some(CacheMode::Reverse) {
++        return None;
++    }
++    let rival_cell = scene.rival.position.cell()?;
++    let own_cell = scene.own.position.cell()?;
++    let junction = Position::center(crate::game::CellId::new(own_cell.column, rival_cell.row));
++    if scene.rival.position.x.abs_diff(junction.x) > MAX_REVERSE_DISTANCE {
++        return None;
++    }
++    Some(Scope {
++        own: bend,
++        rival_root: opposite(scene.rival.heading),
++        reversed: true,
++    })
++}
++
++fn opposite(direction: Direction) -> Direction {
++    match direction {
++        Direction::East => Direction::West,
++        Direction::West => Direction::East,
++        Direction::North => Direction::South,
++        Direction::South => Direction::North,
++    }
+--- a/core/src/cpu/experimental/rival_turn_guard_capture.rs
++++ b/core/src/cpu/experimental/rival_turn_guard_capture.rs
+@@ -59,0 +60 @@
++    pub reverse_attempts: u32,
+@@ -77,0 +79 @@
++    Reverse,
+@@ -106,0 +109,6 @@
++}
++
++pub fn with_reverse_rival_turn_plant_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RivalTurnGuardSummary) {
++    with_mode(CacheMode::Reverse, operation)
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
+@@ -4 +4,2 @@
+-        with_cached_rival_turn_plant_guard, with_rival_turn_plant_guard,
++        with_cached_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
++        with_rival_turn_plant_guard,
+@@ -47,0 +49,7 @@
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum GuardArm {
++    Fresh,
++    Cached,
++    Reverse,
++}
++
+@@ -51,3 +59 @@
+-    for frozen in CASES {
+-        assert_eq!(compare(frozen, 101, false), compare(frozen, 211, false));
+-    }
++    compare_seeds(GuardArm::Fresh);
+@@ -58,0 +65,10 @@
++    compare_seeds(GuardArm::Cached);
++}
++
++#[test]
++#[ignore = "opt-in rival turn plant guard with a short public reversal"]
++fn selected_reverse_rival_turn_plant_guard_native() {
++    compare_seeds(GuardArm::Reverse);
++}
++
++fn compare_seeds(arm: GuardArm) {
+@@ -60 +76 @@
+-        assert_eq!(compare(frozen, 101, true), compare(frozen, 211, true));
++        assert_eq!(compare(frozen, 101, arm), compare(frozen, 211, arm));
+@@ -64 +80 @@
+-fn compare(frozen: Case, seed: u8, cached: bool) -> (String, String, u64) {
++fn compare(frozen: Case, seed: u8, arm: GuardArm) -> (String, String, u64) {
+@@ -77,4 +93,4 @@
+-    let (trial, summary) = if cached {
+-        with_cached_rival_turn_plant_guard(play)
+-    } else {
+-        with_rival_turn_plant_guard(play)
++    let (trial, summary) = match arm {
++        GuardArm::Fresh => with_rival_turn_plant_guard(play),
++        GuardArm::Cached => with_cached_rival_turn_plant_guard(play),
++        GuardArm::Reverse => with_reverse_rival_turn_plant_guard(play),
+@@ -92 +108 @@
+-        "cached": cached,
++        "arm": format!("{arm:?}"),
+@@ -95 +111,2 @@
+-                "work": summary.work, "samples": format!("{:?}", summary.samples)},
++            "work": summary.work, "reverseAttempts": summary.reverse_attempts,
++            "samples": format!("{:?}", summary.samples)},
+@@ -113,4 +130,4 @@
+-        if cached {
+-            assert_cached_case(&trial, &summary, divergence);
+-        } else {
+-            assert_exhaustion_case(&trial, &summary, divergence);
++        match arm {
++            GuardArm::Fresh => assert_exhaustion_case(&trial, &summary, divergence),
++            GuardArm::Cached => assert_cached_case(&trial, &summary, divergence),
++            GuardArm::Reverse => assert_reverse_budget(&trial, &summary, divergence),
+@@ -128,0 +146,34 @@
++}
++
++fn assert_reverse_budget(trial: &Captured, summary: &RivalTurnGuardSummary, divergence: Value) {
++    assert_eq!(summary.attempted, 5);
++    assert_eq!(summary.vetoed, 4);
++    assert_eq!(summary.exhausted, 1);
++    assert_eq!(summary.reverse_attempts, 1);
++    assert_eq!(summary.safe + summary.unsupported, 0);
++    assert_eq!(summary.work, 38_748);
++    let last = summary
++        .samples
++        .last()
++        .expect("reversal proof at the final plant");
++    assert_eq!(last.execution, Tick(4_096));
++    assert!(!last.vetoed);
++    assert_eq!(last.work, 6_204);
++    assert!(matches!(
++        last.orders[0].outcome,
++        RivalTurnGuardOrderOutcome::Rejected {
++            offset: 180,
++            own_alive: false,
++            ..
++        }
++    ));
++    assert_eq!(
++        last.orders[1].outcome,
++        RivalTurnGuardOrderOutcome::Error(NoPlan::WorkExhausted)
++    );
++    assert_eq!(last.orders[1].model_updates, 34);
++    assert_eq!(divergence["firstAdmittedInput"], 4_059);
++    assert_eq!(trial.report.physical_subset_fingerprint, "0e92af3ed1f7fda9");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.report.running_updates, 4_096);
++    assert_eq!(projection::terminal(trial)["deathTick"], 4_276);

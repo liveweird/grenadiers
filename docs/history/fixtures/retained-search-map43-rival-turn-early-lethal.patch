@@ -1,0 +1,139 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -162,2 +162,2 @@
+-    with_fallback_budget_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
+-    with_rival_turn_plant_guard,
++    with_early_lethal_rival_turn_plant_guard, with_fallback_budget_rival_turn_plant_guard,
++    with_reverse_rival_turn_plant_guard, with_rival_turn_plant_guard,
+--- a/core/src/cpu/experimental/rival_turn_guard.rs
++++ b/core/src/cpu/experimental/rival_turn_guard.rs
+@@ -88,0 +89 @@
++    let early = fallback_backed && cache_mode() == Some(CacheMode::Early);
+@@ -91 +92 @@
+-        Some(CacheMode::Shared | CacheMode::Reverse | CacheMode::Fallback)
++        Some(CacheMode::Shared | CacheMode::Reverse | CacheMode::Fallback | CacheMode::Early)
+@@ -104,0 +106 @@
++            early,
+@@ -119,0 +122 @@
++            early,
+@@ -123 +126,3 @@
+-    let vetoed = lethal(first.outcome) && lethal(second.outcome);
++    let early_veto =
++        early && lethal(first.outcome) && second.outcome == RivalTurnGuardOrderOutcome::Skipped;
++    let vetoed = early_veto || (lethal(first.outcome) && lethal(second.outcome));
+@@ -129,0 +135,3 @@
++            if early_veto {
++                summary.early_vetoes = summary.early_vetoes.saturating_add(1);
++            }
+@@ -183,0 +192 @@
++    early: bool,
+@@ -214,0 +224,9 @@
++        if early && lethal(orders[0].outcome) {
++            orders.push(RivalTurnGuardOrderWitness {
++                order: "rivalFirst",
++                outcome: RivalTurnGuardOrderOutcome::Skipped,
++                work: 0,
++                model_updates: 0,
++            });
++            break;
++        }
+@@ -274 +292,4 @@
+-    if !matches!(cache_mode(), Some(CacheMode::Reverse | CacheMode::Fallback)) {
++    if !matches!(
++        cache_mode(),
++        Some(CacheMode::Reverse | CacheMode::Fallback | CacheMode::Early)
++    ) {
+--- a/core/src/cpu/experimental/rival_turn_guard_capture.rs
++++ b/core/src/cpu/experimental/rival_turn_guard_capture.rs
+@@ -22,0 +23 @@
++    Skipped,
+@@ -63,0 +65 @@
++    pub early_vetoes: u32,
+@@ -83,0 +86 @@
++    Early,
+@@ -125,0 +129,6 @@
++}
++
++pub fn with_early_lethal_rival_turn_plant_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RivalTurnGuardSummary) {
++    with_mode(CacheMode::Early, operation)
+@@ -163,4 +172,3 @@
+-        state
+-            .borrow()
+-            .as_ref()
+-            .is_some_and(|state| state.mode == CacheMode::Fallback && state.validated_fallback)
++        state.borrow().as_ref().is_some_and(|state| {
++            matches!(state.mode, CacheMode::Fallback | CacheMode::Early) && state.validated_fallback
++        })
+@@ -176 +184 @@
+-    if cache_mode() != Some(CacheMode::Fallback) {
++    if !matches!(cache_mode(), Some(CacheMode::Fallback | CacheMode::Early)) {
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
+@@ -4,2 +4,3 @@
+-        with_cached_rival_turn_plant_guard, with_fallback_budget_rival_turn_plant_guard,
+-        with_reverse_rival_turn_plant_guard, with_rival_turn_plant_guard,
++        with_cached_rival_turn_plant_guard, with_early_lethal_rival_turn_plant_guard,
++        with_fallback_budget_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
++        with_rival_turn_plant_guard,
+@@ -54,0 +56 @@
++    EarlyLethal,
+@@ -78,0 +81,6 @@
++}
++
++#[test]
++#[ignore = "opt-in rival turn plant guard stopping after explicit lethal counterexample"]
++fn selected_early_lethal_rival_turn_plant_guard_native() {
++    compare_seeds(GuardArm::EarlyLethal);
+@@ -104,0 +113 @@
++        GuardArm::EarlyLethal => with_early_lethal_rival_turn_plant_guard(play),
+@@ -120,0 +130 @@
++            "earlyVetoes": summary.early_vetoes,
+@@ -143,0 +154 @@
++            GuardArm::EarlyLethal => assert_early_vetoes(&trial, &summary, divergence),
+@@ -155,0 +167,44 @@
++}
++
++fn assert_early_vetoes(trial: &Captured, summary: &RivalTurnGuardSummary, divergence: Value) {
++    assert_eq!(summary.attempted, 8);
++    assert_eq!(summary.vetoed, 7);
++    assert_eq!(summary.early_vetoes, 7);
++    assert_eq!(summary.exhausted, 1);
++    assert_eq!(summary.fallback_attempts, 8);
++    assert_eq!(summary.reverse_attempts, 4);
++    assert_eq!(summary.work, 42_527);
++    assert_eq!(summary.samples.len(), 8);
++    for sample in &summary.samples {
++        let [first, second] = sample.orders;
++        if second.outcome == RivalTurnGuardOrderOutcome::Skipped {
++            assert!(sample.fallback_backed && sample.vetoed);
++            assert!(matches!(
++                first.outcome,
++                RivalTurnGuardOrderOutcome::Rejected {
++                    own_alive: false,
++                    ..
++                }
++            ));
++            assert_eq!(second.work + second.model_updates, 0);
++        }
++    }
++    let decisive = &summary.samples[6];
++    assert_eq!(decisive.execution, Tick(4_102));
++    assert_eq!(decisive.work, 5_538);
++    assert_eq!(
++        decisive.orders[1].outcome,
++        RivalTurnGuardOrderOutcome::Skipped
++    );
++    let final_attempt = &summary.samples[7];
++    assert_eq!(final_attempt.execution, Tick(4_105));
++    assert!(!final_attempt.vetoed);
++    assert_eq!(
++        final_attempt.orders[1].outcome,
++        RivalTurnGuardOrderOutcome::Error(NoPlan::WorkExhausted)
++    );
++    assert_eq!(divergence["firstAdmittedInput"], 4_059);
++    assert_eq!(trial.report.physical_subset_fingerprint, "d63e4dbb0e3b3477");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.report.running_updates, 10_800);
++    assert!(trial.native.steps.last().unwrap().actors[1].alive);

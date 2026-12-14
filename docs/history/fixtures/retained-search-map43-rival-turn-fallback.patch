@@ -1,0 +1,201 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -161 +161,2 @@
+-    RivalTurnGuardSummary, with_cached_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
++    RivalTurnGuardSummary, with_cached_rival_turn_plant_guard,
++    with_fallback_budget_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
+--- a/core/src/cpu/experimental/ordinary_root_development.rs
++++ b/core/src/cpu/experimental/ordinary_root_development.rs
+@@ -96,2 +96,2 @@
+-    let eligible =
+-        ENABLED.with(Cell::get) && renewal_eligible(observation, scene, continuation, renewed);
++    let renewal_valid = renewal_eligible(observation, scene, continuation, renewed);
++    let eligible = ENABLED.with(Cell::get) && renewal_valid;
+@@ -107 +107,10 @@
+-    let result = operation();
++    let result = if renewal_valid {
++        super::rival_turn_guard_capture::with_validated_fallback(
++            scene.own.id,
++            continuation,
++            renewed,
++            operation,
++        )
++    } else {
++        operation()
++    };
+--- a/core/src/cpu/experimental/rival_turn_guard.rs
++++ b/core/src/cpu/experimental/rival_turn_guard.rs
+@@ -9 +9 @@
+-    RivalTurnGuardSample, begin_order, cache_mode, end_order, update,
++    RivalTurnGuardSample, begin_order, cache_mode, end_order, fallback_available, update,
+@@ -39,0 +40 @@
++    let fallback_backed = fallback_available();
+@@ -44,0 +46,3 @@
++        if fallback_backed {
++            summary.fallback_attempts = summary.fallback_attempts.saturating_add(1);
++        }
+@@ -46,4 +50,7 @@
+-    let allowance = work
+-        .remaining()
+-        .min(MAX_PROOF_WORK)
+-        .min(work.remaining() / 2);
++    let allowance = if fallback_backed {
++        work.remaining().min(MAX_PROOF_WORK)
++    } else {
++        work.remaining()
++            .min(MAX_PROOF_WORK)
++            .min(work.remaining() / 2)
++    };
+@@ -82 +89,4 @@
+-    let orders = if matches!(cache_mode(), Some(CacheMode::Shared | CacheMode::Reverse)) {
++    let orders = if matches!(
++        cache_mode(),
++        Some(CacheMode::Shared | CacheMode::Reverse | CacheMode::Fallback)
++    ) {
+@@ -149,0 +160,2 @@
++            fallback_backed,
++            allowance,
+@@ -262 +274 @@
+-    if cache_mode() != Some(CacheMode::Reverse) {
++    if !matches!(cache_mode(), Some(CacheMode::Reverse | CacheMode::Fallback)) {
+--- a/core/src/cpu/experimental/rival_turn_guard_capture.rs
++++ b/core/src/cpu/experimental/rival_turn_guard_capture.rs
+@@ -48,0 +49,2 @@
++    pub fallback_backed: bool,
++    pub allowance: u32,
+@@ -60,0 +63 @@
++    pub fallback_attempts: u32,
+@@ -79,0 +83 @@
++    Fallback,
+@@ -86,0 +91 @@
++    validated_fallback: bool,
+@@ -114,0 +120,6 @@
++}
++
++pub fn with_fallback_budget_rival_turn_plant_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RivalTurnGuardSummary) {
++    with_mode(CacheMode::Fallback, operation)
+@@ -132,0 +144 @@
++                    validated_fallback: false,
+@@ -148,0 +161,55 @@
++pub(super) fn fallback_available() -> bool {
++    STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.mode == CacheMode::Fallback && state.validated_fallback)
++    })
++}
++
++pub(super) fn with_validated_fallback<T>(
++    own: crate::game::EntityId,
++    continuation: super::EscapeContinuation,
++    renewed: super::Proposal,
++    operation: impl FnOnce() -> T,
++) -> T {
++    if cache_mode() != Some(CacheMode::Fallback) {
++        return operation();
++    }
++    assert!(continuation.owner != own, "fallback must be foreign");
++    assert!(
++        continuation.placed_at < continuation.started_at,
++        "fallback must predate its admitted continuation"
++    );
++    assert!(
++        renewed.execution_tick >= continuation.started_at,
++        "fallback renewal must not predate its continuation"
++    );
++    assert!(
++        renewed.intent.manual.is_none(),
++        "fallback must not act manually"
++    );
++    assert!(
++        matches!(
++            renewed.intent.movement,
++            crate::cpu::MovementIntent::Direction(_)
++        ),
++        "fallback must retain directional movement"
++    );
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|state| {
++                if let Some(state) = state.borrow_mut().as_mut() {
++                    state.validated_fallback = false;
++                }
++            });
++        }
++    }
++    STATE.with(|state| state.borrow_mut().as_mut().unwrap().validated_fallback = true);
++    let reset = Reset;
++    let result = operation();
++    drop(reset);
++    result
++}
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
+@@ -4,2 +4,2 @@
+-        with_cached_rival_turn_plant_guard, with_reverse_rival_turn_plant_guard,
+-        with_rival_turn_plant_guard,
++        with_cached_rival_turn_plant_guard, with_fallback_budget_rival_turn_plant_guard,
++        with_reverse_rival_turn_plant_guard, with_rival_turn_plant_guard,
+@@ -53,0 +54 @@
++    Fallback,
+@@ -71,0 +73,6 @@
++}
++
++#[test]
++#[ignore = "opt-in rival turn plant guard with a validated fallback"]
++fn selected_fallback_budget_rival_turn_plant_guard_native() {
++    compare_seeds(GuardArm::Fallback);
+@@ -96,0 +104 @@
++        GuardArm::Fallback => with_fallback_budget_rival_turn_plant_guard(play),
+@@ -111,0 +120 @@
++            "fallbackAttempts": summary.fallback_attempts,
+@@ -133,0 +143 @@
++            GuardArm::Fallback => assert_fallback_allowance(&trial, &summary, divergence),
+@@ -145,0 +156,42 @@
++}
++
++fn assert_fallback_allowance(trial: &Captured, summary: &RivalTurnGuardSummary, divergence: Value) {
++    assert_eq!(summary.attempted, 7);
++    assert_eq!(summary.fallback_attempts, 7);
++    assert_eq!(summary.reverse_attempts, 3);
++    assert_eq!(summary.vetoed, 6);
++    assert_eq!(summary.exhausted, 1);
++    assert_eq!(summary.safe + summary.unsupported, 0);
++    assert_eq!(summary.work, 64_233);
++    let tail = &summary.samples[4..];
++    assert_eq!(
++        tail.iter()
++            .map(|sample| sample.execution)
++            .collect::<Vec<_>>(),
++        [Tick(4_096), Tick(4_099), Tick(4_102)]
++    );
++    assert!(tail.iter().all(|sample| sample.fallback_backed));
++    assert_eq!(tail[0].allowance, 12_288);
++    assert_eq!(tail[0].work, 10_350);
++    assert_eq!(tail[1].work, 10_716);
++    assert!(tail[0].vetoed && tail[1].vetoed && !tail[2].vetoed);
++    assert_eq!(tail[2].allowance, 10_623);
++    assert_eq!(
++        tail[2].orders[1].outcome,
++        RivalTurnGuardOrderOutcome::Error(NoPlan::WorkExhausted)
++    );
++    assert_eq!(tail[2].orders[1].model_updates, 172);
++    assert_eq!(divergence["firstAdmittedInput"], 4_059);
++    assert_eq!(trial.report.physical_subset_fingerprint, "9ba1f363b36df60d");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.report.running_updates, 4_102);
++    let terminal = projection::terminal(trial);
++    assert_eq!(terminal["deathTick"], 4_282);
++    let events = terminal["final"]["events"].as_array().unwrap();
++    let bomb = &events
++        .iter()
++        .find(|event| event["kind"] == "bombDetonated")
++        .unwrap()["bomb"];
++    assert_eq!(bomb["owner"], 2);
++    assert_eq!(bomb["cell"], json!([9, 9]));
++    assert_eq!(bomb["placedAt"], 4_102);

@@ -87,8 +87,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     vetoes four plants and still loses when Hard70 reverses into the lane
     after the next plant. The [early-veto trial](docs/history/cpu-map43-early-lethal-2026-12-14.md)
     reproduces a draw using the first lethal movement forecast when an
-    already validated move remains available. Screen that rule alongside
-    the Map 31 fix across all development maps. The
+    already validated move remains available. The [combined screen](docs/history/cpu-combined-escape-guard-2026-12-14.md)
+    keeps both recovered draws and scores 57 of 96 with zero losses. It
+    still trails plant-first. Prioritize converting qualified-route draws
+    into wins. The
     [lost wins audit](docs/history/cpu-route-lost-wins-2026-12-14.md)
     traces two plant-first wins to the rival's own bomb and a protected
     route win to Search's bomb. Test a shorter North move in the quiet

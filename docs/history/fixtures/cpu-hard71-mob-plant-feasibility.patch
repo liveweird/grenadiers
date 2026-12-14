@@ -1,0 +1,503 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/hard71_mob_defense_plant.rs
+@@ -0,0 +1,201 @@
++use crate::cpu::forecast::ObservedHazardMemory;
++use crate::cpu::routing::{
++    PlannedBomb, PlantFailure, PlantRequest, RouteLimits, derive_lair_plant_placement,
++    plan_lair_ordinary_plant,
++};
++use crate::cpu::survival::{ObservedBlastGeometry, WORK_ALLOWANCE};
++use crate::cpu::{MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, EntityId, MobView, Position, SeatId, Tick};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Hard71ObservedMobDefense {
++    pub id: EntityId,
++    pub position: Position,
++    pub approaching: bool,
++    pub in_observed_blast: Option<bool>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Hard71MobDefensePlantAttempt {
++    pub direction: Direction,
++    pub mobs: Vec<Hard71ObservedMobDefense>,
++    pub placement: Option<PlannedBomb>,
++    pub placement_failure: Option<PlantFailure>,
++    pub placement_work: u32,
++    pub blast_probe_work: u32,
++    pub plant_failure: Option<PlantFailure>,
++    pub plant_work: u32,
++    pub contact_checked: bool,
++    pub contact_authorized: bool,
++    pub contact_work: u32,
++    pub proof_work: u32,
++    pub full_isolated_proof_fits_parent_remaining: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Hard71MobDefensePlantAudit {
++    pub basis: Tick,
++    pub seat: SeatId,
++    pub parent_remaining: u32,
++    pub supported: bool,
++    pub attempts: Vec<Hard71MobDefensePlantAttempt>,
++}
++
++pub fn audit_hard71_mob_defense_plant(
++    observation: &Observation,
++    hazard_memory: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    parent_remaining: u32,
++) -> Hard71MobDefensePlantAudit {
++    let parts = observation.parts();
++    let mobs = observation
++        .respawn_lairs()
++        .map(|lairs| lairs.mobs())
++        .unwrap_or_default();
++    let actor = parts.actors.iter().find_map(|actor| match actor {
++        crate::cpu::ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++        _ => None,
++    });
++    let execution_tick = parts.tick.0.checked_add(7).map(Tick);
++    let supported = parts.rules.version == 10
++        && hazard_memory.key().world == parts.world
++        && hazard_memory.key().cpu_seat == parts.recipient
++        && actor.is_some_and(|actor| actor.alive && !actor.voluntary_actions_frozen)
++        && execution_tick.is_some()
++        && mobs
++            .iter()
++            .any(|mob| approaches(mob, actor.unwrap().position));
++    let attempts = if supported {
++        [
++            Direction::North,
++            Direction::East,
++            Direction::South,
++            Direction::West,
++        ]
++        .into_iter()
++        .map(|direction| {
++            audit_direction(
++                observation,
++                hazard_memory,
++                settled_stop_tick,
++                execution_tick.unwrap(),
++                parent_remaining,
++                mobs,
++                actor.unwrap().position,
++                direction,
++            )
++        })
++        .collect()
++    } else {
++        Vec::new()
++    };
++    Hard71MobDefensePlantAudit {
++        basis: parts.tick,
++        seat: parts.recipient,
++        parent_remaining,
++        supported,
++        attempts,
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++fn audit_direction(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    execution_tick: Tick,
++    parent_remaining: u32,
++    mobs: &[MobView],
++    actor: Position,
++    direction: Direction,
++) -> Hard71MobDefensePlantAttempt {
++    let request = PlantRequest {
++        execution_tick,
++        settled_stop_tick,
++        first_movement: MovementIntent::Direction(direction),
++        limits: RouteLimits::default(),
++    };
++    let mut placement_work = WorkBudget::new(WORK_ALLOWANCE);
++    let placement_result =
++        derive_lair_plant_placement(observation, history, request, &mut placement_work);
++    let placement = placement_result.as_ref().copied().ok();
++    let placement_failure = placement_result.err();
++
++    let mut blast_work = WorkBudget::new(WORK_ALLOWANCE);
++    let geometry = placement.and_then(|_| ObservedBlastGeometry::new(observation, &mut blast_work));
++    let observed_mobs = mobs
++        .iter()
++        .filter_map(|mob| {
++            let approaching = approaches(mob, actor);
++            let in_observed_blast =
++                placement
++                    .zip(geometry.as_ref())
++                    .and_then(|(bomb, geometry)| {
++                        geometry.threatens_position(
++                            bomb.cell,
++                            bomb.range,
++                            bomb.blast,
++                            mob.position,
++                            &mut blast_work,
++                        )
++                    });
++            (approaching || in_observed_blast == Some(true)).then_some(Hard71ObservedMobDefense {
++                id: mob.id,
++                position: mob.position,
++                approaching,
++                in_observed_blast,
++            })
++        })
++        .collect();
++
++    let mut plant_work = WorkBudget::new(WORK_ALLOWANCE);
++    let plant = plan_lair_ordinary_plant(observation, history, request, &mut plant_work);
++    let plant_failure = plant.as_ref().err().copied();
++    let mut contact_work = WorkBudget::new(WORK_ALLOWANCE);
++    let contact_checked = plant.is_ok();
++    let contact_authorized = plant.is_ok_and(|certificate| {
++        crate::cpu::survival::audit_ordinary_authorization(
++            observation,
++            certificate,
++            MovementIntent::Direction(direction),
++            &mut contact_work,
++        )
++    });
++    let proof_work = plant_work.spent().saturating_add(contact_work.spent());
++    Hard71MobDefensePlantAttempt {
++        direction,
++        mobs: observed_mobs,
++        placement,
++        placement_failure,
++        placement_work: placement_work.spent(),
++        blast_probe_work: blast_work.spent(),
++        plant_failure,
++        plant_work: plant_work.spent(),
++        contact_checked,
++        contact_authorized,
++        contact_work: contact_work.spent(),
++        proof_work,
++        full_isolated_proof_fits_parent_remaining: contact_authorized
++            && proof_work <= parent_remaining,
++    }
++}
++
++fn approaches(mob: &MobView, actor: Position) -> bool {
++    if mob.frozen {
++        return false;
++    }
++    let mut next = mob.position;
++    match mob.heading {
++        Direction::North => next.y = next.y.checked_sub(1).unwrap_or(next.y),
++        Direction::East => next.x = next.x.checked_add(1).unwrap_or(next.x),
++        Direction::South => next.y = next.y.checked_add(1).unwrap_or(next.y),
++        Direction::West => next.x = next.x.checked_sub(1).unwrap_or(next.x),
++    }
++    distance(next, actor) < distance(mob.position, actor)
++}
++
++fn distance(left: Position, right: Position) -> u32 {
++    left.x
++        .abs_diff(right.x)
++        .saturating_add(left.y.abs_diff(right.y))
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -12,0 +13 @@
++mod hard71_mob_defense_plant;
+@@ -33,0 +35,4 @@
++};
++pub use hard71_mob_defense_plant::{
++    Hard71MobDefensePlantAttempt, Hard71MobDefensePlantAudit, Hard71ObservedMobDefense,
++    audit_hard71_mob_defense_plant,
+--- a/core/src/cpu/survival/contact_plant.rs
++++ b/core/src/cpu/survival/contact_plant.rs
+@@ -212,0 +213,26 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) fn audit_ordinary_authorization(
++    observation: &Observation,
++    certificate: PlantCertificate,
++    movement: MovementIntent,
++    work: &mut WorkBudget,
++) -> bool {
++    let key = crate::cpu::MemoryKey {
++        world: observation.parts().world,
++        cpu_seat: observation.parts().recipient,
++    };
++    let plan = SurvivalPlan {
++        control: ControlPlan {
++            intent: Intent {
++                movement,
++                manual: Some(crate::cpu::ManualIntent::Bomb),
++            },
++            hold_ticks: 1,
++            next_memory: UtilityMemory::new(key),
++        },
++        lease: None,
++        execution: Some(ExecutionCertificate::Plant(Box::new(certificate))),
++    };
++    authorize_lair_plant(observation, plan, ContactTopology::Disabled, work).is_some()
++}
++
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -75,0 +76,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) use contact_plant::audit_ordinary_authorization;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
+@@ -0,0 +1,229 @@
++use std::{cell::RefCell, collections::BTreeSet};
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, ObservedActor, experimental::audit_hard71_mob_defense_plant,
++        survival::WORK_ALLOWANCE,
++    },
++    game::{SeatId, Tick},
++    room::CpuDifficulty,
++};
++use serde_json::{Value, json};
++
++use super::{
++    live_cpu_evaluation::{FULL_ROUND_CAP, run_v71},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::{
++    cpu::{CpuPlanner, PlannedResultWitness, PumpReport},
++    roster_runtime::EvaluationOperation,
++};
++
++const BASES: [u64; 3] = [792, 807, 822];
++const MARKER: &str = "GRENADIERS_CPU_HARD71_MOB_PLANT_FEASIBILITY=";
++
++struct Active {
++    inspect: bool,
++    bases: Vec<Value>,
++    captured: BTreeSet<u64>,
++    operations: Vec<(Tick, EvaluationOperation)>,
++}
++
++thread_local! { static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) }; }
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.inspect)
++    }) {
++        planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++    } else {
++        planner.pump_for_test(usize::MAX)
++    }
++}
++
++pub(super) fn observe_operation(tick: Tick, operation: EvaluationOperation) {
++    ACTIVE.with(|active| {
++        if let Some(active) = active.borrow_mut().as_mut() {
++            active.operations.push((tick, operation));
++        }
++    });
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let observation = witness.basis.observation;
++    let parts = observation.parts();
++    if parts.recipient != SeatId::Two || !BASES.contains(&parts.tick.0) {
++        return;
++    }
++    let parent_remaining = WORK_ALLOWANCE.saturating_sub(witness.work_spent);
++    let audit = audit_hard71_mob_defense_plant(
++        observation,
++        witness.basis.hazard_memory,
++        witness.basis.settled_stop_tick,
++        parent_remaining,
++    );
++    let actors = parts.actors.iter().map(actor_value).collect::<Vec<_>>();
++    let mobs = observation
++        .respawn_lairs()
++        .map(|lairs| lairs.mobs())
++        .unwrap_or_default()
++        .iter()
++        .map(|mob| {
++            json!({
++                "id": mob.id.0,
++                "position": point(mob.position),
++                "heading": format!("{:?}", mob.heading),
++                "frozen": mob.frozen,
++            })
++        })
++        .collect::<Vec<_>>();
++    let bombs = match &parts.bombs {
++        BombKnowledge::Unavailable => json!("unavailable"),
++        BombKnowledge::Visible(bombs) => json!(
++            bombs
++                .iter()
++                .map(|bomb| json!({
++                    "id": bomb.id.0, "owner": bomb.owner.0,
++                    "cell": [bomb.cell.column, bomb.cell.row], "range": bomb.range,
++                    "trigger": format!("{:?}", bomb.trigger),
++                }))
++                .collect::<Vec<_>>()
++        ),
++    };
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let active = active.as_mut().expect("active Hard71 audit");
++        assert!(active.captured.insert(parts.tick.0));
++        active.bases.push(json!({
++            "basis": parts.tick.0,
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "workerWork": witness.work_spent,
++            "parentRemaining": parent_remaining,
++            "actualIntent": witness.plan.map(|plan| format!("{:?}", plan.control.intent)),
++            "actualHoldTicks": witness.plan.map(|plan| plan.control.hold_ticks),
++            "actualHasContact": witness.has_contact,
++            "actors": actors,
++            "mobs": mobs,
++            "bombs": bombs,
++            "audit": format!("{audit:?}"),
++        }));
++    });
++}
++
++fn actor_value(actor: &ObservedActor) -> Value {
++    match actor {
++        ObservedActor::Visible(actor) => json!({
++            "visibility": "visible", "id": actor.id.0,
++            "seat": format!("{:?}", actor.seat), "alive": actor.alive,
++            "position": point(actor.position), "heading": format!("{:?}", actor.heading),
++            "speed": format!("{:?}", actor.speed),
++            "equipment": format!("{:?}", actor.equipment),
++            "weapon": format!("{:?}", actor.weapon),
++            "damageGraceRemainingTicks": actor.damage_grace_remaining_ticks,
++            "voluntaryActionsFrozen": actor.voluntary_actions_frozen,
++        }),
++        ObservedActor::Hidden { id, seat, alive } => json!({
++            "visibility": "hidden", "id": id.0,
++            "seat": format!("{seat:?}"), "alive": alive,
++        }),
++    }
++}
++
++fn point(position: grenadiers_core::game::Position) -> Value {
++    json!({"x": position.x, "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row])})
++}
++
++#[test]
++#[ignore = "reporting-only Hard71 Map67 mob-defense plant feasibility"]
++fn selected_hard71_map67_mob_plant_feasibility() {
++    let (control, baseline) = capture(false);
++    let (observed, audit) = capture(true);
++    assert_round(&control);
++    assert_round(&observed);
++    assert_eq!(baseline.operations, audit.operations);
++    assert_eq!(
++        control.measurement.deterministic,
++        observed.measurement.deterministic
++    );
++    assert_eq!(
++        control.final_inspection.simulation,
++        observed.final_inspection.simulation
++    );
++    assert_eq!(
++        control.final_inspection.reports,
++        observed.final_inspection.reports
++    );
++    assert_eq!(audit.captured, BTreeSet::from(BASES));
++    println!(
++        "{MARKER}{}",
++        json!({
++            "bases": audit.bases,
++            "acceptedInputs": audit.operations.iter().filter_map(input_value)
++                .collect::<Vec<_>>(),
++            "native": observed.measurement.deterministic,
++            "scopeBoundary": "reporting-only audit after authentic worker result; no authority",
++        })
++    );
++}
++
++fn input_value((tick, operation): &(Tick, EvaluationOperation)) -> Option<Value> {
++    match operation {
++        EvaluationOperation::HumanAction { seat, action, .. } => Some(json!({
++            "tick": tick.0, "source": "human", "seat": format!("{seat:?}"),
++            "action": format!("{action:?}"),
++        })),
++        EvaluationOperation::CpuAction { seat, action, .. } => Some(json!({
++            "tick": tick.0, "source": "cpu", "seat": format!("{seat:?}"),
++            "action": format!("{action:?}"),
++        })),
++        EvaluationOperation::InputFence(_)
++        | EvaluationOperation::Settle { .. }
++        | EvaluationOperation::PublicationFlush => None,
++    }
++}
++
++fn capture(inspect: bool) -> (EpisodeEvidence, Active) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    inspect,
++                    bases: Vec::new(),
++                    captured: BTreeSet::new(),
++                    operations: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    let evidence = run_v71(case(), FULL_ROUND_CAP).expect("fixed Replay44 Hard71 episode");
++    let active = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    (evidence, active)
++}
++
++fn case() -> EvaluationCase {
++    EvaluationCase {
++        label: "hard71-map67-mob-plant-feasibility",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 67,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::BombRetreat,
++    }
++}
++
++fn assert_round(evidence: &EpisodeEvidence) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.profile_version, 71);
++    assert_eq!(report.round_result.as_deref(), Some("Winner(Two)"));
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(
++        report.queue.failed + report.queue.dropped + report.queue.outstanding,
++        0
++    );
++    assert!(report.queue.max_work <= WORK_ALLOWANCE);
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -30,0 +31 @@
++    hard71_mob_plant_feasibility_tests::pump as pump_for_audit,
+@@ -220 +221 @@
+-        merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
++        merge_planning(&mut planning, pump_for_audit(&planner));
+@@ -241,2 +242,2 @@
+-    merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
+-    let final_drain = planner.pump_for_test(usize::MAX);
++    merge_planning(&mut planning, pump_for_audit(&planner));
++    let final_drain = pump_for_audit(&planner);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -119,0 +120,4 @@
++        super::hard71_mob_plant_feasibility_tests::observe_operation(
++            shadow.runtime().lifecycle().tick(),
++            operation,
++        );
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -271,0 +272,2 @@
++mod hard71_mob_plant_feasibility_tests;
++#[cfg(test)]

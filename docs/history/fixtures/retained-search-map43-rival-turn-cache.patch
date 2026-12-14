@@ -1,0 +1,593 @@
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -312,0 +313 @@
++        cache,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -55,0 +56 @@
++mod rival_turn_guard_capture;
+@@ -158 +159 @@
+-pub use rival_turn_guard::{
++pub use rival_turn_guard_capture::{
+@@ -160 +161 @@
+-    RivalTurnGuardSummary, with_rival_turn_plant_guard,
++    RivalTurnGuardSummary, with_cached_rival_turn_plant_guard, with_rival_turn_plant_guard,
+--- a/core/src/cpu/experimental/rival_turn_guard.rs
++++ b/core/src/cpu/experimental/rival_turn_guard.rs
+@@ -1,2 +0,0 @@
+-use std::cell::RefCell;
+-
+@@ -4,3 +2,2 @@
+-use crate::game::{BlastKind, CellId, Direction, Position, Tick};
+-
+-use super::duel::DuelMotion;
++use crate::game::{BlastKind, Direction, Position, Tick};
++
+@@ -9,0 +7,4 @@
++use super::rival_turn_guard_capture::{
++    CacheMode, Rejection, RivalTurnGuardOrderOutcome, RivalTurnGuardOrderWitness,
++    RivalTurnGuardSample, begin_order, cache_mode, end_order, update,
++};
+@@ -16,97 +16,0 @@
+-const MAX_SAMPLES: usize = 16;
+-
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub enum RivalTurnGuardOrderOutcome {
+-    Completed {
+-        own_endpoint: Position,
+-    },
+-    Rejected {
+-        stage: &'static str,
+-        offset: u64,
+-        own_position: Position,
+-        own_alive: bool,
+-    },
+-    Error(NoPlan),
+-    Unclassified,
+-}
+-
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub struct RivalTurnGuardOrderWitness {
+-    pub order: &'static str,
+-    pub outcome: RivalTurnGuardOrderOutcome,
+-    pub work: u32,
+-    pub model_updates: u32,
+-}
+-
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub struct RivalTurnGuardSample {
+-    pub execution: Tick,
+-    pub own_position: Position,
+-    pub own_heading: Direction,
+-    pub rival_position: Position,
+-    pub rival_heading: Direction,
+-    pub own_root: Direction,
+-    pub own_end_offset: u8,
+-    pub original_refuge: Position,
+-    pub rival_root: Direction,
+-    pub rival_turn: Direction,
+-    pub rival_switch_offset: u8,
+-    pub rival_end_offset: u8,
+-    pub junction: CellId,
+-    pub modeled_residual: u16,
+-    pub work: u32,
+-    pub model_updates: u32,
+-    pub orders: [RivalTurnGuardOrderWitness; 2],
+-    pub vetoed: bool,
+-}
+-
+-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+-pub struct RivalTurnGuardSummary {
+-    pub attempted: u32,
+-    pub vetoed: u32,
+-    pub safe: u32,
+-    pub unsupported: u32,
+-    pub exhausted: u32,
+-    pub work: u64,
+-    pub samples: Vec<RivalTurnGuardSample>,
+-}
+-
+-#[derive(Default)]
+-struct State {
+-    summary: RivalTurnGuardSummary,
+-    proving: bool,
+-    rejection: Option<Rejection>,
+-}
+-
+-#[derive(Clone, Copy)]
+-struct Rejection {
+-    stage: &'static str,
+-    offset: u64,
+-    own_position: Position,
+-    own_alive: bool,
+-}
+-
+-thread_local! {
+-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+-}
+-
+-pub fn with_rival_turn_plant_guard<T>(operation: impl FnOnce() -> T) -> (T, RivalTurnGuardSummary) {
+-    struct Reset;
+-    impl Drop for Reset {
+-        fn drop(&mut self) {
+-            STATE.with(|state| *state.borrow_mut() = None);
+-        }
+-    }
+-    STATE.with(|state| {
+-        assert!(
+-            state.borrow_mut().replace(State::default()).is_none(),
+-            "rival-turn plant guard cannot nest"
+-        );
+-    });
+-    let reset = Reset;
+-    let result = operation();
+-    let summary = STATE.with(|state| state.borrow_mut().take().unwrap().summary);
+-    drop(reset);
+-    (result, summary)
+-}
+-
+@@ -122,0 +27 @@
++    cache: &mut ScenarioCache,
+@@ -159 +63,0 @@
+-    let mut cache = ScenarioCache::default();
+@@ -161,9 +65,2 @@
+-    let mut orders = Vec::with_capacity(2);
+-    for (name, order) in [
+-        ("ownFirst", MovementOrder::OwnFirst),
+-        ("rivalFirst", MovementOrder::RivalFirst),
+-    ] {
+-        let before_work = proof_work.spent();
+-        let before_updates = proof.model_updates;
+-        begin_order();
+-        let result = rollout_branch(
++    let orders = if cache_mode() == Some(CacheMode::Shared) {
++        prove_orders(
+@@ -175 +71,0 @@
+-            RivalProgram::Bend(derived.bend),
+@@ -177,4 +73,3 @@
+-            order,
+-            false,
+-            goal.target,
+-            &mut cache,
++            goal,
++            derived.bend,
++            cache,
+@@ -183,10 +78,18 @@
+-        );
+-        let rejection = end_order();
+-        orders.push(RivalTurnGuardOrderWitness {
+-            order: name,
+-            outcome: classify(result, rejection),
+-            work: proof_work.spent().saturating_sub(before_work),
+-            model_updates: proof.model_updates.saturating_sub(before_updates),
+-        });
+-    }
+-    let [first, second]: [RivalTurnGuardOrderWitness; 2] = orders.try_into().unwrap();
++        )
++    } else {
++        let mut fresh = ScenarioCache::default();
++        prove_orders(
++            observation,
++            scene,
++            empty,
++            execution,
++            own_program,
++            retreat,
++            goal,
++            derived.bend,
++            &mut fresh,
++            &mut proof_work,
++            &mut proof,
++        )
++    };
++    let [first, second] = orders;
+@@ -215,22 +118,20 @@
+-        if summary.samples.len() < MAX_SAMPLES {
+-            summary.samples.push(RivalTurnGuardSample {
+-                execution,
+-                own_position: scene.own.position,
+-                own_heading: scene.own.heading,
+-                rival_position: scene.rival.position,
+-                rival_heading: scene.rival.heading,
+-                own_root: own.root,
+-                own_end_offset: own.end_offset,
+-                original_refuge: refuge,
+-                rival_root: derived.bend.root,
+-                rival_turn: derived.bend.turn,
+-                rival_switch_offset: derived.bend.switch_offset,
+-                rival_end_offset: derived.bend.end_offset,
+-                junction: derived.junction,
+-                modeled_residual: derived.modeled_residual,
+-                work: spent,
+-                model_updates: proof.model_updates,
+-                orders: [first, second],
+-                vetoed,
+-            });
+-        }
++        summary.push_sample(RivalTurnGuardSample {
++            execution,
++            own_position: scene.own.position,
++            own_heading: scene.own.heading,
++            rival_position: scene.rival.position,
++            rival_heading: scene.rival.heading,
++            own_root: own.root,
++            own_end_offset: own.end_offset,
++            original_refuge: refuge,
++            rival_root: derived.bend.root,
++            rival_turn: derived.bend.turn,
++            rival_switch_offset: derived.bend.switch_offset,
++            rival_end_offset: derived.bend.end_offset,
++            junction: derived.junction,
++            modeled_residual: derived.modeled_residual,
++            work: spent,
++            model_updates: proof.model_updates,
++            orders: [first, second],
++            vetoed,
++        });
+@@ -238,0 +140,48 @@
++}
++
++#[allow(clippy::too_many_arguments)]
++fn prove_orders(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution: Tick,
++    own_program: OwnProgram,
++    retreat: Direction,
++    goal: StrategicGoal,
++    bend: BendProgram,
++    cache: &mut ScenarioCache,
++    proof_work: &mut WorkBudget,
++    proof: &mut Diagnostics,
++) -> [RivalTurnGuardOrderWitness; 2] {
++    let mut orders = Vec::with_capacity(2);
++    for (name, order) in [
++        ("ownFirst", MovementOrder::OwnFirst),
++        ("rivalFirst", MovementOrder::RivalFirst),
++    ] {
++        let before_work = proof_work.spent();
++        let before_updates = proof.model_updates;
++        begin_order();
++        let result = rollout_branch(
++            observation,
++            scene,
++            empty,
++            execution,
++            own_program,
++            RivalProgram::Bend(bend),
++            retreat,
++            order,
++            false,
++            goal.target,
++            cache,
++            proof_work,
++            proof,
++        );
++        let rejection = end_order();
++        orders.push(RivalTurnGuardOrderWitness {
++            order: name,
++            outcome: classify(result, rejection),
++            work: proof_work.spent().saturating_sub(before_work),
++            model_updates: proof.model_updates.saturating_sub(before_updates),
++        });
++    }
++    orders.try_into().unwrap()
+@@ -247 +196 @@
+-    if !STATE.with(|state| state.borrow().is_some())
++    if cache_mode().is_none()
+@@ -315,37 +263,0 @@
+-}
+-
+-fn begin_order() {
+-    STATE.with(|state| {
+-        let mut state = state.borrow_mut();
+-        let state = state.as_mut().unwrap();
+-        state.proving = true;
+-        state.rejection = None;
+-    });
+-}
+-
+-fn end_order() -> Option<Rejection> {
+-    STATE.with(|state| {
+-        let mut state = state.borrow_mut();
+-        let state = state.as_mut().unwrap();
+-        state.proving = false;
+-        state.rejection.take()
+-    })
+-}
+-
+-pub(super) fn record_rejection(stage: &'static str, offset: u64, duel: &DuelMotion) -> bool {
+-    STATE.with(|state| {
+-        let mut state = state.borrow_mut();
+-        let Some(state) = state.as_mut() else {
+-            return false;
+-        };
+-        if !state.proving || state.rejection.is_some() {
+-            return false;
+-        }
+-        state.rejection = Some(Rejection {
+-            stage,
+-            offset,
+-            own_position: duel.own.position,
+-            own_alive: duel.own_alive,
+-        });
+-        true
+-    })
+@@ -382,8 +293,0 @@
+-
+-fn update(operation: impl FnOnce(&mut RivalTurnGuardSummary)) {
+-    STATE.with(|state| {
+-        if let Some(state) = state.borrow_mut().as_mut() {
+-            operation(&mut state.summary);
+-        }
+-    });
+-}
+--- /dev/null
++++ b/core/src/cpu/experimental/rival_turn_guard_capture.rs
+@@ -0,0 +1,184 @@
++use std::cell::RefCell;
++
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::NoPlan;
++use super::duel::DuelMotion;
++
++const MAX_SAMPLES: usize = 16;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RivalTurnGuardOrderOutcome {
++    Completed {
++        own_endpoint: Position,
++    },
++    Rejected {
++        stage: &'static str,
++        offset: u64,
++        own_position: Position,
++        own_alive: bool,
++    },
++    Error(NoPlan),
++    Unclassified,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnGuardOrderWitness {
++    pub order: &'static str,
++    pub outcome: RivalTurnGuardOrderOutcome,
++    pub work: u32,
++    pub model_updates: u32,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalTurnGuardSample {
++    pub execution: Tick,
++    pub own_position: Position,
++    pub own_heading: Direction,
++    pub rival_position: Position,
++    pub rival_heading: Direction,
++    pub own_root: Direction,
++    pub own_end_offset: u8,
++    pub original_refuge: Position,
++    pub rival_root: Direction,
++    pub rival_turn: Direction,
++    pub rival_switch_offset: u8,
++    pub rival_end_offset: u8,
++    pub junction: CellId,
++    pub modeled_residual: u16,
++    pub work: u32,
++    pub model_updates: u32,
++    pub orders: [RivalTurnGuardOrderWitness; 2],
++    pub vetoed: bool,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct RivalTurnGuardSummary {
++    pub attempted: u32,
++    pub vetoed: u32,
++    pub safe: u32,
++    pub unsupported: u32,
++    pub exhausted: u32,
++    pub work: u64,
++    pub samples: Vec<RivalTurnGuardSample>,
++}
++
++impl RivalTurnGuardSummary {
++    pub(super) fn push_sample(&mut self, sample: RivalTurnGuardSample) {
++        if self.samples.len() < MAX_SAMPLES {
++            self.samples.push(sample);
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum CacheMode {
++    Fresh,
++    Shared,
++}
++
++struct State {
++    mode: CacheMode,
++    summary: RivalTurnGuardSummary,
++    proving: bool,
++    rejection: Option<Rejection>,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Rejection {
++    pub(super) stage: &'static str,
++    pub(super) offset: u64,
++    pub(super) own_position: Position,
++    pub(super) own_alive: bool,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++pub fn with_rival_turn_plant_guard<T>(operation: impl FnOnce() -> T) -> (T, RivalTurnGuardSummary) {
++    with_mode(CacheMode::Fresh, operation)
++}
++
++pub fn with_cached_rival_turn_plant_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, RivalTurnGuardSummary) {
++    with_mode(CacheMode::Shared, operation)
++}
++
++fn with_mode<T>(mode: CacheMode, operation: impl FnOnce() -> T) -> (T, RivalTurnGuardSummary) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            STATE.with(|state| *state.borrow_mut() = None);
++        }
++    }
++    STATE.with(|state| {
++        assert!(
++            state
++                .borrow_mut()
++                .replace(State {
++                    mode,
++                    summary: RivalTurnGuardSummary::default(),
++                    proving: false,
++                    rejection: None,
++                })
++                .is_none(),
++            "rival-turn plant guard cannot nest"
++        );
++    });
++    let reset = Reset;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow_mut().take().unwrap().summary);
++    drop(reset);
++    (result, summary)
++}
++
++pub(super) fn cache_mode() -> Option<CacheMode> {
++    STATE.with(|state| state.borrow().as_ref().map(|state| state.mode))
++}
++
++pub(super) fn begin_order() {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.proving = true;
++        state.rejection = None;
++    });
++}
++
++pub(super) fn end_order() -> Option<Rejection> {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().unwrap();
++        state.proving = false;
++        state.rejection.take()
++    })
++}
++
++pub(super) fn record_rejection(stage: &'static str, offset: u64, duel: &DuelMotion) -> bool {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return false;
++        };
++        if !state.proving || state.rejection.is_some() {
++            return false;
++        }
++        state.rejection = Some(Rejection {
++            stage,
++            offset,
++            own_position: duel.own.position,
++            own_alive: duel.own_alive,
++        });
++        true
++    })
++}
++
++pub(super) fn update(operation: impl FnOnce(&mut RivalTurnGuardSummary)) {
++    STATE.with(|state| {
++        if let Some(state) = state.borrow_mut().as_mut() {
++            operation(&mut state.summary);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -273 +273 @@
+-        || super::rival_turn_guard::record_rejection(stage, offset, duel)
++        || super::rival_turn_guard_capture::record_rejection(stage, offset, duel)
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map43_rival_turn_guard_tests.rs
+@@ -3 +3,2 @@
+-        NoPlan, RivalTurnGuardOrderOutcome, RivalTurnGuardSummary, with_rival_turn_plant_guard,
++        NoPlan, RivalTurnGuardOrderOutcome, RivalTurnGuardSummary,
++        with_cached_rival_turn_plant_guard, with_rival_turn_plant_guard,
+@@ -51 +52 @@
+-        assert_eq!(compare(frozen, 101), compare(frozen, 211));
++        assert_eq!(compare(frozen, 101, false), compare(frozen, 211, false));
+@@ -55 +56,9 @@
+-fn compare(frozen: Case, seed: u8) -> (String, String, u64) {
++#[test]
++#[ignore = "opt-in rival turn plant guard with shared scenario forecasts"]
++fn selected_cached_rival_turn_plant_guard_native() {
++    for frozen in CASES {
++        assert_eq!(compare(frozen, 101, true), compare(frozen, 211, true));
++    }
++}
++
++fn compare(frozen: Case, seed: u8, cached: bool) -> (String, String, u64) {
+@@ -67 +76,6 @@
+-    let (trial, summary) = with_rival_turn_plant_guard(|| capture_league_case(case, Arm::Guarded));
++    let play = || capture_league_case(case, Arm::Guarded);
++    let (trial, summary) = if cached {
++        with_cached_rival_turn_plant_guard(play)
++    } else {
++        with_rival_turn_plant_guard(play)
++    };
+@@ -77,0 +92 @@
++        "cached": cached,
+@@ -98 +113,5 @@
+-        assert_exhaustion_case(&trial, &summary, divergence);
++        if cached {
++            assert_cached_case(&trial, &summary, divergence);
++        } else {
++            assert_exhaustion_case(&trial, &summary, divergence);
++        }
+@@ -109,0 +129,38 @@
++}
++
++fn assert_cached_case(trial: &Captured, summary: &RivalTurnGuardSummary, divergence: Value) {
++    assert_eq!(summary.attempted, 4);
++    assert_eq!(summary.vetoed, 4);
++    assert_eq!(summary.exhausted + summary.safe + summary.unsupported, 0);
++    assert_eq!(summary.work, 32_544);
++    let times = summary
++        .samples
++        .iter()
++        .map(|sample| sample.execution)
++        .collect::<Vec<_>>();
++    assert_eq!(times, [Tick(4_060), Tick(4_066), Tick(4_069), Tick(4_072)]);
++    assert!(summary.samples.iter().all(|sample| sample.vetoed));
++    let last = &summary.samples[3];
++    assert!(last.orders.iter().all(|branch| matches!(
++        branch.outcome,
++        RivalTurnGuardOrderOutcome::Rejected {
++            offset: 180,
++            own_alive: false,
++            ..
++        }
++    )));
++    assert_eq!(divergence["firstAdmittedInput"], 4_059);
++    assert_eq!(divergence["firstPhysicalStep"], 4_060);
++    assert_eq!(trial.report.physical_subset_fingerprint, "0e92af3ed1f7fda9");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.report.running_updates, 4_096);
++    let terminal = projection::terminal(trial);
++    assert_eq!(terminal["deathTick"], 4_276);
++    let events = terminal["final"]["events"].as_array().unwrap();
++    let bomb = &events
++        .iter()
++        .find(|event| event["kind"] == "bombDetonated")
++        .unwrap()["bomb"];
++    assert_eq!(bomb["owner"], 2);
++    assert_eq!(bomb["cell"], json!([9, 9]));
++    assert_eq!(bomb["placedAt"], 4_096);

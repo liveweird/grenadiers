@@ -1,0 +1,181 @@
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -65,0 +66 @@
++        contact_rejection: None,
+@@ -73,10 +74,13 @@
+-    let result = certify(
+-        observation,
+-        history,
+-        settled_stop_tick,
+-        south_legs,
+-        start_count,
+-        terminal_padding,
+-        &mut attempt,
+-        &mut extra,
+-    );
++    let (result, contact_rejection) = super::route_contact_rejection_audit::capture(|| {
++        certify(
++            observation,
++            history,
++            settled_stop_tick,
++            south_legs,
++            start_count,
++            terminal_padding,
++            &mut attempt,
++            &mut extra,
++        )
++    });
++    attempt.contact_rejection = contact_rejection;
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -22,0 +23 @@
++    pub contact_rejection: Option<super::super::LairContactRouteRejectionFrame>,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -30,0 +31 @@
++pub(crate) mod route_contact_rejection_audit;
+@@ -60,0 +62,3 @@
++};
++pub use route_contact_rejection_audit::{
++    LairContactRouteRejectionFrame, LairContactRouteRejectionPhase,
+--- /dev/null
++++ b/core/src/cpu/experimental/route_contact_rejection_audit.rs
+@@ -0,0 +1,60 @@
++use std::cell::RefCell;
++
++use crate::game::{Position, Tick};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LairContactRouteRejectionPhase {
++    StationaryBeforeMove,
++    Motion,
++    TerminalStationary,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct LairContactRouteRejectionFrame {
++    pub first_update: Tick,
++    pub tick: Tick,
++    pub phase: LairContactRouteRejectionPhase,
++    pub from: Position,
++    pub to: Position,
++}
++
++struct Capture {
++    first: Option<LairContactRouteRejectionFrame>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Capture>> = const { RefCell::new(None) };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub(super) fn capture<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<LairContactRouteRejectionFrame>) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        assert!(active.is_none(), "route rejection capture cannot be nested");
++        *active = Some(Capture { first: None });
++    });
++    let scope = Scope;
++    let value = operation();
++    let frame = ACTIVE.with(|active| active.borrow_mut().take().expect("active capture").first);
++    drop(scope);
++    (value, frame)
++}
++
++pub(crate) fn record(frame: LairContactRouteRejectionFrame) {
++    ACTIVE.with(|active| {
++        if let Some(capture) = active.borrow_mut().as_mut()
++            && capture.first.is_none()
++        {
++            capture.first = Some(frame);
++        }
++    });
++}
+--- a/core/src/cpu/lair_contact_lease.rs
++++ b/core/src/cpu/lair_contact_lease.rs
+@@ -64,0 +65,10 @@
++                        #[cfg(feature = "cpu-experiments")]
++                        crate::cpu::experimental::route_contact_rejection_audit::record(
++                            crate::cpu::experimental::LairContactRouteRejectionFrame {
++                                first_update: Tick(first),
++                                tick: end,
++                                phase: crate::cpu::experimental::LairContactRouteRejectionPhase::StationaryBeforeMove,
++                                from: previous,
++                                to: current,
++                            },
++                        );
+@@ -70,0 +81,11 @@
++                        #[cfg(feature = "cpu-experiments")]
++                        crate::cpu::experimental::route_contact_rejection_audit::record(
++                            crate::cpu::experimental::LairContactRouteRejectionFrame {
++                                first_update: Tick(first),
++                                tick,
++                                phase:
++                                    crate::cpu::experimental::LairContactRouteRejectionPhase::Motion,
++                                from: previous,
++                                to: current,
++                            },
++                        );
+@@ -80,0 +102,10 @@
++                #[cfg(feature = "cpu-experiments")]
++                crate::cpu::experimental::route_contact_rejection_audit::record(
++                    crate::cpu::experimental::LairContactRouteRejectionFrame {
++                        first_update: Tick(first),
++                        tick: end,
++                        phase: crate::cpu::experimental::LairContactRouteRejectionPhase::TerminalStationary,
++                        from: previous,
++                        to: previous,
++                    },
++                );
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
+@@ -121,0 +122,7 @@
++            "contactRejection": attempt.contact_rejection.as_ref().map(|frame| json!({
++                "firstUpdate": frame.first_update.0,
++                "tick": frame.tick.0,
++                "phase": format!("{:?}", frame.phase),
++                "from": [frame.from.x, frame.from.y],
++                "to": [frame.to.x, frame.to.y],
++            })),
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -3 +3,2 @@
+-        Hard70ProtectedEgressSummary, with_hard70_protected_egress,
++        FiniteRouteStage, Hard70ProtectedEgressSummary, Hard70ProtectedRouteWitnessFailure,
++        Hard70ProtectedRouteWitnessSummary, with_hard70_protected_egress,
+@@ -44,0 +46 @@
++            assert_contact_refusal(&route, &attempted, &pulse_projection);
+@@ -92,0 +95 @@
++            assert_contact_refusal(&route, &attempted, &baseline);
+@@ -107,0 +111 @@
++            "controlRouteWitness": protected_route_trial::route_value(&full_route),
+@@ -111,0 +116,19 @@
++}
++
++fn assert_contact_refusal(
++    route: &Hard70ProtectedRouteWitnessSummary,
++    attempted: &Active,
++    control: &Active,
++) {
++    assert_eq!(route.selected, 0);
++    let [attempt] = route.attempts.as_slice() else {
++        panic!("expected one typed turn attempt");
++    };
++    assert!(matches!(
++        attempt.failure,
++        Some(Hard70ProtectedRouteWitnessFailure::Certification(failure))
++            if failure.stage == FiniteRouteStage::MobContact
++    ));
++    assert!(attempt.contact_rejection.is_some());
++    assert_eq!(attempted.actions, control.actions);
++    assert_eq!(attempted.terminal, control.terminal);

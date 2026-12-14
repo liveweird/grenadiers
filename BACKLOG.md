@@ -97,8 +97,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     two routes beyond Heart expiry. The [native route trial](docs/history/cpu-current-mob-protected-route-2026-12-14.md)
     executes two East moves and resumes ordinary planning, then dies to the
     same pursuing mobs 20 updates after the control. Both South continuations
-    fail the full start-window contact proof. Check whether a shorter valid
-    admission window changes that result.
+    fail the full start-window contact proof. The [contact limits audit](docs/history/cpu-current-mob-contact-boundaries-2026-12-14.md)
+    rules out the unaligned South routes and all 48 checked late
+    renewals, including the earliest possible starts. The first failing
+    motion at update 1763 still exposes the bot to contact along the open
+    corridor. Shortening the East hold before turning South admits two
+    native routes with a single possible start and delays elimination by
+    up to 139 updates. Wider windows still fail. Keep the route experimental
+    and prioritize earlier defensive opportunities.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one

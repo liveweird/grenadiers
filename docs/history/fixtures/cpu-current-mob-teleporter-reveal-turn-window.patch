@@ -1,0 +1,200 @@
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -18 +18 @@
+-    with_hard70_protected_turn_route_witness,
++    with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
+@@ -20 +20 @@
+-use scope::{record, south_legs};
++use scope::{record, shape};
+@@ -23 +23 @@
+-    south_legs(seat, basis).is_some()
++    shape(seat, basis).is_some()
+@@ -56 +56 @@
+-    let Some(south_legs) = south_legs(parts.recipient, parts.tick) else {
++    let Some((south_legs, start_count)) = shape(parts.recipient, parts.tick) else {
+@@ -58,0 +59 @@
++    let terminal_padding = if south_legs < 3 { 7 - start_count } else { 0 };
+@@ -62,0 +64,2 @@
++        start_count,
++        terminal_padding,
+@@ -74,0 +78,2 @@
++        start_count,
++        terminal_padding,
+@@ -108,0 +114,2 @@
++    start_count: u8,
++    terminal_padding: u8,
+@@ -151 +158 @@
+-        .checked_add(8)
++        .checked_add(1 + u64::from(start_count))
+@@ -171 +178,3 @@
+-        steps.push(RouteStep::Wait { updates: 1 });
++        steps.push(RouteStep::Wait {
++            updates: 1 + u16::from(terminal_padding),
++        });
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -20,0 +21,2 @@
++    pub start_count: u8,
++    pub terminal_padding: u8,
+@@ -38,0 +41 @@
++    start_count: u8,
+@@ -59 +62 @@
+-    with_shape(seat, basis, 0, operation)
++    with_shape(seat, basis, 0, 7, operation)
+@@ -72 +75,19 @@
+-    with_shape(seat, basis, south_legs, operation)
++    with_shape(seat, basis, south_legs, 7, operation)
++}
++
++pub fn with_hard70_protected_turn_window_witness<T>(
++    seat: SeatId,
++    basis: Tick,
++    south_legs: u8,
++    start_count: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    assert!(
++        matches!(south_legs, 2 | 3),
++        "turn window needs two or three south legs"
++    );
++    assert!(
++        matches!(start_count, 1 | 3),
++        "turn window needs one or three starts"
++    );
++    with_shape(seat, basis, south_legs, start_count, operation)
+@@ -78,0 +100 @@
++    start_count: u8,
+@@ -90,0 +113 @@
++            start_count,
+@@ -101 +124 @@
+-pub(super) fn south_legs(seat: SeatId, basis: Tick) -> Option<u8> {
++pub(super) fn shape(seat: SeatId, basis: Tick) -> Option<(u8, u8)> {
+@@ -107 +130 @@
+-            .map(|active| active.south_legs)
++            .map(|active| (active.south_legs, active.start_count))
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -55 +55 @@
+-    with_hard70_protected_turn_route_witness,
++    with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
+@@ -115,0 +116,2 @@
++            "startCount": attempt.start_count,
++            "terminalPadding": attempt.terminal_padding,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -3,2 +3,3 @@
+-        with_hard70_protected_egress, with_hard70_protected_route_witness,
+-        with_hard70_protected_turn_route_witness,
++        Hard70ProtectedEgressSummary, with_hard70_protected_egress,
++        with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
++        with_hard70_protected_turn_window_witness,
+@@ -11 +12,2 @@
+-    assert_faithful_replay, capture, eliminated_at, projection_value, protected_route_trial,
++    Active, EpisodeEvidence, assert_faithful_replay, capture, eliminated_at, projection_value,
++    protected_route_trial,
+@@ -36,20 +38,5 @@
+-            let (((evidence, attempted), _), route) =
+-                with_hard70_protected_turn_route_witness(SeatId::Four, BASIS, south_legs, || {
+-                    with_hard70_protected_egress(Some(SeatId::Four), || capture(LAST, false))
+-                });
+-            assert_faithful_replay(&evidence);
+-            assert_eq!(route.attempted, 1, "missing common route basis");
+-            let common_prefix = |steps: &[serde_json::Value]| {
+-                steps
+-                    .iter()
+-                    .take_while(|step| {
+-                        step["preOperationLifecycleTick"]
+-                            .as_u64()
+-                            .is_some_and(|tick| tick < BASIS.0)
+-                    })
+-                    .cloned()
+-                    .collect::<Vec<_>>()
+-            };
+-            assert_eq!(
+-                common_prefix(&attempted.actions),
+-                common_prefix(&baseline.actions)
++            let (((evidence, attempted), _), route) = with_hard70_protected_turn_route_witness(
++                SeatId::Four,
++                BASIS,
++                south_legs,
++                pulse_capture,
+@@ -56,0 +44 @@
++            verify_comparable(&evidence, &attempted, &baseline, route.attempted);
+@@ -78,0 +67,75 @@
++
++#[test]
++#[ignore = "opt-in protected turn comparison within earlier owner admission windows"]
++fn selected_current_mob_map29_protected_turn_window_trials() {
++    let (((pulses, baseline), _), full_route) =
++        with_hard70_protected_turn_route_witness(SeatId::Four, BASIS, 2, pulse_capture);
++    assert_faithful_replay(&pulses);
++    assert_eq!(eliminated_at(&baseline), Some(1_744));
++    assert_eq!(full_route.selected, 0);
++
++    let candidates: Vec<_> = [2, 3]
++        .into_iter()
++        .flat_map(|south_legs| {
++            [1, 3]
++                .into_iter()
++                .map(move |start_count| (south_legs, start_count))
++        })
++        .map(|(south_legs, start_count)| {
++            let (((evidence, attempted), _), route) = with_hard70_protected_turn_window_witness(
++                SeatId::Four,
++                BASIS,
++                south_legs,
++                start_count,
++                pulse_capture,
++            );
++            verify_comparable(&evidence, &attempted, &baseline, route.attempted);
++            json!({
++                "southLegs": south_legs,
++                "firstUpdateCount": start_count,
++                "routeWitness": protected_route_trial::route_value(&route),
++                "changedAcceptedInputs": attempted.actions != baseline.actions,
++                "changedTerminal": attempted.terminal != baseline.terminal,
++                "projection": projection_value(attempted, evidence),
++            })
++        })
++        .collect();
++
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_MAP29_PROTECTED_TURN_WINDOW={}",
++        json!({
++            "control": projection_value(baseline, pulses),
++            "candidates": candidates,
++            "scopeBoundary": "test-only strict paid route and ordinary owner admission",
++        })
++    );
++}
++
++fn pulse_capture() -> ((EpisodeEvidence, Active), Hard70ProtectedEgressSummary) {
++    with_hard70_protected_egress(Some(SeatId::Four), || capture(LAST, false))
++}
++
++fn verify_comparable(
++    evidence: &EpisodeEvidence,
++    attempted: &Active,
++    baseline: &Active,
++    attempts: u64,
++) {
++    assert_faithful_replay(evidence);
++    assert_eq!(attempts, 1, "missing common route basis");
++    let common_prefix = |steps: &[serde_json::Value]| {
++        steps
++            .iter()
++            .take_while(|step| {
++                step["preOperationLifecycleTick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick < BASIS.0)
++            })
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(
++        common_prefix(&attempted.actions),
++        common_prefix(&baseline.actions)
++    );
++}

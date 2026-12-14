@@ -1,0 +1,593 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/map67_east_setup.rs
+@@ -0,0 +1,262 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::routing::{PulseRequest, RouteMode, certify_lair_pulse, pit_clear};
++use crate::cpu::survival::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin};
++use crate::cpu::{MovementIntent, Observation, ObservedActor, WorkBudget};
++use crate::game::{Direction, Position, SeatId, Tick};
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Map67EastSetupAttempt {
++    pub hold: u8,
++    pub result: String,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Map67EastSetupWitness {
++    pub basis: Option<Tick>,
++    pub initial_spent: Option<u32>,
++    pub initial_remaining: Option<u32>,
++    pub attempts: Vec<Map67EastSetupAttempt>,
++    pub selected_hold: Option<u8>,
++    pub final_spent: Option<u32>,
++    pub final_remaining: Option<u32>,
++}
++
++#[derive(Clone, Copy)]
++struct Trial {
++    seat: SeatId,
++    basis: Tick,
++    maximum_hold: u8,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<(Trial, Map67EastSetupWitness)>> = const { RefCell::new(None) };
++}
++
++struct Scope;
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub fn with_map67_east_setup<T>(
++    seat: SeatId,
++    basis: Tick,
++    maximum_hold: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Map67EastSetupWitness) {
++    assert!((1..=12).contains(&maximum_hold));
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace((
++                    Trial {
++                        seat,
++                        basis,
++                        maximum_hold,
++                    },
++                    Map67EastSetupWitness::default(),
++                ))
++                .is_none(),
++            "Map67 East setup scope cannot be nested"
++        );
++    });
++    let scope = Scope;
++    let value = operation();
++    let (_, witness) = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope"));
++    drop(scope);
++    (value, witness)
++}
++
++pub(crate) fn try_map67_east_setup(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    settled_stop_tick: Tick,
++    origin: Option<&PlantEscapeOrigin>,
++    mut plan: LairSurvivalPlan,
++    work: &mut WorkBudget,
++) -> LairSurvivalPlan {
++    let parts = observation.parts();
++    let trial = ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .map(|(trial, _)| *trial)
++            .filter(|trial| trial.seat == parts.recipient && trial.basis == parts.tick)
++    });
++    let Some(trial) = trial else { return plan };
++    begin(parts.tick, *work);
++    if origin.is_some()
++        || parts.rules.version != 10
++        || plan.survival.execution.is_some()
++        || plan.survival.control.intent.manual.is_some()
++        || !observation
++            .respawn_lairs()
++            .is_some_and(|lairs| !lairs.mobs().is_empty())
++    {
++        record(0, "unsupported public basis", work.spent(), work.spent());
++        finish(*work, None);
++        return plan;
++    }
++    let actor = parts.actors.iter().find_map(|candidate| match candidate {
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient && actor.alive => {
++            Some(actor.position)
++        }
++        _ => None,
++    });
++    let Some(actor) = actor else {
++        record(
++            0,
++            "recipient not publicly alive",
++            work.spent(),
++            work.spent(),
++        );
++        finish(*work, None);
++        return plan;
++    };
++    let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
++        record(0, "start window overflow", work.spent(), work.spent());
++        finish(*work, None);
++        return plan;
++    };
++    let hazards_before = work.spent();
++    let Ok(hazards) = forecast(observation, history, None, ForecastLimits::default(), work) else {
++        record(0, "forecast rejected", hazards_before, work.spent());
++        finish(*work, None);
++        return plan;
++    };
++    for hold in (1..=trial.maximum_hold).rev() {
++        let before = work.spent();
++        let until = end + u64::from(hold) + 9;
++        let request = PulseRequest {
++            movement: MovementIntent::Direction(Direction::East),
++            hold_ticks: hold,
++            start_window: TickWindow {
++                start: Tick(parts.tick.0 + 1),
++                end: Tick(end),
++            },
++            stopped_safe_until: Tick(until),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick,
++        };
++        let (lease, contact) = match certify_lair_pulse(observation, &hazards, request, work) {
++            Ok(proof) => proof,
++            Err(failure) => {
++                record(hold, &format!("pulse {failure:?}"), before, work.spent());
++                continue;
++            }
++        };
++        if !pit_clear(observation, &lease, work).unwrap_or(false) {
++            record(hold, "pit rejected", before, work.spent());
++            continue;
++        }
++        let endpoint = lease.pose_after(hold);
++        let rival_work = u32::try_from(parts.actors.len().saturating_mul(8)).unwrap_or(u32::MAX);
++        if work.try_take(rival_work).is_err() {
++            record(hold, "rival work exhausted", before, work.spent());
++            continue;
++        }
++        if !visible_rivals_allow_bounds(observation, actor, endpoint) {
++            record(hold, "rival clipped", before, work.spent());
++            continue;
++        }
++        if endpoint.min().x <= actor.x {
++            record(hold, "no East progress", before, work.spent());
++            continue;
++        }
++        record(hold, "certified", before, work.spent());
++        plan.survival.control.intent.movement = MovementIntent::Direction(Direction::East);
++        plan.survival.control.hold_ticks = hold;
++        plan.survival.lease = Some(lease);
++        plan.contact = Some(contact);
++        finish(*work, Some(hold));
++        return plan;
++    }
++    finish(*work, None);
++    plan
++}
++
++fn visible_rivals_allow_bounds(
++    observation: &Observation,
++    start: Position,
++    bounds: crate::cpu::routing::PoseBounds,
++) -> bool {
++    [bounds.min(), bounds.max()]
++        .into_iter()
++        .all(|end| visible_rivals_allow_segment(observation, start, end))
++}
++
++fn visible_rivals_allow_segment(observation: &Observation, start: Position, end: Position) -> bool {
++    let requested = end.x - start.x;
++    if requested < 0 || end.y != start.y {
++        return false;
++    }
++    let obstacles = observation
++        .parts()
++        .actors
++        .iter()
++        .filter_map(|candidate| match candidate {
++            ObservedActor::Visible(rival)
++                if rival.alive && rival.seat != observation.parts().recipient =>
++            {
++                Some(crate::game::player_collision::PlayerObstacle::stationary(
++                    rival.seat,
++                    rival.position,
++                ))
++            }
++            _ => None,
++        })
++        .collect::<Vec<_>>();
++    crate::game::player_collision::clip_player_segment(
++        observation.parts().recipient,
++        start,
++        Direction::East,
++        requested,
++        &obstacles,
++    )
++    .distance
++        == requested
++}
++
++fn begin(basis: Tick, work: WorkBudget) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let witness = &mut active.as_mut().expect("active scope").1;
++        witness.basis = Some(basis);
++        witness.initial_spent = Some(work.spent());
++        witness.initial_remaining = Some(work.remaining());
++    });
++}
++
++fn record(hold: u8, result: &str, work_before: u32, work_after: u32) {
++    ACTIVE.with(|active| {
++        active
++            .borrow_mut()
++            .as_mut()
++            .expect("active scope")
++            .1
++            .attempts
++            .push(Map67EastSetupAttempt {
++                hold,
++                result: result.to_owned(),
++                work_before,
++                work_after,
++            });
++    });
++}
++
++fn finish(work: WorkBudget, selected_hold: Option<u8>) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let witness = &mut active.as_mut().expect("active scope").1;
++        witness.selected_hold = selected_hold;
++        witness.final_spent = Some(work.spent());
++        witness.final_remaining = Some(work.remaining());
++    });
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -16,0 +17 @@
++mod map67_east_setup;
+@@ -40,0 +42,2 @@
++pub(crate) use map67_east_setup::try_map67_east_setup;
++pub use map67_east_setup::{Map67EastSetupAttempt, Map67EastSetupWitness, with_map67_east_setup};
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -118 +118 @@
+-        super::mob_graph_egress::prefer_graph_egress(
++        let plan = super::mob_graph_egress::prefer_graph_egress(
+@@ -126 +126,11 @@
+-        )
++        );
++        #[cfg(feature = "cpu-experiments")]
++        let plan = crate::cpu::experimental::try_map67_east_setup(
++            observation,
++            history,
++            settled_stop_tick,
++            origin,
++            plan,
++            work,
++        );
++        plan
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -31 +30,0 @@
+-    hard71_mob_plant_feasibility_tests::pump as pump_for_audit,
+@@ -37,0 +37 @@
++    map67_east_setup_tests::pump as pump_for_audit,
+@@ -225,0 +226 @@
++        super::map67_east_setup_tests::observe_post_step(&driver);
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -123,0 +124,4 @@
++        super::map67_east_setup_tests::observe_operation(
++            shadow.runtime().lifecycle().tick(),
++            operation,
++        );
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/map67_east_setup_tests.rs
+@@ -0,0 +1,280 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        MovementIntent, ObservedActor, WorkBudget,
++        experimental::{
++            audit_east_first_refuges, audit_hard71_mob_defense_plant, with_map67_east_setup,
++        },
++        routing::{PlantRequest, RouteLimits},
++        survival::WORK_ALLOWANCE,
++    },
++    game::{CellId, Direction, SeatId, Tick},
++    room::CpuDifficulty,
++};
++use serde_json::{Value, json};
++
++use super::{
++    driver::Driver,
++    live_cpu_evaluation::{FULL_ROUND_CAP, run_v71},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::{
++    cpu::{CpuPlanner, PlannedResultWitness, PumpReport},
++    roster_runtime::EvaluationOperation,
++};
++
++const MARKER: &str = "GRENADIERS_CPU_HARD71_MAP67_EAST_SETUP=";
++const TRACE_TICKS: std::ops::RangeInclusive<u64> = 800..=850;
++
++struct Active {
++    inspect: bool,
++    plans: Vec<Value>,
++    operations: Vec<Value>,
++    steps: Vec<Value>,
++    fresh_diagnostic: Option<Value>,
++}
++
++thread_local! { static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) }; }
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.inspect)
++    }) {
++        planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++    } else {
++        super::hard71_mob_plant_feasibility_tests::pump(planner)
++    }
++}
++
++pub(super) fn observe_operation(tick: Tick, operation: EvaluationOperation) {
++    let value = match operation {
++        EvaluationOperation::CpuAction {
++            seat: SeatId::Two,
++            action,
++            ..
++        } if TRACE_TICKS.contains(&tick.0) => Some(json!({
++            "tick": tick.0,
++            "action": format!("{action:?}"),
++        })),
++        _ => None,
++    };
++    if let Some(value) = value {
++        ACTIVE.with(|active| {
++            if let Some(active) = active.borrow_mut().as_mut() {
++                active.operations.push(value);
++            }
++        });
++    }
++}
++
++pub(super) fn observe_post_step(driver: &Driver) {
++    let tick = driver.runtime.state_for_test().unwrap().tick();
++    if !TRACE_TICKS.contains(&tick.0) {
++        return;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        let state = driver.runtime.state_for_test().unwrap();
++        let seat_two = state.actor(SeatId::Two).map(|actor| actor.position());
++        let seat_four = state.actor(SeatId::Four).map(|actor| actor.position());
++        let public = driver
++            .cpus
++            .iter()
++            .find(|cpu| cpu.seat() == SeatId::Two)
++            .and_then(|cpu| cpu.latest_observation_for_test());
++        active.steps.push(json!({
++            "tick": tick.0,
++            "seatTwoPhysical": seat_two.map(point),
++            "seatFourPhysical": seat_four.map(point),
++            "seatTwoPublic": public.as_ref().and_then(|observation| {
++                visible_position(&observation.parts().actors, SeatId::Two)
++            }).map(point),
++            "seatFourPublic": public.as_ref().and_then(|observation| {
++                visible_position(&observation.parts().actors, SeatId::Four)
++            }).map(point),
++            "publicBasis": public.map(|observation| observation.parts().tick.0),
++        }));
++    });
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let observation = witness.basis.observation;
++    let parts = observation.parts();
++    if parts.recipient != SeatId::Two || !(807..=840).contains(&parts.tick.0) {
++        return;
++    }
++    let parent_remaining = WORK_ALLOWANCE.saturating_sub(witness.work_spent);
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let active = active.as_mut().expect("active Map67 East setup");
++        active.plans.push(json!({
++            "basis": parts.tick.0,
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "workerWork": witness.work_spent,
++            "parentRemaining": parent_remaining,
++            "intent": witness.plan.map(|plan| format!("{:?}", plan.control.intent)),
++            "holdTicks": witness.plan.map(|plan| plan.control.hold_ticks),
++            "lease": witness.plan.and_then(|plan| plan.lease.as_ref()).map(|lease| json!({
++                "movement": format!("{:?}", lease.movement()),
++                "holdTicks": lease.hold_ticks(),
++                "startWindow": format!("{:?}", lease.start_window()),
++                "safeUntil": lease.safe_until().0,
++                "assurance": format!("{:?}", lease.assurance()),
++            })),
++            "hasContact": witness.has_contact,
++            "seatTwo": visible_position(&parts.actors, SeatId::Two).map(point),
++            "seatFour": visible_position(&parts.actors, SeatId::Four).map(point),
++        }));
++        if parts.tick.0 >= 819 && active.fresh_diagnostic.is_none() {
++            active.fresh_diagnostic = Some(fresh_diagnostic(witness, parent_remaining));
++        }
++    });
++}
++
++fn fresh_diagnostic(witness: PlannedResultWitness<'_>, parent_remaining: u32) -> Value {
++    let observation = witness.basis.observation;
++    let parts = observation.parts();
++    let execution_tick = Tick(parts.tick.0 + 7);
++    let mut fixed_work = WorkBudget::new(parent_remaining);
++    let fixed = audit_east_first_refuges(
++        observation,
++        witness.basis.hazard_memory,
++        PlantRequest {
++            execution_tick,
++            settled_stop_tick: witness.basis.settled_stop_tick,
++            first_movement: MovementIntent::Direction(Direction::East),
++            limits: RouteLimits::default(),
++        },
++        &[CellId::new(13, 8), CellId::new(13, 2)],
++        &mut fixed_work,
++    );
++    let unrestricted = audit_hard71_mob_defense_plant(
++        observation,
++        witness.basis.hazard_memory,
++        witness.basis.settled_stop_tick,
++        parent_remaining,
++    );
++    json!({
++        "basis": parts.tick.0,
++        "executionTick": execution_tick.0,
++        "workerWork": witness.work_spent,
++        "parentRemaining": parent_remaining,
++        "fixedWork": fixed_work.spent(),
++        "fixed": fixed.iter().map(|attempt| json!({
++            "refuge": [attempt.refuge.column, attempt.refuge.row],
++            "proof": format!("{:?}", attempt.proof),
++            "plantWork": attempt.plant_work,
++            "contactWork": attempt.contact_work,
++            "remaining": attempt.remaining,
++        })).collect::<Vec<_>>(),
++        "unrestricted": format!("{unrestricted:?}"),
++    })
++}
++
++#[test]
++#[ignore = "reporting-only genuine Hard71 Map67 East setup"]
++fn selected_hard71_map67_east_setup() {
++    let (control, control_trace) = capture(false, || run_v71(case(), FULL_ROUND_CAP));
++    let ((candidate, setup), candidate_trace) = capture(true, || {
++        with_map67_east_setup(SeatId::Two, Tick(807), 12, || {
++            run_v71(case(), FULL_ROUND_CAP)
++        })
++    });
++    let control = control.expect("fixed Replay44 control");
++    let candidate = candidate.expect("fixed Replay44 candidate");
++    assert_common(&control);
++    assert_common(&candidate);
++    println!(
++        "{MARKER}{}",
++        json!({
++            "setupProof": format!("{setup:?}"),
++            "control": control.measurement.deterministic,
++            "candidate": candidate.measurement.deterministic,
++            "controlTrace": trace_value(control_trace),
++            "candidateTrace": trace_value(candidate_trace),
++            "comparison": {
++                "finalSimulationExact": control.final_inspection.simulation
++                    == candidate.final_inspection.simulation,
++                "roundReportsExact": control.final_inspection.reports
++                    == candidate.final_inspection.reports,
++            },
++            "scopeBoundary": "test-only typed East setup; no bomb or policy authority",
++        })
++    );
++}
++
++fn case() -> EvaluationCase {
++    EvaluationCase {
++        label: "hard71-map67-east-setup",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 67,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::BombRetreat,
++    }
++}
++
++fn capture<T>(inspect: bool, operation: impl FnOnce() -> T) -> (T, Active) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    inspect,
++                    plans: Vec::new(),
++                    operations: Vec::new(),
++                    steps: Vec::new(),
++                    fresh_diagnostic: None,
++                })
++                .is_none()
++        );
++    });
++    let value = operation();
++    let trace = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    (value, trace)
++}
++
++fn trace_value(trace: Active) -> Value {
++    json!({
++        "plans": trace.plans,
++        "acceptedSeatTwoInputs": trace.operations,
++        "steps": trace.steps,
++        "freshDiagnostic": trace.fresh_diagnostic,
++    })
++}
++
++fn assert_common(evidence: &EpisodeEvidence) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.profile_version, 71);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(
++        report.queue.failed + report.queue.dropped + report.queue.outstanding,
++        0
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
++
++fn visible_position(
++    actors: &[ObservedActor],
++    seat: SeatId,
++) -> Option<grenadiers_core::game::Position> {
++    actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(actor) if actor.seat == seat && actor.alive => Some(actor.position),
++        _ => None,
++    })
++}
++
++fn point(position: grenadiers_core::game::Position) -> Value {
++    json!({"x": position.x, "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row])})
++}
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -295,0 +296,2 @@
++mod map67_east_setup_tests;
++#[cfg(test)]

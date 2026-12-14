@@ -112,8 +112,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds both East-first routes at basis 807 stall behind Seat Four before
     either can turn or reach contact certification. In the control replay
     the crossing first appears clear at 819 and the next worker decision is
-    at 822. Check whether a certified movement-only setup yields a useful
-    fresh decision after that clearance. The [immutable-wall audit](docs/history/cpu-hard71-mob-plant-terrain-2026-12-15.md)
+    at 822. The [East setup trial](docs/history/cpu-hard71-map67-east-setup-2026-12-15.md)
+    reaches that next decision in a new position, still finds no safe plant,
+    and loses the released Seat Two win. Retain the released movement on
+    this route. The [immutable-wall audit](docs/history/cpu-hard71-mob-plant-terrain-2026-12-15.md)
     reconstructs a wall-clear mob path within the travel bound at the first
     refusal of each of the eight ordinary East-first routes. Prioritize a
     different escape route over a wall-model refinement for those cases.

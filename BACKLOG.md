@@ -142,8 +142,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproduces both draws and loses the Map 23 Seat Two Reactive matchup.
     The aggregate score stays at 57. The [Map 23 loss trace](docs/history/cpu-map23-future-fuse-loss-2026-12-14.md)
     finds both arms survive the first fuses and the trial dies to a later
-    Reactive bomb. Screen a narrower trigger that accounts for how much
-    time the ordinary escape leaves to move.
+    Reactive bomb. The [urgency screen](docs/history/cpu-future-fuse-urgency-2026-12-14.md)
+    restores both Map 23 control draws, preserves the Map 37 recoveries
+    and scores 58 with zero losses. Compare it on the plant-first policy.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

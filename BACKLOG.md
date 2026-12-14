@@ -147,7 +147,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds both arms survive the first fuses and the trial dies to a later
     Reactive bomb. The [urgency screen](docs/history/cpu-future-fuse-urgency-2026-12-14.md)
     restores both Map 23 control draws, preserves the Map 37 recoveries
-    and scores 58 with zero losses. Compare it on the plant-first policy.
+    and scores 58 with zero losses. The [plant-first screen](docs/history/cpu-plant-first-urgent-fuse-2026-12-14.md)
+    retains 59 with urgent fuses. Adding the frontier plant wins the Map 37
+    Reactive case and gives up two Standard62 wins. Restricting the plant to
+    current retreat defers the two changed Standard62 placements by one cadence. Trace
+    progress across several observations before choosing a narrower trigger.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

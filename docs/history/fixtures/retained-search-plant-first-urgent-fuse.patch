@@ -1,0 +1,178 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -32,0 +33,2 @@
++#[path = "cpu_challenger_league_plant_first_urgent_fuse_development.rs"]
++mod plant_first_urgent_fuse_development;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -0,0 +1,170 @@
++use grenadiers_core::cpu::experimental::{
++    QuietFrontierEscapeDevelopmentSummary,
++    future_fuse_retained_guard::{
++        FutureFuseRetainedGuardSummary, with_urgent_future_fuse_retained_guard,
++    },
++    with_quiet_frontier_escape_development,
++};
++use serde_json::json;
++
++use super::{
++    LeagueCase, move_progress_development_tests, run_strongest, with_ordinary_root_development,
++};
++
++macro_rules! urgent_map_test {
++    ($(($name:ident, $seed:literal, $operation:ident)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in plant-first urgent-fuse 96-case benchmark shard"]
++        fn $name() {
++            move_progress_development_tests::run_map($seed, $operation);
++        }
++    )+};
++}
++
++urgent_map_test!(
++    (selected_plant_first_urgency_map_11, 11, run_urgent),
++    (selected_plant_first_urgency_map_17, 17, run_urgent),
++    (selected_plant_first_urgency_map_23, 23, run_urgent),
++    (selected_plant_first_urgency_map_29, 29, run_urgent),
++    (selected_plant_first_urgency_map_31, 31, run_urgent),
++    (selected_plant_first_urgency_map_37, 37, run_urgent),
++    (selected_plant_first_urgency_map_41, 41, run_urgent),
++    (selected_plant_first_urgency_map_43, 43, run_urgent),
++    (
++        selected_frontier_plant_first_urgency_map_11,
++        11,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_17,
++        17,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_23,
++        23,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_29,
++        29,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_31,
++        31,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_37,
++        37,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_41,
++        41,
++        run_frontier_urgent
++    ),
++    (
++        selected_frontier_plant_first_urgency_map_43,
++        43,
++        run_frontier_urgent
++    ),
++);
++
++fn run_urgent(case: LeagueCase) {
++    let (((report, lateral), guard), ordinary) = with_ordinary_root_development(|| {
++        with_urgent_future_fuse_retained_guard(|| run_strongest(case))
++    });
++    emit(
++        report,
++        lateral,
++        ordinary,
++        guard,
++        QuietFrontierEscapeDevelopmentSummary::default(),
++        "GRENADIERS_CPU_PLANT_FIRST_URGENT_FUSE_CASE",
++    );
++}
++
++fn run_frontier_urgent(case: LeagueCase) {
++    let ((((report, lateral), frontier), guard), ordinary) = with_ordinary_root_development(|| {
++        with_urgent_future_fuse_retained_guard(|| {
++            with_quiet_frontier_escape_development(|| run_strongest(case))
++        })
++    });
++    emit(
++        report,
++        lateral,
++        ordinary,
++        guard,
++        frontier,
++        "GRENADIERS_CPU_FRONTIER_PLANT_FIRST_URGENT_FUSE_CASE",
++    );
++}
++
++fn emit(
++    report: super::super::LeagueReport,
++    lateral: grenadiers_core::cpu::experimental::LateralRecoveryDevelopmentSummary,
++    ordinary: grenadiers_core::cpu::experimental::OrdinaryRootDevelopmentSummary,
++    guard: FutureFuseRetainedGuardSummary,
++    frontier: QuietFrontierEscapeDevelopmentSummary,
++    marker: &str,
++) {
++    move_progress_development_tests::assert_ordinary(&report);
++    assert!(lateral.eligible <= lateral.examined);
++    assert!(lateral.qualified <= lateral.eligible);
++    assert!(lateral.selected <= lateral.qualified);
++    assert_eq!(lateral.first_selected_tick.is_some(), lateral.selected > 0);
++    assert!(ordinary.completed <= ordinary.attempts);
++    assert!(ordinary.selected <= ordinary.completed);
++    assert!(guard.eligible <= guard.examined);
++    assert!(guard.selected <= guard.recovery_completed);
++    assert!(guard.recovery_completed <= guard.extended_rejected);
++    assert!(guard.extended_accepted + guard.extended_rejected <= guard.attempts);
++    assert!(guard.attempts + guard.duplicate_skips <= guard.eligible);
++    assert_eq!(guard.urgency_checks, guard.examined);
++    assert_eq!(guard.urgency_candidates_admitted, guard.eligible);
++    assert!(frontier.attempted <= frontier.eligible);
++    assert!(frontier.selected <= frontier.attempted);
++    println!(
++        "{marker}={}",
++        json!({
++            "report": report,
++            "ordinaryRoot": ordinary,
++            "lateralRecovery": {
++                "examined": lateral.examined,
++                "eligible": lateral.eligible,
++                "qualified": lateral.qualified,
++                "selected": lateral.selected,
++                "extraPlanningWork": lateral.extra_planning_work,
++                "firstSelectedTick": lateral.first_selected_tick.map(|tick| tick.0),
++            },
++            "futureFuse": {
++                "examined": guard.examined,
++                "eligible": guard.eligible,
++                "duplicateSkips": guard.duplicate_skips,
++                "attempts": guard.attempts,
++                "selected": guard.selected,
++                "work": guard.work_spent,
++                "exhausted": guard.work_exhausted,
++                "extendedAccepted": guard.extended_accepted,
++                "extendedRejected": guard.extended_rejected,
++                "recoveryCompleted": guard.recovery_completed,
++                "urgencyChecks": guard.urgency_checks,
++                "urgencyCandidatesFiltered": guard.urgency_candidates_filtered,
++                "urgencyCandidatesAdmitted": guard.urgency_candidates_admitted,
++                "checkpoints": guard.checkpoints.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>(),
++                "overflowed": guard.overflowed,
++            },
++            "quietFrontier": {
++                "eligible": frontier.eligible,
++                "attempted": frontier.attempted,
++                "selected": frontier.selected,
++                "work": frontier.work_spent,
++                "exhausted": frontier.work_exhausted,
++                "progressVetoes": frontier.progress_vetoes,
++                "first": frontier.first.map(|row| format!("{row:?}")),
++            },
++        })
++    );
++}

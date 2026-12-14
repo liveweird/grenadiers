@@ -1,0 +1,455 @@
+--- a/core/src/cpu/experimental/mob_graph_geometry.rs
++++ b/core/src/cpu/experimental/mob_graph_geometry.rs
+@@ -45,10 +45,23 @@
+-    let waypoint = DIRECTIONS
+-        .into_iter()
+-        .filter(|direction| *direction != baseline)
+-        .filter_map(|direction| graph.first_straight_junction(origin, direction))
+-        .min_by_key(|waypoint| {
+-            (
+-                cell_distance(origin, waypoint.cell),
+-                direction_rank(waypoint.direction),
+-            )
+-        })?;
++    let waypoint = graph.nearest_straight_junction(origin, Some(baseline))?;
++    Some(GraphPursuit { waypoint, mob })
++}
++
++/// Leaves a threatened junction before an ordinary Stop can be trapped in one
++/// of its dangling branches.
++pub fn stopped_graph_egress(
++    observation: &Observation,
++    actor: &VisibleActor,
++    work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    let origin = actor.position.cell()?;
++    let mobs = observation.respawn_lairs()?.mobs();
++    work.try_take(u32::try_from(mobs.len()).ok()?).ok()?;
++    if !mobs
++        .iter()
++        .any(|mob| !mob.frozen && approaching(actor.position, mob.position, mob.heading))
++    {
++        return None;
++    }
++    let graph = PublicGraph::new(observation, work)?;
++    let mob = graph.approaching_mob(actor.position, observation)?;
++    let waypoint = graph.stopped_waypoint(origin)?;
+@@ -267,0 +281,28 @@
++    fn nearest_straight_junction(
++        &self,
++        origin: CellId,
++        excluded: Option<Direction>,
++    ) -> Option<GraphWaypoint> {
++        DIRECTIONS
++            .into_iter()
++            .filter(|direction| Some(*direction) != excluded)
++            .filter_map(|direction| self.first_straight_junction(origin, direction))
++            .min_by_key(|waypoint| {
++                (
++                    cell_distance(origin, waypoint.cell),
++                    direction_rank(waypoint.direction),
++                )
++            })
++    }
++
++    fn stopped_waypoint(&self, origin: CellId) -> Option<GraphWaypoint> {
++        let open_neighbors = DIRECTIONS
++            .into_iter()
++            .filter_map(|direction| adjacent(origin, direction))
++            .filter(|next| self.is_open(*next))
++            .collect::<Vec<_>>();
++        let has_pruned_branch = open_neighbors.iter().any(|next| !self.in_core(*next));
++        (self.in_core(origin) && open_neighbors.len() >= 3 && has_pruned_branch)
++            .then(|| self.nearest_straight_junction(origin, None))?
++    }
++
+--- a/core/src/cpu/experimental/mob_graph_geometry_tests.rs
++++ b/core/src/cpu/experimental/mob_graph_geometry_tests.rs
+@@ -127,0 +128,35 @@
++
++#[test]
++fn stopped_junction_requires_a_pruned_branch_and_uses_an_unexposed_exit() {
++    let origin = CellId::new(4, 3);
++    let cells = [
++        origin,
++        CellId::new(4, 2),
++        CellId::new(3, 3),
++        CellId::new(2, 3),
++        CellId::new(2, 2),
++        CellId::new(2, 4),
++        CellId::new(5, 3),
++        CellId::new(6, 3),
++        CellId::new(6, 2),
++        CellId::new(6, 4),
++    ];
++    let mut graph = graph(9, 7, &cells);
++    graph.core.clone_from(&graph.open);
++    let branch = graph.index(CellId::new(4, 2)).unwrap();
++    graph.core[branch] = false;
++    for cell in [CellId::new(5, 3), CellId::new(6, 3)] {
++        let index = graph.index(cell).unwrap();
++        graph.exposed[index] = true;
++    }
++
++    assert_eq!(
++        graph.stopped_waypoint(origin),
++        Some(GraphWaypoint {
++            direction: Direction::West,
++            cell: CellId::new(2, 3),
++        })
++    );
++    graph.core[branch] = true;
++    assert_eq!(graph.stopped_waypoint(origin), None);
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -34,0 +35 @@
++    with_hard70_mob_graph_stopped_egress,
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -4 +4,2 @@
+-    GraphWaypoint, bend_graph_egress, initial_graph_egress, waypoint_is_walkable,
++    GraphWaypoint, bend_graph_egress, initial_graph_egress, stopped_graph_egress,
++    waypoint_is_walkable,
+@@ -6 +7 @@
+-use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::forecast::ObservedHazardMemory;
+@@ -10,6 +11 @@
+-use crate::cpu::routing::{
+-    CERTIFIED_MOVE_UPDATES, PoseBounds, PulseLease, PulseRequest, RouteMode, certify_lair_pulse,
+-    pit_clear,
+-};
+-use crate::cpu::{MobContactLease, MovementIntent, Observation, VisibleActor, WorkBudget};
+-use crate::game::types::TICKS_PER_SECOND;
++use crate::cpu::{MovementIntent, Observation, VisibleActor, WorkBudget};
+@@ -18 +14,4 @@
+-use super::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin, compatibility};
++use super::{LairSurvivalPlan, PlantEscapeOrigin, compatibility};
++
++#[path = "mob_graph_egress_proof.rs"]
++mod proof;
+@@ -33,0 +33 @@
++    pub started_from_stop: bool,
+@@ -47,0 +48 @@
++    stopped_egress: bool,
+@@ -64,0 +66,15 @@
++    operation: impl FnOnce() -> T,
++) -> (T, MobGraphEgressSummary) {
++    with_scope(seat, false, operation)
++}
++
++pub fn with_hard70_mob_graph_stopped_egress<T>(
++    seat: Option<SeatId>,
++    operation: impl FnOnce() -> T,
++) -> (T, MobGraphEgressSummary) {
++    with_scope(seat, true, operation)
++}
++
++fn with_scope<T>(
++    seat: Option<SeatId>,
++    stopped_egress: bool,
+@@ -71,0 +88 @@
++            stopped_egress,
+@@ -120,0 +138,11 @@
++    let allow_stopped = ACTIVE.with(|active| {
++        active
++            .borrow()
++            .as_ref()
++            .is_some_and(|active| active.stopped_egress)
++    });
++    let started_from_stop = allow_stopped
++        && plan.survival.control.intent.movement == MovementIntent::Stop
++        && memory
++            .mob_graph_intent()
++            .is_none_or(|intent| intent.phase == MobGraphPhase::Completed);
+@@ -127,0 +156 @@
++        allow_stopped,
+@@ -143 +172 @@
+-    let selected = proof(
++    let selected = proof::prove(
+@@ -168,0 +198 @@
++        started_from_stop,
+@@ -191,0 +222 @@
++    allow_stopped: bool,
+@@ -243,6 +274,12 @@
+-    let MovementIntent::Direction(baseline) = baseline else {
+-        return None;
+-    };
+-    if completed
+-        .is_some_and(|intent| intent.entry_cell == cell && intent.rejected_direction == baseline)
+-    {
++    let rejected_direction = match baseline {
++        MovementIntent::Direction(direction) => direction,
++        MovementIntent::Stop if allow_stopped => actor.heading,
++        MovementIntent::Stop => return None,
++    };
++    if completed.is_some_and(|intent| {
++        intent.entry_cell == cell
++            && match baseline {
++                MovementIntent::Direction(_) => intent.rejected_direction == rejected_direction,
++                MovementIntent::Stop => true,
++            }
++    }) {
+@@ -256 +293,6 @@
+-    let first = initial_graph_egress(observation, actor, baseline, work)?;
++    let first = match baseline {
++        MovementIntent::Direction(direction) => {
++            initial_graph_egress(observation, actor, direction, work)?
++        }
++        MovementIntent::Stop => stopped_graph_egress(observation, actor, work)?,
++    };
+@@ -262 +304 @@
+-        rejected_direction: baseline,
++        rejected_direction,
+@@ -278,68 +319,0 @@
+-fn proof(
+-    observation: &Observation,
+-    history: &ObservedHazardMemory,
+-    actor: &VisibleActor,
+-    settled_stop_tick: Tick,
+-    next: MobGraphIntent,
+-    work: &mut WorkBudget,
+-) -> Option<(PulseLease, MobContactLease)> {
+-    let parts = observation.parts();
+-    let target = Position::center(next.waypoint);
+-    let tolerance = parts.rules.settings.turn_assist_units().cast_unsigned();
+-    let along = match next.direction {
+-        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
+-        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
+-    };
+-    let maximum_step =
+-        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
+-    let hold = u8::try_from(
+-        (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
+-    )
+-    .ok()?;
+-    let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
+-    let until = end.checked_add(u64::from(hold) + 9)?;
+-    let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
+-    let (lease, contact) = certify_lair_pulse(
+-        observation,
+-        &hazards,
+-        PulseRequest {
+-            movement: MovementIntent::Direction(next.direction),
+-            hold_ticks: hold,
+-            start_window: TickWindow {
+-                start: Tick(parts.tick.0.checked_add(1)?),
+-                end: Tick(end),
+-            },
+-            stopped_safe_until: Tick(until),
+-            mode: RouteMode::CertifiedOnly,
+-            settled_stop_tick,
+-        },
+-        work,
+-    )
+-    .ok()?;
+-    let endpoint = lease.pose_after(hold);
+-    // Both pose bounds can need the two possible axis orderings of a turn.
+-    work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
+-        .ok()?;
+-    if !pit_clear(observation, &lease, work).ok()?
+-        || !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
+-        || !bounds_advance(endpoint, actor.position, target)
+-    {
+-        return None;
+-    }
+-    Some((lease, contact))
+-}
+-
+-fn bounds_advance(endpoint: PoseBounds, previous: Position, target: Position) -> bool {
+-    let min = endpoint.min();
+-    let max = endpoint.max();
+-    let prior_distance = distance(previous, target);
+-    [
+-        min,
+-        max,
+-        Position { x: min.x, y: max.y },
+-        Position { x: max.x, y: min.y },
+-    ]
+-    .into_iter()
+-    .all(|position| distance(position, target) < prior_distance)
+-}
+-
+--- /dev/null
++++ b/core/src/cpu/survival/mob_graph_egress_proof.rs
+@@ -0,0 +1,84 @@
++use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
++use crate::cpu::policy::MobGraphIntent;
++use crate::cpu::routing::{
++    CERTIFIED_MOVE_UPDATES, PoseBounds, PulseLease, PulseRequest, RouteMode, certify_lair_pulse,
++    pit_clear,
++};
++use crate::cpu::{MobContactLease, MovementIntent, Observation, VisibleActor, WorkBudget};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{Direction, Position, Tick};
++
++use super::super::{MAX_PLAN_AGE_TICKS, compatibility};
++
++pub(super) fn prove(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    actor: &VisibleActor,
++    settled_stop_tick: Tick,
++    next: MobGraphIntent,
++    work: &mut WorkBudget,
++) -> Option<(PulseLease, MobContactLease)> {
++    let parts = observation.parts();
++    let target = Position::center(next.waypoint);
++    let tolerance = parts.rules.settings.turn_assist_units().cast_unsigned();
++    let along = match next.direction {
++        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
++        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
++    };
++    let maximum_step =
++        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
++    let hold = u8::try_from(
++        (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
++    )
++    .ok()?;
++    let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
++    let until = end.checked_add(u64::from(hold) + 9)?;
++    let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
++    let (lease, contact) = certify_lair_pulse(
++        observation,
++        &hazards,
++        PulseRequest {
++            movement: MovementIntent::Direction(next.direction),
++            hold_ticks: hold,
++            start_window: TickWindow {
++                start: Tick(parts.tick.0.checked_add(1)?),
++                end: Tick(end),
++            },
++            stopped_safe_until: Tick(until),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick,
++        },
++        work,
++    )
++    .ok()?;
++    let endpoint = lease.pose_after(hold);
++    work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
++        .ok()?;
++    if !pit_clear(observation, &lease, work).ok()?
++        || !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
++        || !bounds_advance(endpoint, actor.position, target)
++    {
++        return None;
++    }
++    Some((lease, contact))
++}
++
++fn bounds_advance(endpoint: PoseBounds, previous: Position, target: Position) -> bool {
++    let min = endpoint.min();
++    let max = endpoint.max();
++    let prior_distance = distance(previous, target);
++    [
++        min,
++        max,
++        Position { x: min.x, y: max.y },
++        Position { x: max.x, y: min.y },
++    ]
++    .into_iter()
++    .all(|position| distance(position, target) < prior_distance)
++}
++
++fn distance(left: Position, right: Position) -> u32 {
++    left.x
++        .abs_diff(right.x)
++        .saturating_add(left.y.abs_diff(right.y))
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
+@@ -1,2 +1,4 @@
+-use grenadiers_core::cpu::experimental::with_hard70_mob_graph_egress;
+-use grenadiers_core::game::CellId;
++use grenadiers_core::cpu::experimental::{
++    with_hard70_mob_graph_egress, with_hard70_mob_graph_stopped_egress,
++};
++use grenadiers_core::game::{CellId, SeatId};
+@@ -7 +9 @@
+-    capture, json, run,
++    capture, capture_seat, json, run,
+@@ -111,0 +114,54 @@
++#[test]
++#[ignore = "opt-in graph departure from a threatened ordinary Stop through native owner"]
++fn selected_current_mob_graph_stopped_egress() {
++    for (arena_seed, script, seat, original_death) in [
++        (41, ReferenceScript::FixedIdle, SeatId::Two, 898),
++        (29, ReferenceScript::BombRetreat, SeatId::Four, 1744),
++        (31, ReferenceScript::BombRetreat, SeatId::Three, 3079),
++    ] {
++        let case = EvaluationCase {
++            label: "current-mob-graph-stopped-egress",
++            difficulty: CpuDifficulty::Hard,
++            arena_seed,
++            simulation_root_seed: 113,
++            cpu_seed_set: 71,
++            script,
++        };
++        let native = || {
++            capture_seat(seat, 600..=original_death + 120, || {
++                run(case, FULL_ROUND_CAP).expect("fixed native round")
++            })
++        };
++        let ((control, baseline), ordinary) = with_hard70_mob_graph_egress(Some(seat), native);
++        let ((candidate, trace), summary) =
++            with_hard70_mob_graph_stopped_egress(Some(seat), native);
++        assert_run(&control);
++        assert_run(&candidate);
++        assert_eq!(baseline.eliminated_at, Some(original_death));
++        println!(
++            "GRENADIERS_CPU_CURRENT_MOB_GRAPH_STOPPED_EGRESS={}",
++            json!({
++                "arena": arena_seed,
++                "seat": format!("{seat:?}"),
++                "control": control.measurement.deterministic,
++                "controlTrace": baseline,
++                "controlSummary": format!("{ordinary:?}"),
++                "candidate": candidate.measurement.deterministic,
++                "candidateTrace": trace,
++                "summary": format!("{summary:?}"),
++            })
++        );
++        for attempt in summary.attempts.iter().filter(|attempt| {
++            attempt.selected
++                && attempt.started_from_stop
++                && (600..=original_death).contains(&attempt.tick.0)
++        }) {
++            let direction = format!("{:?}", attempt.direction);
++            assert!(trace.moves.iter().any(|movement| {
++                movement.accepted_at == attempt.tick.0
++                    && movement.direction.as_deref() == Some(direction.as_str())
++            }));
++        }
++    }
++}
++
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -32,0 +33,2 @@
++    #[serde(skip)]
++    seat: SeatId,
+@@ -65,0 +68,8 @@
++    interval: std::ops::RangeInclusive<u64>,
++    operation: impl FnOnce() -> T,
++) -> (T, Trace) {
++    capture_seat(FOCAL, interval, operation)
++}
++
++fn capture_seat<T>(
++    seat: SeatId,
+@@ -73,0 +84 @@
++            seat,
+@@ -87,3 +98 @@
+-    if seat == FOCAL
+-        && let RosterAction::Movement(direction) = action
+-    {
++    if let RosterAction::Movement(direction) = action {
+@@ -91,0 +101 @@
++                && trace.seat == seat
+@@ -110 +120 @@
+-                StepEventKind::ActorEliminated { seat: FOCAL, .. }
++                StepEventKind::ActorEliminated { seat, .. } if seat == trace.seat
+@@ -116 +126 @@
+-            let actor = state.actor(FOCAL).expect("fixed Seat Two");
++            let actor = state.actor(trace.seat).expect("scoped CPU seat");

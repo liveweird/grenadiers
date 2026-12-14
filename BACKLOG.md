@@ -77,7 +77,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     produce no accepted moves. A [shorter-pulse audit](docs/history/cpu-current-mob-graph-refusals-2026-12-14.md)
     finds valid shorter movement for Seat Four in Map 29 and Seat Three in Map 31.
     Both moves admit in native replays and neither prevents the elimination.
-    Trace the stopped junction decisions before those turns.
+    The [stopped-junction trial](docs/history/cpu-current-mob-graph-stop-egress-2026-12-14.md)
+    admits earlier full holds in Maps 29 and 41. Map 29 still ends in mob contact
+    eight updates sooner. Trace the approach and check a continuous route
+    through the next junction.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

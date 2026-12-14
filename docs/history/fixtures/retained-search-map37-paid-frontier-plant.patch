@@ -1,0 +1,578 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_paid_frontier_plant.rs
+@@ -0,0 +1,265 @@
++use std::cell::{Cell, RefCell};
++
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::map37_frontier_plant_probe_types::Map37FrontierPlantAttemptKind;
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::OwnProgram;
++use super::rollout::BranchResult;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan, Objective, SelectedProgramDiagnostic};
++
++const EXECUTION: Tick = Tick(2_260);
++const POSITION: Position = Position {
++    x: 8_704,
++    y: 11_662,
++};
++const CELL: CellId = CellId::new(8, 11);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37PaidFrontierPlantOutcome {
++    Selected,
++    NoBoardCandidate,
++    Rejected,
++    WorkExhausted,
++    Unsupported,
++    IncompleteBranches,
++    NonProductive,
++    NoContinuation,
++    NotBetter,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37PaidFrontierPlantWitness {
++    pub execution_tick: Tick,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub ordinary_score: Option<[i64; 6]>,
++    pub candidate_score: Option<[i64; 6]>,
++    pub completed_branches: usize,
++    pub minimum_demolition: Option<u16>,
++    pub continuation_bound: bool,
++    pub ordinary_selected: Option<SelectedProgramDiagnostic>,
++    pub candidate_selected: Option<SelectedProgramDiagnostic>,
++    pub outcome: Map37PaidFrontierPlantOutcome,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Map37PaidFrontierPlantSummary {
++    pub attempts: u64,
++    pub selected: u64,
++    pub first: Option<Map37PaidFrontierPlantWitness>,
++}
++
++#[derive(Default)]
++struct State {
++    summary: Map37PaidFrontierPlantSummary,
++    active: Option<Map37PaidFrontierPlantWitness>,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++        STATE.with(|state| *state.borrow_mut() = State::default());
++    }
++}
++
++pub fn with_map37_paid_frontier_plant<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Map37PaidFrontierPlantSummary) {
++    ENABLED.with(|enabled| {
++        assert!(
++            !enabled.replace(true),
++            "map37 paid frontier plant cannot nest"
++        );
++    });
++    STATE.with(|state| *state.borrow_mut() = State::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| state.borrow().summary);
++    drop(guard);
++    (result, summary)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace_if_better(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    original: Option<Completed>,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<Completed> {
++    if !eligible(observation, scene, execution_tick, goal) {
++        return original;
++    }
++    let Some(original) = original else {
++        return None;
++    };
++    let before = work.spent();
++    let mut witness = Map37PaidFrontierPlantWitness {
++        execution_tick,
++        work_before: before,
++        work_after: before,
++        ordinary_score: Some(score_diagnostic(original.score)),
++        candidate_score: None,
++        completed_branches: 0,
++        minimum_demolition: None,
++        continuation_bound: false,
++        ordinary_selected: Some(original.selected),
++        candidate_selected: None,
++        outcome: Map37PaidFrontierPlantOutcome::NoBoardCandidate,
++    };
++    let generated =
++        super::map37_frontier_plant_probe_geometry::board_candidates(observation, scene, work);
++    let candidate = match generated {
++        Ok(programs) => programs.into_iter().find_map(|(kind, bend)| {
++            (kind == Map37FrontierPlantAttemptKind::BoardFullFootprintEast
++                && bend.root == Direction::East
++                && bend.turn == Direction::East
++                && bend.switch_offset == 81
++                && bend.end_offset == 81)
++                .then_some(bend)
++        }),
++        Err(error) => {
++            witness.work_after = work.spent();
++            witness.outcome = if error == NoPlan::WorkExhausted {
++                Map37PaidFrontierPlantOutcome::WorkExhausted
++            } else {
++                Map37PaidFrontierPlantOutcome::Unsupported
++            };
++            record(witness);
++            return Some(original);
++        }
++    };
++    let Some(candidate) = candidate else {
++        witness.work_after = work.spent();
++        record(witness);
++        return Some(original);
++    };
++    STATE.with(|state| state.borrow_mut().active = Some(witness));
++    let result = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        OwnProgram::BentPlant(candidate),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let mut witness = STATE.with(|state| state.borrow_mut().active.take().expect("paid attempt"));
++    witness.work_after = work.spent();
++    let selected = match result {
++        Ok(Some(candidate)) => qualify(candidate, original, &mut witness, diagnostics),
++        Ok(None) => {
++            witness.outcome = Map37PaidFrontierPlantOutcome::Rejected;
++            original
++        }
++        Err(NoPlan::WorkExhausted) => {
++            witness.outcome = Map37PaidFrontierPlantOutcome::WorkExhausted;
++            original
++        }
++        Err(_) => {
++            witness.outcome = Map37PaidFrontierPlantOutcome::Unsupported;
++            original
++        }
++    };
++    record(witness);
++    Some(selected)
++}
++
++fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++) -> bool {
++    ENABLED.with(Cell::get)
++        && execution_tick == EXECUTION
++        && scene.own.position == POSITION
++        && scene.own.heading == Direction::North
++        && scene.own.position.cell() == Some(CELL)
++        && scene.own.live_bomb_count == 0
++        && scene.own.bomb_capacity == 2
++        && scene.own.bomb_range == 3
++        && goal.objective == Objective::Frontier
++        && goal.target.and_then(Position::cell) == Some(CELL)
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && observation.parts().flames.is_empty()
++}
++
++fn qualify(
++    candidate: Completed,
++    original: Completed,
++    witness: &mut Map37PaidFrontierPlantWitness,
++    diagnostics: &mut Diagnostics,
++) -> Completed {
++    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++    witness.candidate_score = Some(score_diagnostic(candidate.score));
++    witness.candidate_selected = Some(candidate.selected);
++    witness.continuation_bound = candidate.continuation.is_some();
++    if witness.completed_branches != 4 {
++        witness.outcome = Map37PaidFrontierPlantOutcome::IncompleteBranches;
++    } else if witness.minimum_demolition.is_none_or(|value| value == 0) {
++        witness.outcome = Map37PaidFrontierPlantOutcome::NonProductive;
++    } else if !witness.continuation_bound {
++        witness.outcome = Map37PaidFrontierPlantOutcome::NoContinuation;
++    } else if candidate.score <= original.score {
++        witness.outcome = Map37PaidFrontierPlantOutcome::NotBetter;
++    } else {
++        witness.outcome = Map37PaidFrontierPlantOutcome::Selected;
++        return candidate;
++    }
++    original
++}
++
++pub(super) fn finish_branch(result: &Result<Option<BranchResult>, NoPlan>) {
++    let Ok(Some(branch)) = result else {
++        return;
++    };
++    STATE.with(|state| {
++        if let Some(witness) = state.borrow_mut().active.as_mut() {
++            witness.completed_branches += 1;
++            witness.minimum_demolition = Some(
++                witness
++                    .minimum_demolition
++                    .map_or(branch.own_demolition, |value| {
++                        value.min(branch.own_demolition)
++                    }),
++            );
++        }
++    });
++}
++
++fn record(witness: Map37PaidFrontierPlantWitness) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        state.summary.attempts = state.summary.attempts.saturating_add(1);
++        state.summary.selected = state.summary.selected.saturating_add(u64::from(
++            witness.outcome == Map37PaidFrontierPlantOutcome::Selected,
++        ));
++        if state.summary.first.is_none() {
++            state.summary.first = Some(witness);
++        }
++    });
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44,0 +45 @@
++mod map37_paid_frontier_plant;
+@@ -151,0 +153,5 @@
++};
++#[doc(hidden)]
++pub use map37_paid_frontier_plant::{
++    Map37PaidFrontierPlantOutcome, Map37PaidFrontierPlantSummary, Map37PaidFrontierPlantWitness,
++    with_map37_paid_frontier_plant,
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -91,0 +92,13 @@
++    best = super::map37_paid_frontier_plant::replace_if_better(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        retreat,
++        goal,
++        best,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -298,0 +299 @@
++    super::map37_paid_frontier_plant::finish_branch(result);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -21,0 +22,6 @@
++#[path = "cpu_challenger_league_map37_frontier_plant_tests.rs"]
++mod map37_frontier_plant_tests;
++#[path = "cpu_challenger_league_map37_paid_frontier_plant_tests.rs"]
++mod map37_paid_frontier_plant_tests;
++#[path = "cpu_challenger_league_map37_reactive_contact_tests.rs"]
++mod map37_reactive_contact_tests;
+@@ -26,4 +31,0 @@
+-#[path = "cpu_challenger_league_map37_reactive_contact_tests.rs"]
+-mod map37_reactive_contact_tests;
+-#[path = "cpu_challenger_league_map37_frontier_plant_tests.rs"]
+-mod map37_frontier_plant_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_paid_frontier_plant_tests.rs
+@@ -0,0 +1,263 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Map37PaidFrontierPlantOutcome, Map37PaidFrontierPlantSummary,
++        with_early_lethal_rival_turn_plant_guard, with_map37_paid_frontier_plant,
++        with_no_side_exit_straight_plant_escape,
++    },
++    game::{CellId, Position, SeatId, geometry::position_overlaps_cell},
++};
++use serde_json::{Value, json};
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++const START: u64 = 2_260;
++const RETIRE: u64 = START + 210;
++
++#[test]
++#[ignore = "opt-in paid Map37 East frontier plant native comparison"]
++fn selected_map37_seat_two_reactive_paid_frontier_plant_native() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = LeagueCase {
++        label: "map37-seat-two-reactive-paid-frontier-plant",
++        arena_seed: 37,
++        simulation_seed: seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++    };
++    let control = combined(case);
++    let (trial, witness) = with_map37_paid_frontier_plant(|| combined(case));
++    emit(seed, "CONTROL", &control, None, Value::Null);
++    emit(seed, "TRIAL", &trial, Some(&control), proof_json(&witness));
++    assert_match(&control);
++    assert_match(&trial);
++    assert_eq!(
++        control.report.physical_subset_fingerprint,
++        "339a128376c058e0"
++    );
++    assert_eq!(
++        control.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(control.report.running_updates, 10_800);
++    assert_prefix(&control, &trial);
++    assert_proof(&witness, &trial);
++    assert_outcome(&control, &trial);
++}
++
++fn assert_proof(summary: &Map37PaidFrontierPlantSummary, trial: &Captured) {
++    let proof = summary.first.as_ref().expect("exact frontier plant probe");
++    assert_eq!(summary.attempts, 1);
++    assert_eq!(proof.execution_tick.0, START);
++    assert_eq!((proof.work_before, proof.work_after), (31_212, 40_593));
++    assert!(proof.work_after <= 65_536);
++    assert_eq!(proof.outcome, Map37PaidFrontierPlantOutcome::Selected);
++    assert_eq!(summary.selected, 1);
++    assert_eq!(proof.completed_branches, 4);
++    assert_eq!(proof.minimum_demolition, Some(1));
++    assert!(proof.continuation_bound);
++    assert!(
++        trial
++            .native
++            .inputs
++            .iter()
++            .any(|input| input.drained_at_tick == START - 1 && input.kind == "bomb")
++    );
++}
++
++fn assert_outcome(control: &Captured, trial: &Captured) {
++    assert_eq!(trial.report.physical_subset_fingerprint, "323b065b1c9b1002");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Winner(Two)"));
++    assert_eq!(trial.report.running_updates, 7_126);
++    let divergence = projection::divergence(control, trial);
++    assert_eq!(divergence["firstAdmittedInput"], START - 1);
++    assert_eq!(divergence["firstPhysicalStep"], START);
++    assert!(trial.native.removed_soft_cells.iter().any(|removed| {
++        removed.tick == START + 180
++            && removed.cell == [7, 11]
++            && removed.sole_detonating_owner == Some(2)
++    }));
++    let physical = |tick| {
++        trial
++            .native
++            .steps
++            .iter()
++            .find(|step| step.tick == tick)
++            .unwrap()
++    };
++    assert!(physical(START).events.iter().any(|event| {
++        event.kind == "bombPlaced"
++            && event
++                .bomb
++                .as_ref()
++                .is_some_and(|bomb| bomb.cell == [8, 11] && bomb.owner == 2)
++    }));
++    assert_eq!(physical(START + 180).actors[1].cell, Some([12, 11]));
++    assert!(
++        trial
++            .native
++            .steps
++            .iter()
++            .filter(|step| (START..=RETIRE).contains(&step.tick))
++            .all(|step| step.actors[1].alive)
++    );
++    let last = physical(7_306);
++    assert!(!last.actors[0].alive && last.actors[1].alive);
++    let detonations: Vec<_> = last
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .collect();
++    assert_eq!(detonations.len(), 1);
++    let bomb = detonations[0].bomb.as_ref().unwrap();
++    assert_eq!((bomb.owner, bomb.cell, bomb.range), (2, [7, 1], 5));
++    let prior = trial
++        .native
++        .hazard_tail
++        .iter()
++        .find(|step| step.tick == 7_305)
++        .unwrap();
++    let rival = last.actors[0];
++    let position = Position {
++        x: rival.x,
++        y: rival.y,
++    };
++    assert!(prior.flames.iter().all(|flame| {
++        let [column, row] = flame.cell;
++        !position_overlaps_cell(position, CellId::new(column, row))
++    }));
++}
++
++fn proof_json(summary: &Map37PaidFrontierPlantSummary) -> Value {
++    json!({
++        "attempts": summary.attempts,
++        "selected": summary.selected,
++        "first": summary.first.as_ref().map(|proof| json!({
++            "execution": proof.execution_tick.0,
++            "workBefore": proof.work_before,
++            "workAfter": proof.work_after,
++            "ordinaryScore": proof.ordinary_score,
++            "candidateScore": proof.candidate_score,
++            "completedBranches": proof.completed_branches,
++            "minimumDemolition": proof.minimum_demolition,
++            "continuationBound": proof.continuation_bound,
++            "ordinarySelected": format!("{:?}", proof.ordinary_selected),
++            "candidateSelected": format!("{:?}", proof.candidate_selected),
++            "outcome": format!("{:?}", proof.outcome),
++        })),
++    })
++}
++
++fn combined(case: LeagueCase) -> Captured {
++    let ((captured, _), _) = with_early_lethal_rival_turn_plant_guard(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    });
++    captured
++}
++
++fn assert_match(captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++}
++
++fn assert_prefix(control: &Captured, trial: &Captured) {
++    let before_inputs = |captured: &Captured| {
++        captured
++            .native
++            .inputs
++            .partition_point(|input| input.drained_at_tick < START - 1)
++    };
++    let before_steps = |captured: &Captured| {
++        captured
++            .native
++            .steps
++            .partition_point(|step| step.tick < START)
++    };
++    assert_eq!(
++        control.native.inputs[..before_inputs(control)],
++        trial.native.inputs[..before_inputs(trial)]
++    );
++    assert_eq!(
++        control.native.steps[..before_steps(control)],
++        trial.native.steps[..before_steps(trial)]
++    );
++}
++
++fn emit(seed: u8, label: &str, captured: &Captured, control: Option<&Captured>, proof: Value) {
++    println!(
++        "GRENADIERS_CPU_MAP37_PAID_FRONTIER_PLANT_{label}={}",
++        json!({
++            "identity": {"map": 37, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "proof": proof,
++            "plantLifecycle": lifecycle(captured),
++            "divergence": control.map(|control| projection::divergence(control, captured)),
++            "terminal": projection::terminal(captured),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": captured.report.sides[1].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[1].finite_wait_metrics,
++        })
++    );
++}
++
++fn lifecycle(captured: &Captured) -> Value {
++    let per_tick: Vec<_> = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (START - 1..=RETIRE + 3).contains(&step.tick))
++        .collect();
++    let inputs: Vec<_> = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| (START - 1..=RETIRE + 3).contains(&input.drained_at_tick))
++        .collect();
++    let demolition: Vec<_> = captured
++        .native
++        .removed_soft_cells
++        .iter()
++        .filter(|removed| (START..=RETIRE).contains(&removed.tick))
++        .collect();
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let commands: Vec<_> = commands
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| (START - 1..RETIRE + 3).contains(&tick))
++        })
++        .collect();
++    json!({"physical": per_tick, "inputs": inputs, "removedSoftCells": demolition,
++        "commands": commands})
++}

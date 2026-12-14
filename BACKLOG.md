@@ -82,8 +82,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     eight updates sooner. The [Map 29 approach audit](docs/history/cpu-current-mob-map29-approach-2026-12-14.md)
     finds that Seat Four stops throughout 60 updates of Heart grace and dies
     on expiry. A continuous East route fails the teleporter guard before
-    a rival flame expires and the mob-contact guard afterward. Check
-    departure pulses during protection the bot can observe.
+    a rival flame expires and the mob-contact guard afterward. The
+    [protected contact proof](docs/history/cpu-current-mob-protected-contact-2026-12-14.md)
+    certifies a short East departure during visible grace. A single
+    pulse still fails once its stopped suffix reaches the first unprotected
+    update. Check successive departures through ordinary native admission.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

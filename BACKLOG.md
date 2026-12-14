@@ -39,7 +39,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds that one rival bomb detonates on the elimination update in four of its
     five distinct development losses. The [Map 11 planning basis](docs/history/cpu-map11-hard70-incoming-basis-2026-12-14.md)
     shows both Hard70 losses start with a short East lease into the incoming blast
-    column. Check a West route through both visible fuses.
+    column. The [full-fuse route probe](docs/history/cpu-map11-hard70-refuge-route-2026-12-14.md)
+    finds no completed route within the tested assumptions and limits. Inspect the
+    ordinary steering target and short West pulse before changing Hard70's choices.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

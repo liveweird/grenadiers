@@ -1,0 +1,859 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/lair_survival_pulse_audit.rs
+@@ -0,0 +1,305 @@
++use std::cell::RefCell;
++
++use crate::cpu::forecast::TickWindow;
++use crate::cpu::routing::{PoseBounds, PulseLease, PulseRequest, RouteFailure, RouteMode};
++use crate::cpu::{MovementIntent, WorkBudget};
++use crate::game::{CellId, Tick};
++
++const MAX_ATTEMPTS: usize = 128;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LairPulseFailureStage {
++    ContactEnvelope,
++    TeleporterCandidateBuild,
++    TeleporterCandidatePair,
++    TeleporterSourceReach,
++    TeleporterEarlyReveal,
++    Validation,
++    StationaryBeforeStarts,
++    ScenarioPreparation,
++    MovementGeometry,
++    SpikePit,
++    PickupOrTeleporter,
++    SweptMobContact,
++    StaticGeometry,
++    Hazard,
++    ScenarioAggregation,
++    StoppedSuffix,
++    StoppedMobContact,
++    ConditionalHorizon,
++    LeaseConstruction,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LairPulseAuditOutcome {
++    Pending,
++    Rejected {
++        stage: LairPulseFailureStage,
++        failure: RouteFailure,
++    },
++    Certified {
++        endpoint: PoseBounds,
++    },
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct LairPulseAttemptAudit {
++    pub order: u16,
++    pub basis_tick: Tick,
++    pub movement: MovementIntent,
++    pub hold_ticks: u8,
++    pub start_window: TickWindow,
++    pub stopped_safe_until: Tick,
++    pub mode: RouteMode,
++    pub settled_stop_tick: Tick,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub target: Option<CellId>,
++    pub spatial_score: Option<u32>,
++    pub outcome: LairPulseAuditOutcome,
++}
++
++impl LairPulseAttemptAudit {
++    fn new(order: u16, basis_tick: Tick, request: PulseRequest, work_before: u32) -> Self {
++        Self {
++            order,
++            basis_tick,
++            movement: request.movement,
++            hold_ticks: request.hold_ticks,
++            start_window: request.start_window,
++            stopped_safe_until: request.stopped_safe_until,
++            mode: request.mode,
++            settled_stop_tick: request.settled_stop_tick,
++            work_before,
++            work_after: work_before,
++            target: None,
++            spatial_score: None,
++            outcome: LairPulseAuditOutcome::Pending,
++        }
++    }
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct LairSurvivalPulseAudit {
++    pub ordinary_movement: Option<MovementIntent>,
++    pub observed_threat: Option<bool>,
++    pub steering_target: Option<CellId>,
++    pub attempts: Vec<LairPulseAttemptAudit>,
++    pub dropped_attempts: u32,
++}
++
++#[derive(Default)]
++struct ActiveAudit {
++    audit: LairSurvivalPulseAudit,
++    current: Option<usize>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Vec<ActiveAudit>> = const { RefCell::new(Vec::new()) };
++}
++
++struct ScopeGuard(bool);
++
++impl Drop for ScopeGuard {
++    fn drop(&mut self) {
++        if self.0 {
++            ACTIVE.with(|active| {
++                active.borrow_mut().pop();
++            });
++        }
++    }
++}
++
++pub fn with_lair_survival_pulse_audit<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, LairSurvivalPulseAudit) {
++    ACTIVE.with(|active| active.borrow_mut().push(ActiveAudit::default()));
++    let mut guard = ScopeGuard(true);
++    let result = operation();
++    let state = ACTIVE.with(|active| active.borrow_mut().pop().unwrap_or_default());
++    guard.0 = false;
++    (result, state.audit)
++}
++
++pub(crate) fn begin(basis_tick: Tick, request: PulseRequest, work: &WorkBudget) -> Option<usize> {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let state = active.last_mut()?;
++        if state.audit.attempts.len() == MAX_ATTEMPTS {
++            state.audit.dropped_attempts = state.audit.dropped_attempts.saturating_add(1);
++            state.current = None;
++            return None;
++        }
++        let index = state.audit.attempts.len();
++        let order = u16::try_from(index + 1).unwrap_or(u16::MAX);
++        state.audit.attempts.push(LairPulseAttemptAudit::new(
++            order,
++            basis_tick,
++            request,
++            work.spent(),
++        ));
++        state.current = Some(index);
++        Some(index)
++    })
++}
++
++pub(crate) fn stage(stage: LairPulseFailureStage) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(state) = active.last_mut() else {
++            return;
++        };
++        let Some(index) = state.current else {
++            return;
++        };
++        let Some(row) = state.audit.attempts.get_mut(index) else {
++            return;
++        };
++        if matches!(row.outcome, LairPulseAuditOutcome::Pending) {
++            row.outcome = LairPulseAuditOutcome::Rejected {
++                stage,
++                failure: RouteFailure::NoRoute,
++            };
++        } else if let LairPulseAuditOutcome::Rejected { stage: current, .. } = &mut row.outcome {
++            *current = stage;
++        }
++    });
++}
++
++pub(crate) fn reject(failure: RouteFailure, work: &WorkBudget) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(state) = active.last_mut() else {
++            return;
++        };
++        let Some(index) = state.current.take() else {
++            return;
++        };
++        let Some(row) = state.audit.attempts.get_mut(index) else {
++            return;
++        };
++        row.work_after = work.spent();
++        match &mut row.outcome {
++            LairPulseAuditOutcome::Rejected {
++                failure: current, ..
++            } => *current = failure,
++            outcome => {
++                *outcome = LairPulseAuditOutcome::Rejected {
++                    stage: LairPulseFailureStage::ContactEnvelope,
++                    failure,
++                };
++            }
++        }
++    });
++}
++
++pub(crate) fn certify(lease: &PulseLease, work: &WorkBudget) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(state) = active.last_mut() else {
++            return;
++        };
++        let Some(index) = state.current.take() else {
++            return;
++        };
++        let Some(row) = state.audit.attempts.get_mut(index) else {
++            return;
++        };
++        row.work_after = work.spent();
++        row.outcome = LairPulseAuditOutcome::Certified {
++            endpoint: lease.pose_after(lease.hold_ticks()),
++        };
++    });
++}
++
++pub(crate) fn record_steering(movement: MovementIntent, threatened: bool, target: Option<CellId>) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(state) = active.last_mut() else {
++            return;
++        };
++        state.audit.ordinary_movement = Some(movement);
++        state.audit.observed_threat = Some(threatened);
++        state.audit.steering_target = target;
++    });
++}
++
++pub(crate) fn record_score(lease: &PulseLease, target: CellId, score: u32) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(state) = active.last_mut() else {
++            return;
++        };
++        let Some(row) = state.audit.attempts.iter_mut().rev().find(|row| {
++            row.basis_tick == lease.basis_tick()
++                && row.movement == lease.movement()
++                && row.hold_ticks == lease.hold_ticks()
++                && row.spatial_score.is_none()
++                && matches!(row.outcome, LairPulseAuditOutcome::Certified { .. })
++        }) else {
++            return;
++        };
++        row.target = Some(target);
++        row.spatial_score = Some(score);
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn request(tick: u64) -> PulseRequest {
++        PulseRequest {
++            movement: MovementIntent::Stop,
++            hold_ticks: 1,
++            start_window: TickWindow {
++                start: Tick(tick + 1),
++                end: Tick(tick + 3),
++            },
++            stopped_safe_until: Tick(tick + 12),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick: Tick(tick),
++        }
++    }
++
++    #[test]
++    fn captures_first_failure_stage_and_request_without_charging_work() {
++        let mut work = WorkBudget::new(8);
++        work.try_take(3).unwrap();
++        let (_, audit) = with_lair_survival_pulse_audit(|| {
++            let _ = begin(Tick(40), request(40), &work);
++            stage(LairPulseFailureStage::TeleporterCandidatePair);
++            reject(RouteFailure::NoRoute, &work);
++        });
++
++        assert_eq!(work.spent(), 3);
++        assert_eq!(audit.attempts.len(), 1);
++        let row = audit.attempts[0];
++        assert_eq!(row.order, 1);
++        assert_eq!(row.start_window, request(40).start_window);
++        assert_eq!(row.work_before, 3);
++        assert_eq!(row.work_after, 3);
++        assert_eq!(
++            row.outcome,
++            LairPulseAuditOutcome::Rejected {
++                stage: LairPulseFailureStage::TeleporterCandidatePair,
++                failure: RouteFailure::NoRoute,
++            }
++        );
++    }
++
++    #[test]
++    fn bounds_rows_and_reports_dropped_attempts() {
++        let work = WorkBudget::new(0);
++        let (_, audit) = with_lair_survival_pulse_audit(|| {
++            for tick in 0..(MAX_ATTEMPTS as u64 + 2) {
++                let _ = begin(Tick(tick), request(tick), &work);
++                reject(RouteFailure::WorkExhausted, &work);
++            }
++        });
++
++        assert_eq!(audit.attempts.len(), MAX_ATTEMPTS);
++        assert_eq!(audit.dropped_attempts, 2);
++        assert_eq!(audit.attempts.last().unwrap().order, 128);
++    }
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -14,0 +15 @@
++pub(crate) mod lair_survival_pulse_audit;
+@@ -35,0 +37,4 @@
++pub use lair_survival_pulse_audit::{
++    LairPulseAttemptAudit, LairPulseAuditOutcome, LairPulseFailureStage, LairSurvivalPulseAudit,
++    with_lair_survival_pulse_audit,
++};
+--- a/core/src/cpu/lair_contact_teleport.rs
++++ b/core/src/cpu/lair_contact_teleport.rs
+@@ -11,0 +12,9 @@
++
++macro_rules! audit_stage {
++    ($stage:ident) => {
++        #[cfg(feature = "cpu-experiments")]
++        crate::cpu::experimental::lair_survival_pulse_audit::stage(
++            crate::cpu::experimental::LairPulseFailureStage::$stage,
++        );
++    };
++}
+@@ -42,0 +52 @@
++    audit_stage!(TeleporterCandidateBuild);
+@@ -52,0 +63 @@
++        audit_stage!(TeleporterEarlyReveal);
+@@ -54,0 +66 @@
++    audit_stage!(TeleporterCandidatePair);
+@@ -73,0 +86 @@
++    audit_stage!(TeleporterSourceReach);
+@@ -92,0 +106 @@
++    audit_stage!(TeleporterEarlyReveal);
+--- a/core/src/cpu/routing/pulse.rs
++++ b/core/src/cpu/routing/pulse.rs
+@@ -22,0 +23,9 @@
++macro_rules! audit_stage {
++    ($stage:ident) => {
++        #[cfg(feature = "cpu-experiments")]
++        crate::cpu::experimental::lair_survival_pulse_audit::stage(
++            crate::cpu::experimental::LairPulseFailureStage::$stage,
++        );
++    };
++}
++
+@@ -55,10 +64,21 @@
+-    let envelope = contact_envelope(observation, request, work)?;
+-    let lease = certify_pulse_inner(
+-        observation,
+-        forecast,
+-        request,
+-        None,
+-        PickupSafety::Reject,
+-        Some(&envelope),
+-        work,
+-    )?;
++    #[cfg(feature = "cpu-experiments")]
++    let _ = crate::cpu::experimental::lair_survival_pulse_audit::begin(
++        observation.parts().tick,
++        request,
++        work,
++    );
++    let envelope = audit_route_result(contact_envelope(observation, request, work), work)?;
++    let lease = audit_route_result(
++        certify_pulse_inner(
++            observation,
++            forecast,
++            request,
++            None,
++            PickupSafety::Reject,
++            Some(&envelope),
++            work,
++        ),
++        work,
++    )?;
++    #[cfg(feature = "cpu-experiments")]
++    crate::cpu::experimental::lair_survival_pulse_audit::certify(&lease, work);
+@@ -98,10 +118,21 @@
+-    let envelope = contact_envelope(observation, request, work)?;
+-    let lease = certify_pulse_inner(
+-        observation,
+-        forecast,
+-        request,
+-        Some(origin),
+-        PickupSafety::Reject,
+-        Some(&envelope),
+-        work,
+-    )?;
++    #[cfg(feature = "cpu-experiments")]
++    let _ = crate::cpu::experimental::lair_survival_pulse_audit::begin(
++        observation.parts().tick,
++        request,
++        work,
++    );
++    let envelope = audit_route_result(contact_envelope(observation, request, work), work)?;
++    let lease = audit_route_result(
++        certify_pulse_inner(
++            observation,
++            forecast,
++            request,
++            Some(origin),
++            PickupSafety::Reject,
++            Some(&envelope),
++            work,
++        ),
++        work,
++    )?;
++    #[cfg(feature = "cpu-experiments")]
++    crate::cpu::experimental::lair_survival_pulse_audit::certify(&lease, work);
+@@ -122,0 +154 @@
++    audit_stage!(Validation);
+@@ -129,0 +162 @@
++    audit_stage!(ScenarioPreparation);
+@@ -136,0 +170 @@
++    audit_stage!(StationaryBeforeStarts);
+@@ -164,0 +199 @@
++    audit_stage!(ScenarioPreparation);
+@@ -192,0 +228 @@
++            audit_stage!(MovementGeometry);
+@@ -208,0 +245 @@
++            audit_stage!(SpikePit);
+@@ -209,0 +247 @@
++            audit_stage!(MovementGeometry);
+@@ -210,0 +249 @@
++            audit_stage!(PickupOrTeleporter);
+@@ -222,0 +262 @@
++            audit_stage!(SweptMobContact);
+@@ -229,0 +270 @@
++            audit_stage!(StaticGeometry);
+@@ -232,0 +274 @@
++            audit_stage!(Hazard);
+@@ -244,0 +287 @@
++        audit_stage!(ScenarioAggregation);
+@@ -254,0 +298 @@
++    audit_stage!(StoppedSuffix);
+@@ -270,0 +315 @@
++        audit_stage!(StoppedMobContact);
+@@ -285,0 +331 @@
++    audit_stage!(ConditionalHorizon);
+@@ -295,0 +342 @@
++    audit_stage!(LeaseConstruction);
+@@ -308,0 +356,13 @@
++fn audit_route_result<T>(
++    result: Result<T, RouteFailure>,
++    work: &WorkBudget,
++) -> Result<T, RouteFailure> {
++    #[cfg(feature = "cpu-experiments")]
++    if let Err(failure) = &result {
++        crate::cpu::experimental::lair_survival_pulse_audit::reject(*failure, work);
++    }
++    #[cfg(not(feature = "cpu-experiments"))]
++    let _ = work;
++    result
++}
++
+--- a/core/src/cpu/survival/steering.rs
++++ b/core/src/cpu/survival/steering.rs
+@@ -101 +101 @@
+-        return ordinary
++        let target = ordinary
+@@ -108,0 +109,2 @@
++        record_steering_audit(ordinary.intent.movement, threatened, target);
++        return target;
+@@ -110,0 +113 @@
++        record_steering_audit(ordinary.intent.movement, threatened, Some(current));
+@@ -122 +125,12 @@
+-    refuge_step(observation, forecast, current, &occupied, work)
++    let target = refuge_step(observation, forecast, current, &occupied, work);
++    record_steering_audit(ordinary.intent.movement, threatened, target);
++    target
++}
++
++fn record_steering_audit(movement: MovementIntent, threatened: bool, target: Option<CellId>) {
++    #[cfg(feature = "cpu-experiments")]
++    crate::cpu::experimental::lair_survival_pulse_audit::record_steering(
++        movement, threatened, target,
++    );
++    #[cfg(not(feature = "cpu-experiments"))]
++    let _ = (movement, threatened, target);
+@@ -207,2 +221,2 @@
+-    let target = Position::center(target);
+-    bounds
++    let target_position = Position::center(target);
++    let score = bounds
+@@ -211,2 +225,2 @@
+-        .abs_diff(target.x)
+-        .max(bounds.max().x.abs_diff(target.x))
++        .abs_diff(target_position.x)
++        .max(bounds.max().x.abs_diff(target_position.x))
+@@ -216,2 +230,5 @@
+-            .abs_diff(target.y)
+-            .max(bounds.max().y.abs_diff(target.y))
++            .abs_diff(target_position.y)
++            .max(bounds.max().y.abs_diff(target_position.y));
++    #[cfg(feature = "cpu-experiments")]
++    crate::cpu::experimental::lair_survival_pulse_audit::record_score(lease, target, score);
++    score
+--- a/server/src/game/rooms/cpu/worker.rs
++++ b/server/src/game/rooms/cpu/worker.rs
+@@ -59,0 +60 @@
++    pub contact: Option<&'a grenadiers_core::cpu::MobContactLease>,
+--- a/server/src/game/rooms/cpu/worker_execution.rs
++++ b/server/src/game/rooms/cpu/worker_execution.rs
+@@ -79,2 +79,2 @@
+-        let (plan, has_contact) = match &outcome {
+-            WorkerPlan::Ordinary { plan, contact } => (Some(plan.as_ref()), contact.is_some()),
++        let (plan, contact) = match &outcome {
++            WorkerPlan::Ordinary { plan, contact } => (Some(plan.as_ref()), contact.as_ref()),
+@@ -83 +83 @@
+-            | WorkerPlan::NoReplacement => (None, false),
++            | WorkerPlan::NoReplacement => (None, None),
+@@ -97 +97,2 @@
+-            has_contact,
++            contact,
++            has_contact: contact.is_some(),
+--- a/server/src/game/rooms/roster_owner/current_default_terminal_projection.rs
++++ b/server/src/game/rooms/roster_owner/current_default_terminal_projection.rs
+@@ -60 +60 @@
+-pub(super) fn observation_value(observation: &Observation) -> Value {
++pub(in crate::game::rooms::roster_owner) fn observation_value(observation: &Observation) -> Value {
+@@ -95,0 +96,6 @@
++        "arena": {
++            "width": parts.arena.width,
++            "height": parts.arena.height,
++            "blocks": parts.arena.blocks.iter().map(|cell| [cell.column, cell.row])
++                .collect::<Vec<_>>(),
++        },
+@@ -112 +118,4 @@
+-pub(super) fn physical_value(state: &State, report: &StepReport) -> Value {
++pub(in crate::game::rooms::roster_owner) fn physical_value(
++    state: &State,
++    report: &StepReport,
++) -> Value {
+--- a/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_default_terminal_tests.rs
+@@ -23 +23 @@
+-mod projection;
++pub(super) mod projection;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_stop_basis_tests.rs
+@@ -0,0 +1,286 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        WorkBudget,
++        experimental::{
++            LairPulseAuditOutcome, LairSurvivalPulseAudit, with_lair_survival_pulse_audit,
++        },
++        survival::{
++            TeleporterRecoveryChoice, WORK_ALLOWANCE, plan_hard_opportunity_v70_with_origin,
++            select_teleporter_recovery_v50,
++        },
++    },
++    game::{SeatId, State, StepReport},
++    room::{CpuDifficulty, CpuPolicy},
++};
++use serde_json::{Value, json};
++
++use super::{
++    current_default_terminal_tests::projection::{observation_value, physical_value},
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::cpu::{CpuPlanner, PlannedResultWitness, PumpReport};
++
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_MOB_STOP_BASIS=";
++
++#[derive(Clone, Copy)]
++struct Target {
++    arena: u8,
++    script: ReferenceScript,
++    first: u64,
++    last: u64,
++    result: &'static str,
++    updates: u64,
++}
++
++struct Active {
++    target: Target,
++    plans: Vec<Value>,
++    physical: Vec<Value>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    let capturing = ACTIVE.with(|active| active.borrow().is_some());
++    if !capturing {
++        return planner.pump_for_test(usize::MAX);
++    }
++    planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let tick = witness.basis.observation.parts().tick.0;
++    let selected = ACTIVE.with(|active| {
++        active.borrow().as_ref().is_some_and(|active| {
++            witness.basis.observation.parts().recipient == SeatId::Two
++                && (active.target.first..=active.target.last).contains(&tick)
++        })
++    });
++    if !selected {
++        return;
++    }
++    assert_eq!(*witness.basis.policy, CpuPolicy::UtilityV70);
++    let actual = witness
++        .plan
++        .expect("target worker result is an ordinary plan");
++    let mut rng = witness.rng_before.clone();
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let (cloned, pulse_audit) = with_lair_survival_pulse_audit(|| {
++        plan_hard_opportunity_v70_with_origin(
++            witness.basis.observation,
++            witness.basis.memory,
++            witness.basis.hazard_memory,
++            witness.basis.settled_stop_tick,
++            witness.basis.escape_origin,
++            &mut rng,
++            &mut work,
++        )
++    });
++    let ordinary = cloned.expect("authentic Hard70 clone plans from the captured basis");
++    let ordinary_work = work.spent();
++    let TeleporterRecoveryChoice::Ordinary(cloned) = select_teleporter_recovery_v50(
++        witness.basis.observation,
++        witness.basis.hazard_memory,
++        witness.basis.settled_stop_tick,
++        witness.basis.memory,
++        witness.basis.escape_origin,
++        ordinary,
++        &mut work,
++    ) else {
++        panic!("cloned teleporter selection differed from the worker's ordinary result");
++    };
++    assert_eq!(pulse_audit.dropped_attempts, 0);
++    assert_eq!(cloned.survival, *actual);
++    assert_eq!(cloned.contact.as_ref(), witness.contact);
++    assert_eq!(work.spent(), witness.work_spent);
++    assert_eq!(rng.draws(), witness.rng_draws_after);
++    assert_eq!(witness.rng_draws_before, witness.rng_before.draws());
++    ACTIVE.with(|active| {
++        active.borrow_mut().as_mut().unwrap().plans.push(json!({
++            "observation": observation_value(witness.basis.observation),
++            "memory": format!("{:?}", witness.basis.memory),
++            "hazardMemory": format!("{:?}", witness.basis.hazard_memory),
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "escapeOriginPresent": witness.basis.escape_origin.is_some(),
++            "rngBefore": {"key": format!("{:?}", witness.rng_before.key()),
++                "draws": witness.rng_draws_before},
++            "actualResult": plan_value(actual, witness.contact),
++            "clonedContact": format!("{:?}", cloned.contact),
++            "lairSurvivalPulseAudit": pulse_audit_value(&pulse_audit),
++            "ordinaryWorkSpent": ordinary_work,
++            "teleporterSelectionWork": work.spent() - ordinary_work,
++            "workSpent": witness.work_spent,
++            "rngDrawsAfter": witness.rng_draws_after,
++        }));
++    });
++}
++
++fn pulse_audit_value(audit: &LairSurvivalPulseAudit) -> Value {
++    json!({
++        "ordinaryMovement": format!("{:?}", audit.ordinary_movement),
++        "observedThreat": audit.observed_threat,
++        "steeringTarget": audit.steering_target.map(|cell| [cell.column, cell.row]),
++        "droppedAttempts": audit.dropped_attempts,
++        "attempts": audit.attempts.iter().map(|attempt| {
++            let (outcome, stage, failure, endpoint) = match attempt.outcome {
++                LairPulseAuditOutcome::Pending => ("pending", None, None, None),
++                LairPulseAuditOutcome::Rejected { stage, failure } => (
++                    "rejected", Some(format!("{stage:?}")), Some(format!("{failure:?}")), None,
++                ),
++                LairPulseAuditOutcome::Certified { endpoint } => (
++                    "certified", None, None, Some(format!("{endpoint:?}")),
++                ),
++            };
++            json!({
++                "order": attempt.order,
++                "basisTick": attempt.basis_tick.0,
++                "movement": format!("{:?}", attempt.movement),
++                "holdTicks": attempt.hold_ticks,
++                "startWindow": format!("{:?}", attempt.start_window),
++                "stoppedSafeUntil": attempt.stopped_safe_until.0,
++                "mode": format!("{:?}", attempt.mode),
++                "settledStopTick": attempt.settled_stop_tick.0,
++                "workBefore": attempt.work_before,
++                "workAfter": attempt.work_after,
++                "target": attempt.target.map(|cell| [cell.column, cell.row]),
++                "spatialScore": attempt.spatial_score,
++                "outcome": outcome,
++                "failureStage": stage,
++                "failure": failure,
++                "certifiedEndpoint": endpoint,
++            })
++        }).collect::<Vec<_>>(),
++    })
++}
++
++fn plan_value(
++    plan: &grenadiers_core::cpu::survival::SurvivalPlan,
++    contact: Option<&grenadiers_core::cpu::MobContactLease>,
++) -> Value {
++    json!({
++        "intent": format!("{:?}", plan.control.intent),
++        "control": format!("{:?}", plan.control),
++        "lease": format!("{:?}", plan.lease),
++        "execution": format!("{:?}", plan.execution),
++        "contact": format!("{:?}", contact),
++    })
++}
++
++pub(super) fn observe_step(state: &State, report: &StepReport) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        let tick = state.tick().0;
++        if (active.target.first..=active.target.last.saturating_add(3)).contains(&tick)
++            && (!report.events.is_empty()
++                || tick == active.target.first
++                || tick == active.target.last
++                || tick == active.target.last.saturating_add(3))
++        {
++            active.physical.push(physical_value(state, report));
++        }
++    });
++}
++
++#[test]
++#[ignore = "opt-in current-default mob-stop planning-basis diagnostic"]
++fn selected_current_mob_stop_bases() {
++    for target in [
++        Target {
++            arena: 67,
++            script: ReferenceScript::BombRetreat,
++            first: 1086,
++            last: 1116,
++            result: "Winner(Three)",
++            updates: 2161,
++        },
++        Target {
++            arena: 41,
++            script: ReferenceScript::FixedIdle,
++            first: 864,
++            last: 897,
++            result: "Winner(Three)",
++            updates: 2380,
++        },
++    ] {
++        run_target(target);
++    }
++}
++
++fn run_target(target: Target) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    target,
++                    plans: Vec::new(),
++                    physical: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    let guard = Guard;
++    let case = EvaluationCase {
++        label: "current-mob-stop-basis",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: target.arena,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: target.script,
++    };
++    let evidence = run(case, FULL_ROUND_CAP).expect("fixed live default evaluation");
++    assert_native(&evidence, target);
++    let active = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    assert!(
++        !active.plans.is_empty(),
++        "target interval must contain real worker bases"
++    );
++    println!(
++        "{MARKER}{}",
++        json!({
++            "case": {"arenaSeed": target.arena, "script": target.script,
++                "simulationRootSeed": 113, "cpuSeedFingerprints": [71, 72, 73]},
++            "workerBases": active.plans,
++            "boundedPhysicalReports": active.physical,
++            "native": evidence.measurement.deterministic,
++            "semantics": {
++                "workerBases": "real queued SeatTwo Hard70 jobs; clones run only inside witness callback",
++                "physical": "post-step physical state and same StepReport event tick",
++            },
++        })
++    );
++    drop(guard);
++}
++
++fn assert_native(evidence: &EpisodeEvidence, target: Target) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.round_result.as_deref(), Some(target.result));
++    assert_eq!(report.running_updates, target.updates);
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(
++        report.queue.outstanding + report.queue.failed + report.queue.dropped,
++        0
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -193 +193 @@
+-        merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
++        merge_planning(&mut planning, pump_planner(&planner));
+@@ -218,0 +219,2 @@
++        #[cfg(test)]
++        super::current_mob_stop_basis_tests::observe_step(state, report);
+@@ -224,2 +226,2 @@
+-    merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
+-    let final_drain = planner.pump_for_test(usize::MAX);
++    merge_planning(&mut planning, pump_planner(&planner));
++    let final_drain = pump_planner(&planner);
+@@ -299,0 +302,7 @@
++fn pump_planner(planner: &CpuPlanner) -> PumpReport {
++    #[cfg(test)]
++    return super::current_mob_stop_basis_tests::pump(planner);
++    #[cfg(not(test))]
++    planner.pump_for_test(usize::MAX)
++}
++
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -14,0 +15,2 @@
++#[cfg(test)]
++mod current_mob_stop_basis_tests;

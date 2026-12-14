@@ -1,0 +1,87 @@
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -23 +23 @@
+-#[derive(Default, Serialize)]
++#[derive(Serialize)]
+@@ -25,0 +26,2 @@
++    #[serde(skip)]
++    interval: std::ops::RangeInclusive<u64>,
+@@ -58 +60,4 @@
+-fn capture<T>(operation: impl FnOnce() -> T) -> (T, Trace) {
++fn capture<T>(
++    interval: std::ops::RangeInclusive<u64>,
++    operation: impl FnOnce() -> T,
++) -> (T, Trace) {
+@@ -62 +67,6 @@
+-        *trace = Some(Trace::default());
++        *trace = Some(Trace {
++            interval,
++            moves: Vec::new(),
++            steps: Vec::new(),
++            eliminated_at: None,
++        });
+@@ -73 +82,0 @@
+-        && (TRACE_START..=TRACE_END).contains(&tick.0)
+@@ -77 +86,3 @@
+-            if let Some(trace) = trace.borrow_mut().as_mut() {
++            if let Some(trace) = trace.borrow_mut().as_mut()
++                && trace.interval.contains(&tick.0)
++            {
+@@ -99 +110 @@
+-        if (TRACE_START..=TRACE_END).contains(&report.tick.0) {
++        if trace.interval.contains(&report.tick.0) {
+@@ -127 +138 @@
+-    let (control, baseline) = capture(native);
++    let (control, baseline) = capture(TRACE_START..=TRACE_END, native);
+@@ -158 +169,3 @@
+-            with_lair_lateral_witness(FOCAL, first, through, direction, hold, || capture(native));
++            with_lair_lateral_witness(FOCAL, first, through, direction, hold, || {
++                capture(TRACE_START..=TRACE_END, native)
++            });
+@@ -168,0 +182,46 @@
++            }));
++        }
++    }
++}
++
++#[test]
++#[ignore = "opt-in Map41 early East pulse through real owner admission"]
++fn selected_current_mob_early_east() {
++    let case = EvaluationCase {
++        label: "current-mob-early-east",
++        difficulty: CpuDifficulty::Hard,
++        arena_seed: 41,
++        simulation_root_seed: 113,
++        cpu_seed_set: 71,
++        script: ReferenceScript::FixedIdle,
++    };
++    let native = || {
++        capture(834..=975, || {
++            run(case, FULL_ROUND_CAP).expect("fixed native round")
++        })
++    };
++    let (control, baseline) = native();
++    assert_run(&control);
++    assert_eq!(control.measurement.deterministic.running_updates, 2380);
++    assert_eq!(baseline.eliminated_at, Some(898));
++    emit("ordinary", None, &control, &baseline, None);
++
++    for (label, first, through, hold) in [
++        ("earliest-full", 837, 855, 12),
++        ("earliest-short", 837, 855, 3),
++        ("later-full", 849, 867, 12),
++        ("later-short", 849, 867, 3),
++    ] {
++        let ((trial, trace), witness) = with_lair_lateral_witness(
++            FOCAL,
++            Tick(first),
++            Tick(through),
++            Direction::East,
++            hold,
++            native,
++        );
++        assert_run(&trial);
++        emit(label, Some(Tick(through)), &trial, &trace, Some(&witness));
++        if let Some(selected) = witness.certified.first() {
++            assert!(trace.moves.iter().any(|movement| {
++                movement.accepted_at == selected.0 && movement.direction.as_deref() == Some("East")

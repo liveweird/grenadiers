@@ -1,0 +1,408 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_pre_turn_projection.rs
+@@ -0,0 +1,132 @@
++use grenadiers_core::game::{CellId, SeatId, State, StepReport, Terrain};
++use serde_json::{Value, json};
++
++use super::super::driver::Driver;
++
++pub(super) fn static_geometry(state: &State, arena: u8) -> Value {
++    let (columns, rows) = bounds(arena);
++    let blocks = state.world().arena().blocks();
++    let lairs = state
++        .lair_statuses()
++        .into_iter()
++        .flatten()
++        .map(|lair| lair.cell)
++        .collect::<Vec<_>>();
++    let arena_ref = state.world().arena();
++    let symbol = |cell: CellId| {
++        if lairs.contains(&cell) {
++            'L'
++        } else if blocks.contains(&cell) {
++            '+'
++        } else if arena_ref.terrain(cell) == Some(Terrain::Wall) {
++            '#'
++        } else {
++            '.'
++        }
++    };
++    let full_ascii = (0..arena_ref.height())
++        .map(|row| {
++            (0..arena_ref.width())
++                .map(|column| symbol(CellId::new(column, row)))
++                .collect::<String>()
++        })
++        .collect::<Vec<_>>();
++    let cells = rows
++        .flat_map(|row| {
++            columns.clone().map(move |column| {
++                let cell = CellId::new(column, row);
++                let kind = match symbol(cell) {
++                    'L' => "lair",
++                    '+' => "softBlock",
++                    '#' => "hardWall",
++                    '.' => "passable",
++                    _ => unreachable!(),
++                };
++                json!({"cell": [column, row], "kind": kind})
++            })
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "fullAscii": {"legend": {"#": "hardWall", "+": "softBlock",
++            "L": "lair", ".": "passable"}, "rows": full_ascii},
++        "local": {"bounds": bounds_value(arena), "cells": cells},
++    })
++}
++
++pub(super) fn poststep(
++    driver: &Driver,
++    state: &State,
++    report: &StepReport,
++    previous: Option<(i32, i32)>,
++    arena: u8,
++) -> Value {
++    let actor = state.actor(SeatId::Two).expect("fixed CPU seat");
++    let position = actor.position();
++    let (columns, rows) = bounds(arena);
++    let in_bounds = |cell: CellId| columns.contains(&cell.column) && rows.contains(&cell.row);
++    let receipt = driver.current_movement_receipt_for_experiment(SeatId::Two);
++    let world = grenadiers_core::cpu::WorldId {
++        room_instance: driver.runtime.identity().registry_serial,
++        physical_round: 1,
++    };
++    let controller = driver
++        .cpus
++        .iter()
++        .find(|cpu| cpu.seat() == SeatId::Two)
++        .and_then(|cpu| cpu.intent_debug_summary_for(world));
++    let public = state.public_view();
++    json!({
++        "tick": state.tick().0,
++        "seatTwo": {"alive": actor.alive(), "position": point(position),
++            "heading": format!("{:?}", actor.heading()),
++            "signedDisplacement": previous.map(|(x, y)| [position.x - x, position.y - y])},
++        "activeMovementReceipt": receipt.map(|receipt| json!({
++            "id": receipt.id, "admissionTick": receipt.admission_tick.0,
++            "movement": format!("{:?}", receipt.movement),
++            "commandEpoch": receipt.command_epoch,
++        })),
++        "controller": controller.map(|summary| json!({
++            "phase": format!("{:?}", summary.phase), "target": format!("{:?}", summary.target),
++        })),
++        "mobs": state.mobs().iter().map(|mob| json!({"id": mob.id.0,
++            "position": point(mob.position), "heading": format!("{:?}", mob.heading),
++            "frozen": mob.frozen})).collect::<Vec<_>>(),
++        "localSoftBlocks": state.world().arena().blocks().iter().copied()
++            .filter(|cell| in_bounds(*cell)).map(cell).collect::<Vec<_>>(),
++        "localPits": state.spike_pits().unwrap_or_default().iter().filter(|pit| in_bounds(pit.cell))
++            .map(|pit| json!({"cell": cell(pit.cell), "phase": format!("{:?}", pit.phase),
++                "remainingTicks": pit.remaining_ticks})).collect::<Vec<_>>(),
++        "localBombs": public.bombs.iter().filter(|bomb| in_bounds(bomb.cell))
++            .map(|bomb| json!({"id": bomb.id.0, "owner": bomb.owner.0, "cell": cell(bomb.cell),
++                "range": bomb.range, "trigger": format!("{:?}", bomb.trigger)})).collect::<Vec<_>>(),
++        "localFlames": public.flames.iter().filter(|flame| in_bounds(flame.cell))
++            .map(|flame| json!({"cell": cell(flame.cell), "expiresAt": flame.expires_at.0}))
++            .collect::<Vec<_>>(),
++        "localPickups": public.pickups.iter().filter(|pickup| in_bounds(pickup.cell))
++            .map(|pickup| json!({"cell": cell(pickup.cell), "kind": format!("{:?}", pickup.kind)}))
++            .collect::<Vec<_>>(),
++        "events": report.events.iter().map(|event| json!({"tick": event.tick.0,
++            "kind": format!("{:?}", event.kind)})).collect::<Vec<_>>(),
++    })
++}
++
++fn bounds(arena: u8) -> (std::ops::RangeInclusive<u16>, std::ops::RangeInclusive<u16>) {
++    match arena {
++        41 => (9..=13, 1..=5),
++        67 => (9..=13, 1..=7),
++        _ => unreachable!(),
++    }
++}
++
++fn bounds_value(arena: u8) -> Value {
++    let (columns, rows) = bounds(arena);
++    json!({"columns": [*columns.start(), *columns.end()], "rows": [*rows.start(), *rows.end()]})
++}
++
++fn cell(cell: CellId) -> [u16; 2] {
++    [cell.column, cell.row]
++}
++
++fn point(position: grenadiers_core::game::Position) -> Value {
++    json!({"x": position.x, "y": position.y, "cell": position.cell().map(cell)})
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_pre_turn_tests.rs
+@@ -0,0 +1,244 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    game::{SeatId, State, StepReport},
++    room::CpuDifficulty,
++};
++use serde_json::{Value, json};
++
++use super::{
++    current_default_terminal_tests::projection::observation_value,
++    driver::Driver,
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::cpu::{CpuPlanner, PlannedResultWitness, PumpReport};
++use crate::game::rooms::roster_runtime::{RosterAction, RosterRuntime};
++
++#[path = "current_mob_pre_turn_projection.rs"]
++mod projection;
++
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_MOB_PRE_TURN=";
++
++#[derive(Clone, Copy)]
++struct Target {
++    arena: u8,
++    script: ReferenceScript,
++    first: u64,
++    last: u64,
++    result: &'static str,
++    updates: u64,
++}
++
++struct Active {
++    target: Target,
++    geometry: Option<Value>,
++    plans: Vec<Value>,
++    actions: Vec<Value>,
++    steps: Vec<Value>,
++    previous: Option<(i32, i32)>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub(super) fn configure_driver(driver: &mut Driver) {
++    if ACTIVE.with(|active| active.borrow().is_some()) {
++        driver.enable_wait_witnesses_for_experiment();
++    }
++}
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| active.borrow().is_none()) {
++        return super::current_mob_stop_basis_tests::pump(planner);
++    }
++    planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let parts = witness.basis.observation.parts();
++    let selected = ACTIVE.with(|active| {
++        active.borrow().as_ref().is_some_and(|active| {
++            parts.recipient == SeatId::Two
++                && (active.target.first..=active.target.last).contains(&parts.tick.0)
++        })
++    });
++    if !selected {
++        return;
++    }
++    ACTIVE.with(|active| {
++        active.borrow_mut().as_mut().unwrap().plans.push(json!({
++            "observation": observation_value(witness.basis.observation),
++            "memory": format!("{:?}", witness.basis.memory),
++            "hazardMemory": format!("{:?}", witness.basis.hazard_memory),
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "escapeOriginPresent": witness.basis.escape_origin.is_some(),
++            "intent": witness.plan.map(|plan| format!("{:?}", plan.control.intent)),
++            "holdTicks": witness.plan.map(|plan| plan.control.hold_ticks),
++            "lease": witness.plan.and_then(|plan| plan.lease.as_ref()).map(|lease| json!({
++                "movement": format!("{:?}", lease.movement()), "holdTicks": lease.hold_ticks(),
++                "startWindow": format!("{:?}", lease.start_window()),
++                "safeUntil": lease.safe_until().0, "assurance": format!("{:?}", lease.assurance()),
++            })),
++            "contact": format!("{:?}", witness.contact),
++            "workSpent": witness.work_spent,
++            "rngDraws": {"before": witness.rng_draws_before, "after": witness.rng_draws_after},
++        }));
++    });
++}
++
++pub(super) fn observe_action(runtime: &RosterRuntime, seat: SeatId, action: &RosterAction) {
++    let tick = runtime.lifecycle().tick().0;
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        if seat == SeatId::Two && (active.target.first..=active.target.last).contains(&tick) {
++            active
++                .actions
++                .push(json!({"preOperationLifecycleTick": tick,
++                "action": format!("{action:?}")}));
++        }
++    });
++}
++
++pub(super) fn observe_step(driver: &Driver, state: &State, report: &StepReport) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active.as_mut() else {
++            return;
++        };
++        let tick = state.tick().0;
++        if !(active.target.first..=active.target.last).contains(&tick) {
++            return;
++        }
++        if active.geometry.is_none() {
++            active.geometry = Some(projection::static_geometry(state, active.target.arena));
++        }
++        let actor = state.actor(SeatId::Two).unwrap();
++        active.steps.push(projection::poststep(
++            driver,
++            state,
++            report,
++            active.previous,
++            active.target.arena,
++        ));
++        active.previous = Some((actor.position().x, actor.position().y));
++    });
++}
++
++#[test]
++#[ignore = "opt-in current-default mob pre-turn native trace"]
++fn selected_current_mob_pre_turn_routes() {
++    for target in [
++        Target {
++            arena: 41,
++            script: ReferenceScript::FixedIdle,
++            first: 837,
++            last: 879,
++            result: "Winner(Three)",
++            updates: 2_380,
++        },
++        Target {
++            arena: 67,
++            script: ReferenceScript::BombRetreat,
++            first: 960,
++            last: 1_092,
++            result: "Winner(Three)",
++            updates: 2_161,
++        },
++    ] {
++        run_target(target);
++    }
++}
++
++fn run_target(target: Target) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    target,
++                    geometry: None,
++                    plans: Vec::new(),
++                    actions: Vec::new(),
++                    steps: Vec::new(),
++                    previous: None,
++                })
++                .is_none()
++        )
++    });
++    let guard = Guard;
++    let evidence = run(
++        EvaluationCase {
++            label: "current-mob-pre-turn",
++            difficulty: CpuDifficulty::Hard,
++            arena_seed: target.arena,
++            simulation_root_seed: 113,
++            cpu_seed_set: 71,
++            script: target.script,
++        },
++        FULL_ROUND_CAP,
++    )
++    .expect("fixed native control");
++    assert_native(&evidence, target);
++    let active = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    assert!(!active.plans.is_empty() && !active.actions.is_empty() && !active.steps.is_empty());
++    if target.arena == 41 {
++        assert!(active.actions.iter().any(|action| {
++            action["preOperationLifecycleTick"].as_u64() == Some(861)
++                && action["action"]
++                    .as_str()
++                    .is_some_and(|action| action.contains("North"))
++        }));
++        assert!(
++            active
++                .plans
++                .iter()
++                .filter(|plan| plan["observation"]["tick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick < 861))
++                .count()
++                >= 2
++        );
++    }
++    println!(
++        "{MARKER}{}",
++        json!({
++            "case": {"arenaSeed": target.arena, "script": target.script,
++                "simulationRootSeed": 113, "cpuSeedFingerprints": [71, 72, 73]},
++            "staticLocalGeometry": active.geometry, "realWorkerSubmissions": active.plans,
++            "orderedAcceptedSeatTwoInputs": active.actions, "postStepTrajectory": active.steps,
++            "native": evidence.measurement.deterministic,
++            "semantics": "observation only; signed displacement is poststep position delta",
++        })
++    );
++    drop(guard);
++}
++
++fn assert_native(evidence: &EpisodeEvidence, target: Target) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.round_result.as_deref(), Some(target.result));
++    assert_eq!(report.running_updates, target.updates);
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(
++        report.queue.outstanding + report.queue.failed + report.queue.dropped,
++        0
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -168,0 +169,2 @@
++    #[cfg(feature = "cpu-experiments")]
++    super::current_mob_pre_turn_tests::configure_driver(&mut driver);
+@@ -220,0 +223,2 @@
++        #[cfg(feature = "cpu-experiments")]
++        super::current_mob_pre_turn_tests::observe_step(&driver, state, report);
+@@ -304 +308,6 @@
+-    return super::current_mob_stop_basis_tests::pump(planner);
++    {
++        #[cfg(feature = "cpu-experiments")]
++        return super::current_mob_pre_turn_tests::pump(planner);
++        #[cfg(not(feature = "cpu-experiments"))]
++        return super::current_mob_stop_basis_tests::pump(planner);
++    }
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_recording.rs
+@@ -131,0 +132,2 @@
++                #[cfg(all(test, feature = "cpu-experiments"))]
++                super::current_mob_pre_turn_tests::observe_action(shadow.runtime(), seat, &action);
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -14,0 +15,2 @@
++#[cfg(all(test, feature = "cpu-experiments"))]
++mod current_mob_pre_turn_tests;

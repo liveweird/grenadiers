@@ -43,8 +43,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds no completed route within the tested assumptions and limits. The
     [pulse audit](docs/history/cpu-map11-hard70-pulse-audit-2026-12-14.md)
     confirms West is already certified. A Bomb Capacity pickup blocks the western
-    refuge in ordinary steering. Check passive-upgrade traversal through native
-    pulse admission.
+    refuge in ordinary steering. The [passive refuge trial](docs/history/cpu-map11-passive-refuge-2026-12-14.md)
+    admits the West pulse, collects the upgrade and turns both native losses into
+    draws. Compare the rule across the full Hard70 development set.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

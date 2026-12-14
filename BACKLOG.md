@@ -136,8 +136,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     survives the decisive blast and draws on both seed labels. The
     [structural fuse screen](docs/history/cpu-future-fuse-guard-2026-12-14.md)
     reproduces both draws and loses the Map 23 Seat Two Reactive matchup.
-    The aggregate score stays at 57. Trace the new loss before narrowing
-    the guard.
+    The aggregate score stays at 57. The [Map 23 loss trace](docs/history/cpu-map23-future-fuse-loss-2026-12-14.md)
+    finds both arms survive the first fuses and the trial dies to a later
+    Reactive bomb. Screen a narrower trigger that accounts for how much
+    time the ordinary escape leaves to move.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

@@ -1,0 +1,357 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_future_fuse_guard_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_future_fuse_guard_development.rs
+@@ -9,0 +10,3 @@
++
++#[path = "cpu_challenger_league_map23_future_fuse_loss_tests.rs"]
++mod map23_future_fuse_loss_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map23_future_fuse_loss_tests.rs
+@@ -0,0 +1,348 @@
++use std::collections::BTreeSet;
++
++use grenadiers_core::{
++    cpu::experimental::{
++        future_fuse_retained_guard::{
++            FutureFuseRetainedGuardOutcome, FutureFuseRetainedGuardSummary,
++            FutureFuseRetainedGuardWitness, with_future_fuse_retained_guard,
++        },
++        with_quiet_frontier_escape_development,
++    },
++    game::{SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::super::super::super::super::super::{
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++};
++use super::super::{CombinedCaptured, capture_combined};
++
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_MAP23_FUTURE_FUSE_LOSS=";
++const SIMULATION_SEEDS: [u8; 2] = [101, 211];
++const CONTROL_FINGERPRINT: &str = "b08a4322c751cf59";
++const TRIAL_FINGERPRINT: &str = "d76b47b2f0ee41d2";
++const EXECUTION_TICK: u64 = 5_833;
++const OWN_BOMB_ID: u32 = 47;
++const RIVAL_BOMB_ID: u32 = 48;
++
++struct NativeArm {
++    combined: CombinedCaptured,
++    native: Map41SurvivalCapture,
++    guard: Option<FutureFuseRetainedGuardSummary>,
++}
++
++#[test]
++#[ignore = "opt-in read-only paired Map23 future-fuse loss trace"]
++fn selected_map23_future_fuse_loss_trace() {
++    let mut rows = Vec::with_capacity(SIMULATION_SEEDS.len());
++    let mut control_evidence = None;
++    let mut trial_evidence = None;
++    for simulation_seed in SIMULATION_SEEDS {
++        let case = fixed_case(simulation_seed);
++        let control = capture_control(case);
++        let trial = capture_trial(case);
++        assert_arm(&control, case, false);
++        assert_arm(&trial, case, true);
++        let control_physical = physical_evidence(&control, None);
++        let selected = selected_witness(trial.guard.as_ref().expect("trial guard summary"));
++        let trial_physical = physical_evidence(&trial, Some(selected));
++        if let Some(expected) = &control_evidence {
++            assert_eq!(expected, &control_physical, "control seed labels diverged");
++        } else {
++            control_evidence = Some(control_physical.clone());
++        }
++        if let Some(expected) = &trial_evidence {
++            assert_eq!(expected, &trial_physical, "trial seed labels diverged");
++        } else {
++            trial_evidence = Some(trial_physical.clone());
++        }
++        rows.push(json!({
++            "simulationSeedLabel": simulation_seed,
++            "control": arm_projection(&control, control_physical, None),
++            "trial": arm_projection(&trial, trial_physical, Some(selected)),
++        }));
++    }
++    println!(
++        "{REPORT_PREFIX}{}",
++        json!({
++            "auditKind": "readOnlyPairedNativeFutureFuseLoss",
++            "case": [23, "two", "aggressive-reactive-v2"],
++            "simulationSeedLabels": SIMULATION_SEEDS,
++            "comparison": "combined scopes control versus quiet-frontier plus future-fuse retained guard trial",
++            "modeledProofIsNotPhysicalSurvival": true,
++            "pairs": rows,
++        })
++    );
++}
++
++fn fixed_case(simulation_seed: u8) -> LeagueCase {
++    development_cases()
++        .into_iter()
++        .find(|case| {
++            case.arena_seed == 23
++                && case.simulation_seed == simulation_seed
++                && case.focal == Focal::Search
++                && case.focal_seat == SeatId::Two
++                && case.reference == ReferenceProfile::AggressiveReactive
++        })
++        .expect("frozen Map23 SeatTwo reactive development case")
++}
++
++fn capture_control(case: LeagueCase) -> NativeArm {
++    let (combined, native) = map41_survival_capture::capture_blocks_with_hazard_tail(
++        case.focal_seat,
++        LEAGUE_UPDATE_CAP as usize,
++        || capture_combined(case),
++    );
++    NativeArm {
++        combined,
++        native,
++        guard: None,
++    }
++}
++
++fn capture_trial(case: LeagueCase) -> NativeArm {
++    let (((combined, native), _frontier), guard) = with_future_fuse_retained_guard(|| {
++        with_quiet_frontier_escape_development(|| {
++            map41_survival_capture::capture_blocks_with_hazard_tail(
++                case.focal_seat,
++                LEAGUE_UPDATE_CAP as usize,
++                || capture_combined(case),
++            )
++        })
++    });
++    NativeArm {
++        combined,
++        native,
++        guard: Some(guard),
++    }
++}
++
++fn assert_arm(arm: &NativeArm, case: LeagueCase, trial: bool) {
++    let report = &arm.combined.base.report;
++    assert_eq!(report.simulation_seed, case.simulation_seed);
++    assert_eq!(report.focal_seat, "two");
++    assert_eq!(report.reference_identity, "aggressive-reactive-v2");
++    assert!(report.shadow_exact && report.replay_exact && report.empty_cpu_provenance);
++    assert_eq!(
++        (report.cpu_actions, report.pending_queue_after_drain),
++        (0, 0)
++    );
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_eq!(report.queue.failed + report.queue.dropped, 0);
++    assert!(report.terminal && !report.censored);
++    assert_eq!(arm.native.steps.len() as u64, report.running_updates);
++    if trial {
++        assert_eq!(report.round_result.as_deref(), Some("Winner(One)"));
++        assert_eq!(report.running_updates, 6_100);
++        assert_eq!(report.physical_subset_fingerprint, TRIAL_FINGERPRINT);
++        let selected = selected_witness(arm.guard.as_ref().expect("trial guard"));
++        assert_eq!(selected.execution_tick, Tick(EXECUTION_TICK));
++        assert_eq!(selected.own_bomb.0, OWN_BOMB_ID);
++        assert_eq!(selected.rival_bomb.0, RIVAL_BOMB_ID);
++        assert_eq!(
++            (selected.own_bomb_cell.column, selected.own_bomb_cell.row),
++            (9, 4)
++        );
++        assert_eq!(
++            (
++                selected.rival_bomb_cell.column,
++                selected.rival_bomb_cell.row
++            ),
++            (7, 1)
++        );
++        assert_eq!(
++            (selected.old_retire_at.0, selected.latest_retire_at.0),
++            (5_953, 6_040)
++        );
++        assert_eq!(selected.work_spent, 37_858);
++        assert_eq!(selected.outcome, FutureFuseRetainedGuardOutcome::Selected);
++    } else {
++        assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++        assert_eq!(report.running_updates, LEAGUE_UPDATE_CAP);
++        assert_eq!(report.physical_subset_fingerprint, CONTROL_FINGERPRINT);
++        assert!(arm.guard.is_none());
++    }
++}
++
++fn selected_witness(summary: &FutureFuseRetainedGuardSummary) -> &FutureFuseRetainedGuardWitness {
++    let rows = summary
++        .checkpoints
++        .iter()
++        .filter(|row| row.outcome == FutureFuseRetainedGuardOutcome::Selected)
++        .collect::<Vec<_>>();
++    assert_eq!(rows.len(), 1, "one guarded replacement is selected");
++    rows[0]
++}
++
++fn arm_projection(
++    arm: &NativeArm,
++    physical: Value,
++    selected: Option<&FutureFuseRetainedGuardWitness>,
++) -> Value {
++    let report = &arm.combined.base.report;
++    json!({
++        "result": report.round_result,
++        "runningUpdates": report.running_updates,
++        "physicalSubsetFingerprint": report.physical_subset_fingerprint,
++        "controllerWork": report.sides[1].controller_work,
++        "queue": report.queue,
++        "modeledGuard": selected.map(|row| json!({
++            "witness": format!("{row:?}"),
++            "executionTick": row.execution_tick.0,
++            "oldRetireAt": row.old_retire_at.0,
++            "latestRetireAt": row.latest_retire_at.0,
++            "workSpent": row.work_spent,
++            "originalSelected": format!("{:?}", row.original_selected),
++            "replacementSelected": format!("{:?}", row.replacement_selected),
++            "outcome": format!("{:?}", row.outcome),
++        })),
++        "physical": physical,
++    })
++}
++
++fn physical_evidence(arm: &NativeArm, selected: Option<&FutureFuseRetainedGuardWitness>) -> Value {
++    let native = &arm.native;
++    let original_ids = BTreeSet::from([OWN_BOMB_ID, RIVAL_BOMB_ID]);
++    let original_births = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .filter(|event| {
++            event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| original_ids.contains(&bomb.id))
++        })
++        .collect::<Vec<_>>();
++    let original_detonations = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .filter(|event| {
++            event.kind == "bombDetonated"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| original_ids.contains(&bomb.id))
++        })
++        .collect::<Vec<_>>();
++    assert_eq!(original_births.len(), 2);
++    assert_eq!(original_detonations.len(), 2);
++    let focal_id = native
++        .steps
++        .iter()
++        .find(|step| step.tick == EXECUTION_TICK)
++        .expect("execution physical step")
++        .actors[SeatId::Two.index()]
++    .id;
++    let first_new_focal_placement =
++        native
++            .steps
++            .iter()
++            .flat_map(|step| &step.events)
++            .find(|event| {
++                event.tick > EXECUTION_TICK
++                    && event.kind == "bombPlaced"
++                    && event.bomb.as_ref().is_some_and(|bomb| {
++                        bomb.owner == focal_id && !original_ids.contains(&bomb.id)
++                    })
++            });
++    let terminal = native.steps.last().expect("terminal native step");
++    let fatal = final_bomb_attribution(arm, terminal.tick);
++    let mut key_ticks = BTreeSet::from([EXECUTION_TICK]);
++    for event in original_births
++        .iter()
++        .chain(original_detonations.iter())
++        .copied()
++        .chain(first_new_focal_placement)
++    {
++        key_ticks.extend(event.tick.saturating_sub(1)..=event.tick.saturating_add(1));
++    }
++    key_ticks.extend(terminal.tick.saturating_sub(12)..=terminal.tick);
++    let physical_steps = native
++        .steps
++        .iter()
++        .filter(|step| key_ticks.contains(&step.tick))
++        .collect::<Vec<_>>();
++    let hazard_steps = native
++        .hazard_tail
++        .iter()
++        .filter(|step| key_ticks.contains(&step.tick))
++        .collect::<Vec<_>>();
++    json!({
++        "modeledSelectionTick": selected.map(|row| row.execution_tick.0),
++        "originalBombBirths": original_births,
++        "originalBombDetonations": original_detonations,
++        "firstNewFocalPlacement": first_new_focal_placement,
++        "keyPhysicalSteps": physical_steps,
++        "keyHazardSteps": hazard_steps,
++        "terminalAttribution": fatal,
++    })
++}
++
++fn final_bomb_attribution(arm: &NativeArm, terminal_tick: u64) -> Value {
++    let terminal = arm
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == terminal_tick)
++        .expect("terminal step");
++    let focal = terminal.actors[SeatId::Two.index()];
++    let elimination = terminal
++        .events
++        .iter()
++        .find(|event| event.kind == "actorEliminated" && event.actor_id == Some(focal.id));
++    let detonated = terminal
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect::<Vec<_>>();
++    let hazard = arm
++        .native
++        .hazard_tail
++        .iter()
++        .find(|step| step.tick == terminal_tick)
++        .expect("terminal hazard step");
++    let prior = arm
++        .native
++        .hazard_tail
++        .iter()
++        .find(|step| step.tick + 1 == terminal_tick);
++    let terminal_flame = focal
++        .cell
++        .is_some_and(|cell| hazard.flames.iter().any(|flame| flame.cell == cell));
++    let prior_flame = focal.cell.is_some_and(|cell| {
++        prior.is_some_and(|step| step.flames.iter().any(|flame| flame.cell == cell))
++    });
++    let owners = detonated
++        .iter()
++        .map(|bomb| bomb.owner)
++        .collect::<BTreeSet<_>>();
++    let classification = if elimination.is_none() {
++        "noFocalElimination"
++    } else if !terminal_flame {
++        "sourceNotEstablished"
++    } else if prior_flame || detonated.is_empty() {
++        "hazardTailAmbiguous"
++    } else if owners.len() == 1 {
++        "sameStepSoleOwner"
++    } else {
++        "sameStepMultipleDetonators"
++    };
++    json!({
++        "terminalTick": terminal_tick,
++        "focalActor": focal,
++        "elimination": elimination,
++        "sameStepDetonatedBombs": detonated,
++        "terminalCellHasFlame": terminal_flame,
++        "priorStepSameCellHadFlame": prior_flame,
++        "classification": classification,
++        "soleOwner": (owners.len() == 1).then(|| *owners.first().unwrap()),
++        "avoidabilityAssessment": "notAssessed",
++    })
++}

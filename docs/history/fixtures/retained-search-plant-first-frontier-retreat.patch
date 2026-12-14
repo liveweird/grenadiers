@@ -1,0 +1,121 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -185 +185 @@
+-    with_quiet_frontier_escape_progress,
++    with_quiet_frontier_escape_progress, with_quiet_frontier_escape_retreat_development,
+--- a/core/src/cpu/experimental/quiet_frontier_escape_development.rs
++++ b/core/src/cpu/experimental/quiet_frontier_escape_development.rs
+@@ -11 +11,3 @@
+-use super::scoring::{reverses_committed_progress, score_diagnostic};
++use super::scoring::{
++    has_negative_committed_progress, reverses_committed_progress, score_diagnostic,
++};
+@@ -52,0 +55 @@
++    pub retreat_controls_filtered: u64,
+@@ -59,0 +63 @@
++    RetreatOnly,
+@@ -88,0 +93,6 @@
++}
++
++pub fn with_quiet_frontier_escape_retreat_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFrontierEscapeDevelopmentSummary) {
++    with_mode(Mode::RetreatOnly, operation)
+@@ -128,0 +139,9 @@
++        return Some(original);
++    }
++    if matches!(MODE.with(Cell::get), Some(Mode::RetreatOnly))
++        && !has_negative_committed_progress(original.score)
++    {
++        SUMMARY.with(|summary| {
++            let mut summary = summary.borrow_mut();
++            summary.retreat_controls_filtered = summary.retreat_controls_filtered.saturating_add(1);
++        });
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -26,0 +27,4 @@
++}
++
++pub(super) const fn has_negative_committed_progress(score: Score) -> bool {
++    score.worst_committed_progress < 0
+@@ -228 +232,14 @@
+-}
++
++    #[test]
++    fn retreat_frontier_gate_requires_strictly_negative_committed_progress() {
++        assert!(has_negative_committed_progress(Score {
++            worst_committed_progress: -1,
++            ..ORIGINAL
++        }));
++        assert!(!has_negative_committed_progress(Score {
++            worst_committed_progress: 0,
++            ..ORIGINAL
++        }));
++        assert!(!has_negative_committed_progress(ORIGINAL));
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -6 +6 @@
+-    with_quiet_frontier_escape_development,
++    with_quiet_frontier_escape_development, with_quiet_frontier_escape_retreat_development,
+@@ -71,0 +72,40 @@
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_11,
++        11,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_17,
++        17,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_23,
++        23,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_29,
++        29,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_31,
++        31,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_37,
++        37,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_41,
++        41,
++        run_retreat_frontier_urgent
++    ),
++    (
++        selected_retreat_frontier_plant_first_urgency_map_43,
++        43,
++        run_retreat_frontier_urgent
+@@ -101,0 +142,16 @@
++    );
++}
++
++fn run_retreat_frontier_urgent(case: LeagueCase) {
++    let ((((report, lateral), frontier), guard), ordinary) = with_ordinary_root_development(|| {
++        with_urgent_future_fuse_retained_guard(|| {
++            with_quiet_frontier_escape_retreat_development(|| run_strongest(case))
++        })
++    });
++    emit(
++        report,
++        lateral,
++        ordinary,
++        guard,
++        frontier,
++        "GRENADIERS_CPU_RETREAT_FRONTIER_PLANT_FIRST_URGENT_FUSE_CASE",
+@@ -165,0 +222 @@
++                "retreatControlsFiltered": frontier.retreat_controls_filtered,

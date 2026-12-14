@@ -9,6 +9,8 @@ use crate::game::{Direction, EntityId, Position, SpeedLevel, Tick};
 use super::EscapeContinuation;
 
 const MAX_RECORDS: usize = 32;
+// The room mailbox clears an unrefreshed direction before the fifteenth later update.
+const MOVEMENT_LEASE_UPDATES: u64 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnAdmission {
@@ -240,14 +242,25 @@ impl History {
                     && let Some(movement) = admission.movement
                 {
                     active = movement;
-                    if matches!(movement, MovementIntent::Direction(_)) {
-                        last_direction_tick = Some(admission.execution_tick);
+                    match movement {
+                        MovementIntent::Stop => {
+                            residual = 0;
+                            last_direction_tick = None;
+                        }
+                        MovementIntent::Direction(_) => {
+                            last_direction_tick = Some(admission.execution_tick);
+                        }
                     }
                 }
             }
             match active {
                 MovementIntent::Stop => residual = 0,
                 MovementIntent::Direction(_) => {
+                    if last_direction_tick
+                        .is_none_or(|pressed| tick - pressed.0 >= MOVEMENT_LEASE_UPDATES)
+                    {
+                        return Err(ExactError::Unconfirmed);
+                    }
                     residual = (residual + speed.units_per_second()) % TICKS_PER_SECOND;
                 }
             }
@@ -256,11 +269,6 @@ impl History {
             Direction::North | Direction::South => position.x.rem_euclid(UNITS_PER_CELL),
             Direction::East | Direction::West => position.y.rem_euclid(UNITS_PER_CELL),
         } == UNITS_PER_CELL / 2;
-        if matches!(active, MovementIntent::Direction(_))
-            && last_direction_tick.is_none_or(|pressed| observation_tick.0 - pressed.0 > 15)
-        {
-            return Err(ExactError::Unconfirmed);
-        }
         centered_transverse
             .then_some(residual)
             .ok_or(ExactError::Unconfirmed)

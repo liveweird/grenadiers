@@ -110,19 +110,66 @@ fn direction_history_does_not_cross_the_automatic_input_expiry() {
             MovementIntent::Direction(Direction::East),
         ))
         .unwrap();
-    let current = observation(27);
+    assert!(reconstructed_residual(&history, 25).is_ok());
+    assert_eq!(
+        reconstructed_residual(&history, 26),
+        Err(super::history::ExactError::Unconfirmed)
+    );
+
+    history
+        .admitted(admission(
+            &basis,
+            26,
+            MovementIntent::Direction(Direction::East),
+        ))
+        .unwrap();
+    assert!(reconstructed_residual(&history, 26).is_ok());
+}
+
+#[test]
+fn a_later_direction_does_not_hide_an_expired_interval() {
+    let basis = observation(10);
+    let mut history = confirmed_history(&basis);
+    for tick in [11, 27] {
+        history
+            .admitted(admission(
+                &basis,
+                tick,
+                MovementIntent::Direction(Direction::East),
+            ))
+            .unwrap();
+    }
+    assert_eq!(
+        reconstructed_residual(&history, 27),
+        Err(super::history::ExactError::Unconfirmed)
+    );
+}
+
+#[test]
+fn same_update_stop_clears_the_residual_before_a_new_direction() {
+    let basis = observation(10);
+    let mut history = confirmed_history(&basis);
+    let east = MovementIntent::Direction(Direction::East);
+    history.admitted(admission(&basis, 11, east)).unwrap();
+    let single_step = reconstructed_residual(&history, 11).unwrap();
+    history
+        .admitted(admission(&basis, 12, MovementIntent::Stop))
+        .unwrap();
+    history.admitted(admission(&basis, 12, east)).unwrap();
+    assert_eq!(reconstructed_residual(&history, 12), Ok(single_step));
+}
+
+fn reconstructed_residual(history: &History, tick: u64) -> Result<u16, super::history::ExactError> {
+    let current = observation(tick);
     let own = match &current.parts().actors[1] {
         crate::cpu::ObservedActor::Visible(actor) => actor,
         crate::cpu::ObservedActor::Hidden { .. } => unreachable!(),
     };
-    assert_eq!(
-        history.exact_residual(
-            current.parts().tick,
-            own.position,
-            own.heading,
-            own.speed,
-            &mut WorkBudget::new(100),
-        ),
-        Err(super::history::ExactError::Unconfirmed)
-    );
+    history.exact_residual(
+        current.parts().tick,
+        own.position,
+        own.heading,
+        own.speed,
+        &mut WorkBudget::new(100),
+    )
 }

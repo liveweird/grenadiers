@@ -1,0 +1,589 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -59,0 +60 @@
++mod short_combat_move;
+@@ -157,0 +159,2 @@
++#[doc(hidden)]
++pub use short_combat_move::{ShortCombatMoveWitness, with_map29_short_combat_move};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -90,0 +91,15 @@
++    }
++    if let Some(original) = best {
++        best = Some(super::short_combat_move::replace(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            original,
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        ));
+--- /dev/null
++++ b/core/src/cpu/experimental/short_combat_move.rs
+@@ -0,0 +1,218 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::{Direction, EntityId, Position, SeatId, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::{score_diagnostic, side_exit_checks};
++use super::{Diagnostics, NoPlan, Objective, SelectedProgramDiagnostic, SelectionKind};
++
++const EXECUTION: Tick = Tick(9_349);
++const START: Position = Position { x: 7_680, y: 6_979 };
++const ADMISSION_UPDATES: u8 = 3;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ShortCombatMoveWitness {
++    pub execution_tick: Tick,
++    pub original: SelectedProgramDiagnostic,
++    pub alternative: Option<SelectedProgramDiagnostic>,
++    pub alternative_result: Result<bool, NoPlan>,
++    pub alternative_end_at: Tick,
++    pub original_score: [i64; 6],
++    pub alternative_score: Option<[i64; 6]>,
++    pub terminal_preserved: bool,
++    pub wins_preserved: bool,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub applied: bool,
++}
++
++thread_local! {
++    static WITNESS: RefCell<Option<Option<ShortCombatMoveWitness>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        WITNESS.with(|witness| *witness.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_map29_short_combat_move<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<ShortCombatMoveWitness>) {
++    WITNESS.with(|witness| {
++        assert!(
++            witness.borrow_mut().replace(None).is_none(),
++            "short-combat move counterfactual cannot be nested"
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = WITNESS.with(|witness| witness.borrow_mut().take().expect("active scope"));
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Completed {
++    if !enabled()
++        || !anchor(observation, scene, execution_tick, goal)
++        || !matched_original(original)
++    {
++        return original;
++    }
++    let before = work.spent();
++    let end_at = Tick(EXECUTION.0 + u64::from(ADMISSION_UPDATES));
++    let evaluated = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        short_north_program(),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let candidate = match evaluated {
++        Ok(Some(candidate)) => {
++            diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++            Some(candidate)
++        }
++        Ok(None) | Err(_) => None,
++    };
++    let (terminal_preserved, wins_preserved) = candidate.map_or((false, false), |candidate| {
++        let checks = side_exit_checks(candidate.score, original.score);
++        (checks.0, checks.1)
++    });
++    let applied = candidate.is_some_and(|candidate| {
++        terminal_preserved
++            && wins_preserved
++            && candidate.proposal.intent.manual.is_none()
++            && candidate.proposal.intent.movement == MovementIntent::Direction(Direction::North)
++    });
++    let witness = ShortCombatMoveWitness {
++        execution_tick,
++        original: original.selected,
++        alternative: candidate.map(|candidate| candidate.selected),
++        alternative_result: evaluated.map(|alternative| alternative.is_some()),
++        alternative_end_at: end_at,
++        original_score: score_diagnostic(original.score),
++        alternative_score: candidate.map(|candidate| score_diagnostic(candidate.score)),
++        terminal_preserved,
++        wins_preserved,
++        work_before: before,
++        work_after: work.spent(),
++        applied,
++    };
++    WITNESS.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let captured = slot.as_mut().expect("active short-combat scope");
++        assert!(captured.is_none(), "short-combat anchor matched twice");
++        *captured = Some(witness);
++    });
++    if applied {
++        candidate.expect("applied counterfactual completed")
++    } else {
++        original
++    }
++}
++
++fn enabled() -> bool {
++    WITNESS.with(|witness| witness.borrow().is_some())
++}
++
++fn anchor(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++) -> bool {
++    let parts = observation.parts();
++    execution_tick == EXECUTION
++        && parts.tick == Tick(EXECUTION.0 - 1)
++        && parts.recipient == SeatId::Two
++        && parts.actors.len() == 2
++        && scene.own.id == EntityId(2)
++        && scene.own.position == START
++        && scene.own.heading == Direction::North
++        && goal.objective == Objective::Rival
++        && goal.target.is_none()
++        && parts.flames.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++fn matched_original(original: Completed) -> bool {
++    original.proposal.intent.manual.is_none()
++        && original.proposal.intent.movement == MovementIntent::Direction(Direction::South)
++        && original.selected.kind == SelectionKind::ProjectedMove
++        && original.selected.root == Some(Direction::South)
++        && original.selected.manual.is_none()
++        && original.selected.bomb.is_none()
++}
++
++const fn short_north_program() -> OwnProgram {
++    OwnProgram::BentMove(BendProgram {
++        root: Direction::North,
++        turn: Direction::North,
++        switch_offset: ADMISSION_UPDATES,
++        end_offset: ADMISSION_UPDATES,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++    use crate::cpu::experimental::program::own_intent;
++
++    #[test]
++    fn alternative_moves_north_for_one_real_admission_then_stops() {
++        let program = short_north_program();
++        for offset in 0..ADMISSION_UPDATES {
++            assert_eq!(
++                own_intent(program, u64::from(offset), None),
++                MovementIntent::Direction(Direction::North)
++            );
++        }
++        assert_eq!(
++            own_intent(program, u64::from(ADMISSION_UPDATES), None),
++            MovementIntent::Stop
++        );
++    }
++
++    #[test]
++    fn scope_is_inactive_by_default_and_resets_after_unwind() {
++        assert!(!enabled());
++        let panic = catch_unwind(AssertUnwindSafe(|| {
++            with_map29_short_combat_move(|| panic!("expected test panic"));
++        }));
++        assert!(panic.is_err());
++        assert!(!enabled());
++        let (_, witness) = with_map29_short_combat_move(|| ());
++        assert_eq!(witness, None);
++    }
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -29,0 +30,2 @@
++#[path = "cpu_challenger_league_short_combat_move_tests.rs"]
++mod short_combat_move_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_short_combat_move_evidence.rs
+@@ -0,0 +1,125 @@
++use grenadiers_core::cpu::experimental::ShortCombatMoveWitness;
++use serde_json::{Value, json};
++
++use super::Captured;
++
++const START: u64 = 9_340;
++const END: u64 = 9_409;
++
++pub(super) fn witness(value: &ShortCombatMoveWitness) -> Value {
++    json!({
++        "execution": value.execution_tick.0,
++        "original": format!("{:?}", value.original),
++        "alternative": value.alternative.as_ref().map(|program| format!("{program:?}")),
++        "alternativeResult": format!("{:?}", value.alternative_result),
++        "alternativeEndAt": value.alternative_end_at.0,
++        "originalScore": value.original_score,
++        "alternativeScore": value.alternative_score,
++        "terminalPreserved": value.terminal_preserved,
++        "winsPreserved": value.wins_preserved,
++        "workBefore": value.work_before,
++        "workAfter": value.work_after,
++        "applied": value.applied,
++    })
++}
++
++pub(super) fn input(captured: &Captured, tick: u64) -> Option<&str> {
++    captured
++        .native
++        .inputs
++        .iter()
++        .find(|input| input.drained_at_tick == tick && input.kind == "movement")
++        .and_then(|input| input.movement.as_deref())
++}
++
++pub(super) fn episode(captured: &Captured) -> Value {
++    let focal = 1;
++    let start_y = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == 9_349)
++        .map(|step| step.actors[focal].y);
++    let commands = command_values(captured)
++        .into_iter()
++        .filter(|row| {
++            row["observedTick"]
++                .as_u64()
++                .is_some_and(|tick| (START.saturating_sub(1)..END).contains(&tick))
++        })
++        .map(|row| {
++            let execution = row["observedTick"].as_u64().unwrap() + 1;
++            json!({
++                "observed": row["observedTick"],
++                "execution": execution,
++                "position": row["position"],
++                "heading": row["heading"],
++                "movement": row["movement"],
++                "manual": row["manual"],
++                "refusal": row["refusal"],
++                "movementAccepted": row["movementAccepted"],
++                "bombAccepted": row["bombAccepted"],
++                "selected": row["selected"],
++                "renewal": row["core"]["renewal"],
++                "visibleBombs": row["visibleBombs"],
++                "visibleFlames": row["visibleFlames"],
++                "localCells": row["scene"],
++            })
++        })
++        .collect::<Vec<_>>();
++    let physical = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (START..=END).contains(&step.tick))
++        .map(|step| {
++            json!({
++                "tick": step.tick,
++                "focal": step.actors[focal],
++                "rival": step.actors[1 - focal],
++                "events": step.events,
++                "inputs": captured.native.inputs.iter()
++                    .filter(|input| input.drained_at_tick == step.tick).collect::<Vec<_>>(),
++            })
++        })
++        .collect::<Vec<_>>();
++    let position_changes = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (9_349..=END).contains(&step.tick))
++        .filter(|step| start_y.is_some_and(|y| step.actors[focal].y != y))
++        .map(|step| json!({"tick": step.tick, "actor": step.actors[focal]}))
++        .collect::<Vec<_>>();
++    let reversals = captured
++        .native
++        .inputs
++        .windows(2)
++        .filter(|pair| {
++            (START..=END).contains(&pair[1].drained_at_tick)
++                && matches!(
++                    (pair[0].movement.as_deref(), pair[1].movement.as_deref()),
++                    (Some("North"), Some("South"))
++                        | (Some("South"), Some("North"))
++                        | (Some("East"), Some("West"))
++                        | (Some("West"), Some("East"))
++                )
++        })
++        .map(|pair| json!({"before": pair[0], "after": pair[1]}))
++        .collect::<Vec<_>>();
++    json!({
++        "window": [START, END],
++        "commands": commands,
++        "physical": physical,
++        "positionChangesFromIntervention": position_changes,
++        "oppositeDirectionChanges": reversals,
++    })
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .expect("command serialization")
++        .as_array()
++        .expect("command rows")
++        .clone()
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_short_combat_move_tests.rs
+@@ -0,0 +1,207 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent,
++        experimental::{
++            ShortCombatMoveWitness, StraightPlantEscapeSummary, with_map29_short_combat_move,
++            with_no_side_exit_straight_plant_escape,
++        },
++    },
++    game::{Direction, SeatId},
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_short_combat_move_evidence.rs"]
++mod evidence;
++
++const CONTROL_FINGERPRINT: &str = "ded37781d2b5582f";
++const CONTROL_UPDATES: u64 = 10_800;
++const INTERVENTION: u64 = 9_349;
++
++#[test]
++#[ignore = "opt-in Map29 short-combat native move comparison"]
++fn selected_map29_short_combat_move_native() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let case = league_case(simulation_seed);
++    let (control, control_escape) =
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++    let ((trial, trial_escape), witness) = with_map29_short_combat_move(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    });
++    emit(
++        simulation_seed,
++        "CONTROL",
++        &control,
++        None,
++        &control_escape,
++        None,
++    );
++    emit(
++        simulation_seed,
++        "SHORT_COMBAT_MOVE",
++        &trial,
++        Some(&control),
++        &trial_escape,
++        witness.as_ref(),
++    );
++    assert_control(&control);
++    assert_ordinary(&trial);
++    assert_scope_evidence(simulation_seed, &control, &trial, witness.as_ref());
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map29-short-combat-native",
++        arena_seed: 29,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++    }
++}
++
++fn assert_control(captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(
++        captured.report.physical_subset_fingerprint,
++        CONTROL_FINGERPRINT
++    );
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(captured.report.running_updates, CONTROL_UPDATES);
++    assert_queue(captured);
++}
++
++fn assert_scope_evidence(
++    simulation_seed: u8,
++    control: &Captured,
++    trial: &Captured,
++    witness: Option<&ShortCombatMoveWitness>,
++) {
++    let witness = witness.expect("Map29 short-combat witness");
++    assert_eq!(witness.execution_tick.0, INTERVENTION);
++    assert!(witness.applied);
++    assert_eq!(witness.original.root, Some(Direction::South));
++    let alternative = witness.alternative.expect("completed North alternative");
++    assert_eq!(alternative.root, Some(Direction::North));
++    assert_eq!(
++        alternative.movement,
++        MovementIntent::Direction(Direction::North)
++    );
++    assert_eq!(witness.alternative_result, Ok(true));
++    assert_eq!(witness.alternative_end_at.0, 9_352);
++    assert!(witness.terminal_preserved && witness.wins_preserved);
++    assert!(witness.work_after >= witness.work_before);
++    assert_eq!(evidence::input(control, 9_348), Some("South"));
++    assert_eq!(evidence::input(trial, 9_348), Some("North"));
++    assert!(
++        control
++            .native
++            .inputs
++            .iter()
++            .zip(&trial.native.inputs)
++            .all(|(left, right)| left.drained_at_tick >= 9_348 || left == right)
++    );
++    assert!(
++        control
++            .native
++            .steps
++            .iter()
++            .zip(&trial.native.steps)
++            .all(|(left, right)| left.tick >= INTERVENTION || left == right)
++    );
++    if simulation_seed == 101 {
++        assert_eq!(witness.work_before, 35_568);
++        assert_eq!(witness.work_after, 39_183);
++        assert_eq!(trial.report.physical_subset_fingerprint, "777db98731e8135f");
++        assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++        assert_eq!(trial.report.running_updates, 10_800);
++        let stalls = trial.report.sides[1]
++            .finite_wait_metrics
++            .as_ref()
++            .expect("finite wait metrics");
++        assert_eq!(stalls.non_exempt_stationary_updates, 134);
++        assert_eq!(evidence::input(trial, 9_354), Some("East"));
++        assert_eq!(evidence::input(trial, 9_357), Some("West"));
++        let lateral = trial
++            .native
++            .steps
++            .iter()
++            .filter(|step| (9_355..=9_372).contains(&step.tick));
++        assert!(
++            lateral
++                .into_iter()
++                .all(|step| step.actors[1].cell == Some([7, 6]))
++        );
++        let bend = trial
++            .native
++            .steps
++            .iter()
++            .find(|step| step.tick == 9_355)
++            .unwrap();
++        assert_eq!((bend.actors[1].x, bend.actors[1].y), (7_715, 6_656));
++    }
++    assert_queue(trial);
++}
++
++fn assert_queue(captured: &Captured) {
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++}
++
++fn emit(
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    control: Option<&Captured>,
++    escape: &StraightPlantEscapeSummary,
++    witness: Option<&ShortCombatMoveWitness>,
++) {
++    let focal = usize::from(captured.report.focal_seat == "two");
++    println!(
++        "GRENADIERS_CPU_MAP29_SEAT_TWO_HARD70_SEED{seed}_{label}={}",
++        json!({
++            "identity": {"map": 29, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "scope": witness.map(evidence::witness),
++            "divergence": control.map(|control| projection::divergence(control, captured)),
++            "shortCombatEpisode": evidence::episode(captured),
++            "route": captured.breach.as_ref().map(projection::breach),
++            "escape": format!("{escape:?}"),
++            "terminal": projection::terminal(captured),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": captured.report.sides[focal].controller_work,
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[focal].finite_wait_metrics,
++        })
++    );
++}

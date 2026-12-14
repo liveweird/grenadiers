@@ -1,0 +1,702 @@
+--- a/core/src/cpu/experimental/approach_turn.rs
++++ b/core/src/cpu/experimental/approach_turn.rs
+@@ -253,0 +254,7 @@
++pub(super) fn modeled_switch_position(scene: &TacticalScene, bend: BendProgram) -> Position {
++    let speed = u32::from(scene.own.speed.units_per_second());
++    let traveled = (u32::from(scene.residual) + u32::from(bend.switch_offset) * speed)
++        / u32::from(TICKS_PER_SECOND);
++    advance(scene.own.position, bend.root, traveled)
++}
++
+--- /dev/null
++++ b/core/src/cpu/experimental/combat_turn_probe.rs
+@@ -0,0 +1,372 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::geometry::position_overlaps_cell;
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::approach_turn::{approach_turn_programs, modeled_switch_position};
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::pair::MovementOrder;
++use super::program::{BendProgram, OwnProgram, RivalProgram};
++use super::rollout::BranchResult;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan, Objective, SelectedProgramDiagnostic, SelectionKind};
++
++const EXECUTION: Tick = Tick(9_349);
++const START: Position = Position { x: 7_680, y: 6_979 };
++const PROOF_CAP: u32 = 65_536;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CombatTurnBranchOutcome {
++    Completed {
++        win: bool,
++        own_committed_endpoint: Position,
++        own_endpoint: Position,
++        rival_endpoint: Position,
++    },
++    Rejected,
++    Error(NoPlan),
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct CombatTurnBranchWitness {
++    pub rival: &'static str,
++    pub movement_order: &'static str,
++    pub outcome: CombatTurnBranchOutcome,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct CombatTurnCandidateWitness {
++    pub root: Direction,
++    pub turn: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++    pub modeled_junction: Position,
++    pub junction_cell: Option<CellId>,
++    pub result: Result<bool, NoPlan>,
++    pub selected: Option<SelectedProgramDiagnostic>,
++    pub score: Option<[i64; 6]>,
++    pub worst_terminal: Option<i64>,
++    pub worst_committed_progress: Option<i64>,
++    pub all_branches_completed: bool,
++    pub all_final_footprints_exit_origin: bool,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub branches: Vec<CombatTurnBranchWitness>,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Map29CombatTurnProbeWitness {
++    pub execution_tick: Tick,
++    pub proof_cap: u32,
++    pub charged_work: u32,
++    pub controller_work_before: u32,
++    pub controller_work_after: u32,
++    pub generated_candidates: Result<u16, NoPlan>,
++    pub checked_candidates: Vec<CombatTurnCandidateWitness>,
++}
++
++#[derive(Default)]
++struct State {
++    witness: Option<Map29CombatTurnProbeWitness>,
++    current: Option<CurrentCandidate>,
++}
++
++struct CurrentCandidate {
++    bend: BendProgram,
++    modeled_junction: Position,
++    origin: CellId,
++    work_before: u32,
++    branches: Vec<CombatTurnBranchWitness>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_map29_combat_turn_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<Map29CombatTurnProbeWitness>) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow_mut().replace(State::default()).is_none(),
++            "combat-turn probe cannot be nested"
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().expect("active scope").witness);
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn probe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    controller_work: u32,
++) {
++    if !enabled()
++        || super::short_combat_move::enabled()
++        || !anchor(observation, scene, execution_tick, goal)
++        || !matched_original(original)
++    {
++        return;
++    }
++    let origin = scene
++        .own
++        .position
++        .cell()
++        .expect("anchored position has a cell");
++    let mut work = WorkBudget::new(PROOF_CAP);
++    let generated = approach_turn_programs(observation, scene, &mut work);
++    let generated_candidates = generated
++        .as_ref()
++        .map(|programs| u16::try_from(programs.len()).unwrap_or(u16::MAX))
++        .map_err(|error| *error);
++    let mut checked = Vec::new();
++    if let Ok(programs) = generated {
++        let mut cache = ScenarioCache::default();
++        let mut terrain = TerrainCache::default();
++        let mut diagnostics = Diagnostics::default();
++        for bend in programs
++            .into_iter()
++            .filter(|bend| relevant(scene, origin, *bend))
++        {
++            let junction = modeled_switch_position(scene, bend);
++            begin_candidate(bend, junction, origin, work.spent());
++            let result = evaluate(
++                observation,
++                scene,
++                empty,
++                execution_tick,
++                OwnProgram::BentMove(bend),
++                retreat,
++                goal,
++                &mut cache,
++                &mut terrain,
++                &mut work,
++                &mut diagnostics,
++            );
++            checked.push(finish_candidate(result, work.spent()));
++            if matches!(result, Err(NoPlan::WorkExhausted)) {
++                break;
++            }
++        }
++    }
++    let witness = Map29CombatTurnProbeWitness {
++        execution_tick,
++        proof_cap: PROOF_CAP,
++        charged_work: work.spent(),
++        controller_work_before: controller_work,
++        controller_work_after: controller_work,
++        generated_candidates,
++        checked_candidates: checked,
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active combat-turn scope");
++        assert!(
++            state.witness.replace(witness).is_none(),
++            "anchor matched twice"
++        );
++    });
++}
++
++pub(super) fn observe_branch(
++    rival: RivalProgram,
++    order: MovementOrder,
++    operation: impl FnOnce() -> Result<Option<BranchResult>, NoPlan>,
++) -> Result<Option<BranchResult>, NoPlan> {
++    let result = operation();
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(current) = state.as_mut().and_then(|state| state.current.as_mut()) else {
++            return;
++        };
++        let outcome = match result {
++            Ok(Some(branch)) => CombatTurnBranchOutcome::Completed {
++                win: branch.win,
++                own_committed_endpoint: branch.own_committed_endpoint,
++                own_endpoint: branch.own_endpoint,
++                rival_endpoint: branch.rival_endpoint,
++            },
++            Ok(None) => CombatTurnBranchOutcome::Rejected,
++            Err(error) => CombatTurnBranchOutcome::Error(error),
++        };
++        current.branches.push(CombatTurnBranchWitness {
++            rival: rival_name(rival),
++            movement_order: order_name(order),
++            outcome,
++        });
++    });
++    result
++}
++
++fn begin_candidate(bend: BendProgram, junction: Position, origin: CellId, work_before: u32) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active combat-turn scope");
++        assert!(state.current.is_none(), "candidate capture already active");
++        state.current = Some(CurrentCandidate {
++            bend,
++            modeled_junction: junction,
++            origin,
++            work_before,
++            branches: Vec::new(),
++        });
++    });
++}
++
++fn finish_candidate(
++    result: Result<Option<Completed>, NoPlan>,
++    work_after: u32,
++) -> CombatTurnCandidateWitness {
++    let current = STATE.with(|state| {
++        state
++            .borrow_mut()
++            .as_mut()
++            .expect("active combat-turn scope")
++            .current
++            .take()
++            .expect("active candidate")
++    });
++    let completed = result.as_ref().ok().and_then(|candidate| *candidate);
++    let score = completed.map(|candidate| score_diagnostic(candidate.score));
++    let expected = RivalProgram::hypotheses(false).len() * 2;
++    let all_branches_completed = current.branches.len() == expected
++        && current
++            .branches
++            .iter()
++            .all(|branch| matches!(branch.outcome, CombatTurnBranchOutcome::Completed { .. }));
++    let all_final_footprints_exit_origin = all_branches_completed
++        && current.branches.iter().all(|branch| match branch.outcome {
++            CombatTurnBranchOutcome::Completed { own_endpoint, .. } => {
++                !position_overlaps_cell(own_endpoint, current.origin)
++            }
++            CombatTurnBranchOutcome::Rejected | CombatTurnBranchOutcome::Error(_) => false,
++        });
++    CombatTurnCandidateWitness {
++        root: current.bend.root,
++        turn: current.bend.turn,
++        switch_offset: current.bend.switch_offset,
++        end_offset: current.bend.end_offset,
++        modeled_junction: current.modeled_junction,
++        junction_cell: current.modeled_junction.cell(),
++        result: result.map(|candidate| candidate.is_some()),
++        selected: completed.map(|candidate| candidate.selected),
++        score,
++        worst_terminal: score.map(|score| score[0]),
++        worst_committed_progress: score.map(|score| score[4]),
++        all_branches_completed,
++        all_final_footprints_exit_origin,
++        work_before: current.work_before,
++        work_after,
++        branches: current.branches,
++    }
++}
++
++fn enabled() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++fn relevant(scene: &TacticalScene, origin: CellId, bend: BendProgram) -> bool {
++    if !matches!(bend.root, Direction::North | Direction::South)
++        || !matches!(bend.turn, Direction::East | Direction::West)
++    {
++        return false;
++    }
++    let Some(junction) = modeled_switch_position(scene, bend).cell() else {
++        return false;
++    };
++    junction.column == origin.column
++        && match bend.root {
++            Direction::North => junction.row < origin.row,
++            Direction::South => junction.row > origin.row,
++            Direction::East | Direction::West => false,
++        }
++}
++
++fn anchor(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++) -> bool {
++    let parts = observation.parts();
++    execution_tick == EXECUTION
++        && parts.tick == Tick(EXECUTION.0 - 1)
++        && parts.recipient == SeatId::Two
++        && parts.actors.len() == 2
++        && scene.own.id == EntityId(2)
++        && scene.own.position == START
++        && scene.own.heading == Direction::North
++        && goal.objective == Objective::Rival
++        && goal.target.is_none()
++        && parts.flames.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++fn matched_original(original: Completed) -> bool {
++    original.proposal.intent.manual.is_none()
++        && original.proposal.intent.movement == MovementIntent::Direction(Direction::South)
++        && original.selected.kind == SelectionKind::ProjectedMove
++        && original.selected.root == Some(Direction::South)
++        && original.selected.manual.is_none()
++        && original.selected.bomb.is_none()
++}
++
++const fn rival_name(rival: RivalProgram) -> &'static str {
++    match rival {
++        RivalProgram::Continue => "continue",
++        RivalProgram::Counter => "counter",
++        RivalProgram::Stationary => "stationary",
++    }
++}
++
++const fn order_name(order: MovementOrder) -> &'static str {
++    match order {
++        MovementOrder::OwnFirst => "own-first",
++        MovementOrder::RivalFirst => "rival-first",
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++
++    #[test]
++    fn scope_is_inactive_by_default_and_resets_after_unwind() {
++        assert!(!enabled());
++        let panic = catch_unwind(AssertUnwindSafe(|| {
++            with_map29_combat_turn_probe(|| panic!("expected test panic"));
++        }));
++        assert!(panic.is_err());
++        assert!(!enabled());
++        let (_, witness) = with_map29_combat_turn_probe(|| ());
++        assert_eq!(witness, None);
++    }
++}
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -192,25 +192,27 @@
+-            let Some(result) = super::stall_candidates::observe_branch(rival, order, || {
+-                super::pickup_provenance::observe_branch(
+-                    execution_tick,
+-                    program,
+-                    rival,
+-                    order,
+-                    observation,
+-                    || {
+-                        rollout_branch(
+-                            observation,
+-                            scene,
+-                            empty,
+-                            execution_tick,
+-                            program,
+-                            rival,
+-                            retreat,
+-                            order,
+-                            true,
+-                            goal.target,
+-                            cache,
+-                            work,
+-                            diagnostics,
+-                        )
+-                    },
+-                )
++            let Some(result) = super::combat_turn_probe::observe_branch(rival, order, || {
++                super::stall_candidates::observe_branch(rival, order, || {
++                    super::pickup_provenance::observe_branch(
++                        execution_tick,
++                        program,
++                        rival,
++                        order,
++                        observation,
++                        || {
++                            rollout_branch(
++                                observation,
++                                scene,
++                                empty,
++                                execution_tick,
++                                program,
++                                rival,
++                                retreat,
++                                order,
++                                true,
++                                goal.target,
++                                cache,
++                                work,
++                                diagnostics,
++                            )
++                        },
++                    )
++                })
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -6,0 +7 @@
++mod combat_turn_probe;
+@@ -77,0 +79,5 @@
++#[doc(hidden)]
++pub use combat_turn_probe::{
++    CombatTurnBranchOutcome, CombatTurnBranchWitness, CombatTurnCandidateWitness,
++    Map29CombatTurnProbeWitness, with_map29_combat_turn_probe,
++};
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -92,0 +93,10 @@
++        super::combat_turn_probe::probe(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            original,
++            retreat,
++            goal,
++            work.spent(),
++        );
+--- a/core/src/cpu/experimental/short_combat_move.rs
++++ b/core/src/cpu/experimental/short_combat_move.rs
+@@ -143 +143 @@
+-fn enabled() -> bool {
++pub(super) fn enabled() -> bool {
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_combat_turn_probe_tests.rs
+@@ -0,0 +1,226 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Map29CombatTurnProbeWitness, StraightPlantEscapeSummary, with_map29_combat_turn_probe,
++        with_no_side_exit_straight_plant_escape,
++    },
++    game::{Direction, SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++const FINGERPRINT: &str = "ded37781d2b5582f";
++const UPDATES: u64 = 10_800;
++const CHECKPOINT: u64 = 9_348;
++
++#[test]
++#[ignore = "opt-in read-only Map29 combat-turn native probe"]
++fn selected_map29_combat_turn_native_probe() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(simulation_seed: u8) {
++    let case = league_case(simulation_seed);
++    let (control, control_escape) =
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++    let ((trial, trial_escape), witness) = with_map29_combat_turn_probe(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    });
++    emit(simulation_seed, "CONTROL", &control, &control_escape, None);
++    emit(
++        simulation_seed,
++        "PROBE",
++        &trial,
++        &trial_escape,
++        witness.as_ref(),
++    );
++    assert_frozen(&control);
++    assert_frozen(&trial);
++    assert_read_only(&control, &trial, &control_escape, &trial_escape);
++    assert_proof(witness.as_ref().expect("anchored proof"));
++}
++
++fn assert_proof(witness: &Map29CombatTurnProbeWitness) {
++    use Direction::{East, North, South, West};
++
++    assert_eq!(witness.execution_tick, Tick(9_349));
++    assert_eq!(witness.generated_candidates, Ok(8));
++    assert_eq!(witness.checked_candidates.len(), 8);
++    assert_eq!(witness.proof_cap, 65_536);
++    assert_eq!(witness.charged_work, 57_753);
++    assert_eq!(witness.controller_work_before, 35_568);
++    assert_eq!(
++        witness.controller_work_after,
++        witness.controller_work_before
++    );
++    for (candidate, (root, turn, switch, completed, clear)) in
++        witness.checked_candidates.iter().zip([
++            (North, West, 24, true, false),
++            (North, West, 27, true, false),
++            (North, East, 24, false, false),
++            (North, East, 27, false, false),
++            (South, West, 12, true, true),
++            (South, West, 15, true, true),
++            (South, East, 12, true, true),
++            (South, East, 15, true, true),
++        ])
++    {
++        assert_eq!(
++            (candidate.root, candidate.turn, candidate.switch_offset),
++            (root, turn, switch)
++        );
++        assert_eq!(candidate.result, Ok(completed));
++        assert_eq!(candidate.all_branches_completed, completed);
++        assert_eq!(candidate.all_final_footprints_exit_origin, clear);
++        assert_eq!(candidate.branches.len(), if completed { 4 } else { 3 });
++    }
++}
++
++fn league_case(simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "map29-combat-turn-native-probe",
++        arena_seed: 29,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++    }
++}
++
++fn assert_frozen(captured: &Captured) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.physical_subset_fingerprint, FINGERPRINT);
++    assert_eq!(
++        captured.report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(captured.report.running_updates, UPDATES);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++    assert!(
++        captured
++            .report
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++}
++
++fn assert_read_only(
++    control: &Captured,
++    trial: &Captured,
++    control_escape: &StraightPlantEscapeSummary,
++    trial_escape: &StraightPlantEscapeSummary,
++) {
++    assert_eq!(trial.native.inputs, control.native.inputs);
++    assert_eq!(trial.native.steps, control.native.steps);
++    assert_eq!(
++        serde_json::to_value(&trial.commands).unwrap(),
++        serde_json::to_value(&control.commands).unwrap()
++    );
++    assert_eq!(controller_work(trial), controller_work(control));
++    assert_eq!(format!("{trial_escape:?}"), format!("{control_escape:?}"));
++}
++
++fn emit(
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    escape: &StraightPlantEscapeSummary,
++    witness: Option<&Map29CombatTurnProbeWitness>,
++) {
++    println!(
++        "GRENADIERS_CPU_MAP29_SEAT_TWO_HARD70_COMBAT_TURN_{label}={}",
++        json!({
++            "identity": {"map": 29, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "probe": witness.map(probe),
++            "checkpoint": checkpoint(captured),
++            "route": captured.breach.as_ref().map(projection::breach),
++            "escape": format!("{escape:?}"),
++            "terminal": projection::terminal(captured),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": controller_work(captured),
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[1].finite_wait_metrics,
++        })
++    );
++}
++
++fn probe(witness: &Map29CombatTurnProbeWitness) -> Value {
++    json!({
++        "execution": witness.execution_tick.0,
++        "proofCap": witness.proof_cap,
++        "chargedWork": witness.charged_work,
++        "controllerWorkBefore": witness.controller_work_before,
++        "controllerWorkAfter": witness.controller_work_after,
++        "generatedCandidates": format!("{:?}", witness.generated_candidates),
++        "checkedCandidates": witness.checked_candidates.iter().map(|candidate| json!({
++            "root": format!("{:?}", candidate.root),
++            "turn": format!("{:?}", candidate.turn),
++            "switchOffset": candidate.switch_offset,
++            "endOffset": candidate.end_offset,
++            "modeledJunction": [candidate.modeled_junction.x, candidate.modeled_junction.y],
++            "junctionCell": candidate.junction_cell.map(|cell| [cell.column, cell.row]),
++            "result": format!("{:?}", candidate.result),
++            "selected": candidate.selected.map(|selected| format!("{selected:?}")),
++            "score": candidate.score,
++            "worstTerminal": candidate.worst_terminal,
++            "worstCommittedProgress": candidate.worst_committed_progress,
++            "allBranchesCompleted": candidate.all_branches_completed,
++            "allFinalFootprintsExitOrigin": candidate.all_final_footprints_exit_origin,
++            "workBefore": candidate.work_before,
++            "workAfter": candidate.work_after,
++            "branches": candidate.branches.iter().map(|branch| json!({
++                "rival": branch.rival,
++                "movementOrder": branch.movement_order,
++                "outcome": format!("{:?}", branch.outcome),
++            })).collect::<Vec<_>>(),
++        })).collect::<Vec<_>>(),
++        "debug": format!("{witness:#?}"),
++    })
++}
++
++fn checkpoint(captured: &Captured) -> Value {
++    let command = serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["observedTick"].as_u64() == Some(CHECKPOINT))
++        .cloned();
++    let physical = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == CHECKPOINT + 1);
++    json!({
++        "observed": CHECKPOINT,
++        "command": command,
++        "physicalAtExecution": physical,
++        "inputs": captured.native.inputs.iter()
++            .filter(|input| input.drained_at_tick.abs_diff(CHECKPOINT) <= 1).collect::<Vec<_>>(),
++    })
++}
++
++fn controller_work(captured: &Captured) -> u64 {
++    captured.report.sides[1]
++        .controller_work
++        .expect("Seat Two Search controller work")
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -29,0 +30,2 @@
++#[path = "cpu_challenger_league_map29_combat_turn_probe_tests.rs"]
++mod map29_combat_turn_probe_tests;

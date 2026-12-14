@@ -104,7 +104,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     corridor. Shortening the East hold before turning South admits two
     native routes with a single possible start and delays elimination by
     up to 139 updates. Wider windows still fail. Keep the route experimental
-    and prioritize earlier defensive opportunities.
+    and prioritize earlier defensive opportunities. The [Hard71 plant feasibility screen](docs/history/cpu-hard71-mob-plant-feasibility-2026-12-14.md)
+    finds ordinary escape certificates for all 40 trials across three maps.
+    All fail contact authorization. On Map 67 at basis 822, the existing
+    mob reach bound covers every possible terminal refuge. Screen earlier
+    defensive windows or tighter public reachability before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
     lane. The same East pulse fails after the reversal. Compare one

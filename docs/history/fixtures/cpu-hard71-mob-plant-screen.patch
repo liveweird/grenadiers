@@ -1,0 +1,145 @@
+--- a/core/src/cpu/experimental/hard71_mob_defense_plant.rs
++++ b/core/src/cpu/experimental/hard71_mob_defense_plant.rs
+@@ -20 +20 @@
+-    pub direction: Direction,
++    pub movement: MovementIntent,
+@@ -70,4 +70,5 @@
+-            Direction::North,
+-            Direction::East,
+-            Direction::South,
+-            Direction::West,
++            MovementIntent::Stop,
++            MovementIntent::Direction(Direction::North),
++            MovementIntent::Direction(Direction::East),
++            MovementIntent::Direction(Direction::South),
++            MovementIntent::Direction(Direction::West),
+@@ -76,2 +77,2 @@
+-        .map(|direction| {
+-            audit_direction(
++        .map(|movement| {
++            audit_movement(
+@@ -85 +86 @@
+-                direction,
++                movement,
+@@ -102 +103 @@
+-fn audit_direction(
++fn audit_movement(
+@@ -110 +111 @@
+-    direction: Direction,
++    movement: MovementIntent,
+@@ -115 +116 @@
+-        first_movement: MovementIntent::Direction(direction),
++        first_movement: movement,
+@@ -160 +161 @@
+-            MovementIntent::Direction(direction),
++            movement,
+@@ -166 +167 @@
+-        direction,
++        movement,
+--- a/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
+@@ -22 +22,3 @@
+-const BASES: [u64; 3] = [792, 807, 822];
++const MAP67_BASES: [u64; 3] = [792, 807, 822];
++const MAP41_BASES: [u64; 2] = [837, 846];
++const MAP29_BASES: [u64; 3] = [1_641, 1_644, 1_647];
+@@ -26,0 +29,2 @@
++    seat: SeatId,
++    targets: &'static [u64],
+@@ -58 +62,6 @@
+-    if parts.recipient != SeatId::Two || !BASES.contains(&parts.tick.0) {
++    let selected = ACTIVE.with(|active| {
++        active.borrow().as_ref().is_some_and(|active| {
++            parts.recipient == active.seat && active.targets.contains(&parts.tick.0)
++        })
++    });
++    if !selected {
+@@ -143,2 +152,3 @@
+-    let (control, baseline) = capture(false);
+-    let (observed, audit) = capture(true);
++    let case = case(67, "hard71-map67-mob-plant-feasibility");
++    let (control, baseline) = capture(case, SeatId::Two, &MAP67_BASES, false);
++    let (observed, audit) = capture(case, SeatId::Two, &MAP67_BASES, true);
+@@ -146,0 +157,4 @@
++    assert_eq!(
++        observed.measurement.deterministic.round_result.as_deref(),
++        Some("Winner(Two)")
++    );
+@@ -160 +174 @@
+-    assert_eq!(audit.captured, BTreeSet::from(BASES));
++    assert_eq!(audit.captured, BTreeSet::from(MAP67_BASES));
+@@ -170,0 +185,49 @@
++}
++
++#[test]
++#[ignore = "reporting-only Hard71 Map41 and Map29 mob-defense plant screen"]
++fn selected_hard71_map41_map29_mob_plant_screen() {
++    let cases = [
++        screen_case(41, SeatId::Two, &MAP41_BASES),
++        screen_case(29, SeatId::Four, &MAP29_BASES),
++    ];
++    println!(
++        "GRENADIERS_CPU_HARD71_MOB_PLANT_SCREEN={}",
++        json!({"cases": cases,
++            "scopeBoundary": "paired reporting-only audits; no authority or native input changes"})
++    );
++}
++
++fn screen_case(arena: u8, seat: SeatId, targets: &'static [u64]) -> Value {
++    let case = case(arena, "hard71-mob-plant-screen");
++    let (control, baseline) = capture(case, seat, targets, false);
++    let (observed, audit) = capture(case, seat, targets, true);
++    assert_round(&control);
++    assert_round(&observed);
++    assert_eq!(baseline.operations, audit.operations);
++    assert_eq!(
++        control.measurement.deterministic,
++        observed.measurement.deterministic
++    );
++    assert_eq!(
++        control.final_inspection.simulation,
++        observed.final_inspection.simulation
++    );
++    assert_eq!(
++        control.final_inspection.reports,
++        observed.final_inspection.reports
++    );
++    assert_eq!(
++        audit.captured,
++        targets.iter().copied().collect::<BTreeSet<_>>(),
++        "missing expected authentic bases for Map{arena} {seat:?}"
++    );
++    json!({
++        "arenaSeed": arena,
++        "seat": format!("{seat:?}"),
++        "requestedBases": targets,
++        "capturedBases": audit.captured,
++        "bases": audit.bases,
++        "acceptedInputs": audit.operations.iter().filter_map(input_value).collect::<Vec<_>>(),
++        "native": observed.measurement.deterministic,
++    })
+@@ -189 +252,6 @@
+-fn capture(inspect: bool) -> (EpisodeEvidence, Active) {
++fn capture(
++    case: EvaluationCase,
++    seat: SeatId,
++    targets: &'static [u64],
++    inspect: bool,
++) -> (EpisodeEvidence, Active) {
+@@ -195,0 +264,2 @@
++                    seat,
++                    targets,
+@@ -203 +273 @@
+-    let evidence = run_v71(case(), FULL_ROUND_CAP).expect("fixed Replay44 Hard71 episode");
++    let evidence = run_v71(case, FULL_ROUND_CAP).expect("fixed Replay44 Hard71 episode");
+@@ -208 +278 @@
+-fn case() -> EvaluationCase {
++fn case(arena_seed: u8, label: &'static str) -> EvaluationCase {
+@@ -210 +280 @@
+-        label: "hard71-map67-mob-plant-feasibility",
++        label,
+@@ -212 +282 @@
+-        arena_seed: 67,
++        arena_seed,
+@@ -222 +291,0 @@
+-    assert_eq!(report.round_result.as_deref(), Some("Winner(Two)"));

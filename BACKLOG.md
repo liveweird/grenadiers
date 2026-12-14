@@ -47,7 +47,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     admits the West pulse, collects the upgrade and turns both native losses into
     draws. The [full development screen](docs/history/cpu-hard70-passive-refuge-development-2026-12-14.md)
     scores 60 points, up from Hard70's 58, while reducing losses from ten to four.
-    Trace the lost Map 43 win and evaluate with the current default hazards.
+    The [paired outcome trace](docs/history/cpu-hard70-passive-outcome-trace-2026-12-14.md)
+    finds earlier pickup traversal in Map 43, Map 37 and Map 11 even when the
+    refuge search records no pickup. Separate urgent retreat from general pickup
+    traversal and evaluate with the current default hazards.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

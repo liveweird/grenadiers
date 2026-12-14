@@ -1,0 +1,401 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -25,0 +26,2 @@
++#[path = "cpu_challenger_league_map37_reactive_contact_tests.rs"]
++mod map37_reactive_contact_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_reactive_contact_evidence.rs
+@@ -0,0 +1,244 @@
++use std::collections::{BTreeMap, HashSet};
++
++use serde_json::{Value, json};
++
++use super::Captured;
++
++const BIN: u64 = 600;
++const PIVOT_RADIUS: u64 = 24;
++
++pub(super) fn diagnostic(captured: &Captured) -> Value {
++    let commands = command_values(captured);
++    let first = captured.native.steps.first().map_or(0, |step| step.tick);
++    let last = captured.native.steps.last().map_or(first, |step| step.tick);
++    let bins = (first..=last)
++        .step_by(BIN as usize)
++        .map(|start| bin(captured, &commands, start, (start + BIN - 1).min(last)))
++        .collect::<Vec<_>>();
++    let closest = closest_tick(captured);
++    let least_novel = bins
++        .iter()
++        .min_by_key(|row| row["novelFocalTiles"].as_u64().unwrap_or(u64::MAX))
++        .and_then(|row| row["start"].as_u64())
++        .map(|start| start + BIN / 2);
++    json!({
++        "summary": summary(captured, &commands),
++        "timeline": bins,
++        "pivots": {
++            "closestContact": closest.map(|tick| pivot(captured, &commands, tick)),
++            "leastNovelWindow": least_novel.map(|tick| pivot(captured, &commands, tick)),
++        },
++    })
++}
++
++fn summary(captured: &Captured, commands: &[Value]) -> Value {
++    let focal = 1;
++    let focal_id = captured
++        .native
++        .steps
++        .first()
++        .map(|step| step.actors[focal].id);
++    let bombs = captured
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .filter(|event| event.kind == "bombPlaced")
++        .filter(|event| {
++            event
++                .bomb
++                .as_ref()
++                .is_some_and(|bomb| Some(bomb.owner) == focal_id)
++        })
++        .map(|event| event.tick)
++        .collect::<Vec<_>>();
++    let closest = closest_tick(captured).and_then(|tick| {
++        captured
++            .native
++            .steps
++            .iter()
++            .find(|step| step.tick == tick)
++            .map(|step| {
++                let cells = step.actors.map(|actor| actor.cell);
++                json!({"tick": tick, "distance": distance(cells), "actors": step.actors})
++            })
++    });
++    json!({
++        "focalBombPlacements": bombs.len(),
++        "lastFocalBombAt": bombs.last(),
++        "lastFocalTileChangeAt": last_tile_change(captured, focal),
++        "closest": closest,
++        "distinctFocalTiles": distinct_tiles(captured, focal, 0, u64::MAX),
++        "distinctRivalTiles": distinct_tiles(captured, 0, 0, u64::MAX),
++        "cellTwoCycles": cell_cycles(captured, focal, 0, u64::MAX),
++        "goals": goals(commands, 0, u64::MAX),
++        "safeStrategyBottleneck": bottleneck(commands, 0, u64::MAX),
++    })
++}
++
++fn bin(captured: &Captured, commands: &[Value], start: u64, end: u64) -> Value {
++    let focal_id = captured.native.steps.first().map(|step| step.actors[1].id);
++    let steps = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++        .collect::<Vec<_>>();
++    let closest = steps
++        .iter()
++        .filter_map(|step| distance(step.actors.map(|actor| actor.cell)))
++        .min();
++    json!({
++        "start": start,
++        "end": end,
++        "focalStart": steps.first().map(|step| step.actors[1]),
++        "focalEnd": steps.last().map(|step| step.actors[1]),
++        "rivalStart": steps.first().map(|step| step.actors[0]),
++        "rivalEnd": steps.last().map(|step| step.actors[0]),
++        "closestTileDistance": closest,
++        "novelFocalTiles": novel_tiles(captured, 1, start, end),
++        "novelRivalTiles": novel_tiles(captured, 0, start, end),
++        "focalBombs": steps.iter().flat_map(|step| &step.events)
++            .filter(|event| event.kind == "bombPlaced" && event.bomb.as_ref()
++                .is_some_and(|bomb| Some(bomb.owner) == focal_id)).count(),
++        "cellTwoCycles": cell_cycles(captured, 1, start, end),
++        "goals": goals(commands, start, end),
++        "bottleneck": bottleneck(commands, start, end),
++    })
++}
++
++fn pivot(captured: &Captured, commands: &[Value], center: u64) -> Value {
++    let start = center.saturating_sub(PIVOT_RADIUS);
++    let end = center.saturating_add(PIVOT_RADIUS);
++    json!({
++        "center": center,
++        "physical": captured.native.steps.iter()
++            .filter(|step| (start..=end).contains(&step.tick))
++            .map(|step| json!({"tick": step.tick, "actors": step.actors,
++                "events": step.events,
++                "distance": distance(step.actors.map(|actor| actor.cell))})).collect::<Vec<_>>(),
++        "commands": commands.iter().filter(|row| observed(row)
++            .is_some_and(|tick| (start..=end).contains(&tick))).map(|row| json!({
++                "observed": row["observedTick"], "position": row["position"],
++                "heading": row["heading"], "movement": row["movement"],
++                "manual": row["manual"], "refusal": row["refusal"],
++                "movementAccepted": row["movementAccepted"], "bombAccepted": row["bombAccepted"],
++                "selected": row["selected"], "core": row["core"], "scene": row["scene"],
++            })).collect::<Vec<_>>(),
++        "inputs": captured.native.inputs.iter()
++            .filter(|input| (start..=end).contains(&input.drained_at_tick)).collect::<Vec<_>>(),
++    })
++}
++
++fn goals(commands: &[Value], start: u64, end: u64) -> BTreeMap<String, u64> {
++    let mut counts = BTreeMap::new();
++    for row in commands
++        .iter()
++        .filter(|row| observed(row).is_some_and(|t| (start..=end).contains(&t)))
++    {
++        let objective = row["core"]["objective"].as_str().unwrap_or("unavailable");
++        let target = &row["core"]["objectiveTarget"];
++        *counts.entry(format!("{objective}:{target}")).or_default() += 1;
++    }
++    counts
++}
++
++fn bottleneck(commands: &[Value], start: u64, end: u64) -> Value {
++    let rows = commands
++        .iter()
++        .filter(|row| observed(row).is_some_and(|t| (start..=end).contains(&t)));
++    let mut refusals = 0;
++    let mut no_completed = 0;
++    let mut score_exhaustions = 0;
++    let mut rejected_bomb_intents = 0;
++    for row in rows {
++        refusals += usize::from(!row["refusal"].is_null());
++        no_completed += usize::from(row["core"]["completedCandidates"].as_u64() == Some(0));
++        score_exhaustions += row["core"]["scoreExhaustions"].as_u64().unwrap_or(0);
++        rejected_bomb_intents +=
++            usize::from(!row["manual"].is_null() && row["bombAccepted"].as_bool() == Some(false));
++    }
++    json!({"refusals": refusals, "zeroCompletedCandidateDecisions": no_completed,
++        "scoreExhaustions": score_exhaustions, "rejectedBombIntents": rejected_bomb_intents})
++}
++
++fn closest_tick(captured: &Captured) -> Option<u64> {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter_map(|step| distance(step.actors.map(|actor| actor.cell)).map(|d| (d, step.tick)))
++        .min()
++        .map(|(_, tick)| tick)
++}
++
++fn distance(cells: [Option<[u16; 2]>; 2]) -> Option<u16> {
++    let left = cells[0]?;
++    let right = cells[1]?;
++    Some(left[0].abs_diff(right[0]) + left[1].abs_diff(right[1]))
++}
++
++fn distinct_tiles(captured: &Captured, actor: usize, start: u64, end: u64) -> usize {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++        .filter_map(|step| step.actors[actor].cell)
++        .collect::<HashSet<_>>()
++        .len()
++}
++
++fn novel_tiles(captured: &Captured, actor: usize, start: u64, end: u64) -> usize {
++    let previous = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| step.tick < start)
++        .filter_map(|step| step.actors[actor].cell)
++        .collect::<HashSet<_>>();
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++        .filter_map(|step| step.actors[actor].cell)
++        .filter(|cell| !previous.contains(cell))
++        .collect::<HashSet<_>>()
++        .len()
++}
++
++fn cell_cycles(captured: &Captured, actor: usize, start: u64, end: u64) -> usize {
++    let mut previous = None;
++    let mut current = None;
++    let mut count = 0;
++    for step in &captured.native.steps {
++        let next = step.actors[actor].cell;
++        if next == current {
++            continue;
++        }
++        count +=
++            usize::from(next.is_some() && next == previous && (start..=end).contains(&step.tick));
++        previous = current;
++        current = next;
++    }
++    count
++}
++
++fn last_tile_change(captured: &Captured, actor: usize) -> Option<u64> {
++    captured.native.steps.windows(2).rev().find_map(|steps| {
++        (steps[0].actors[actor].cell != steps[1].actors[actor].cell).then_some(steps[1].tick)
++    })
++}
++
++fn observed(row: &Value) -> Option<u64> {
++    row["observedTick"].as_u64()
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .unwrap()
++        .as_array()
++        .unwrap()
++        .clone()
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_reactive_contact_tests.rs
+@@ -0,0 +1,146 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        RivalTurnGuardSummary, StraightPlantEscapeSummary,
++        with_early_lethal_rival_turn_plant_guard, with_no_side_exit_straight_plant_escape,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_map37_reactive_contact_evidence.rs"]
++mod evidence;
++
++#[test]
++#[ignore = "opt-in read-only Map37 Seat Two Reactive contact diagnostic"]
++fn selected_map37_seat_two_reactive_contact_native() {
++    for seed in [101, 211] {
++        diagnose(seed);
++    }
++}
++
++fn diagnose(simulation_seed: u8) {
++    let case = LeagueCase {
++        label: "map37-seat-two-reactive-contact",
++        arena_seed: 37,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++    };
++    let ((captured, escape), risk) = with_early_lethal_rival_turn_plant_guard(|| {
++        with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++    });
++    emit(simulation_seed, &captured, &escape, &risk);
++    assert_native(&captured, &escape, &risk);
++}
++
++fn assert_native(
++    captured: &Captured,
++    escape: &StraightPlantEscapeSummary,
++    risk: &RivalTurnGuardSummary,
++) {
++    assert_ordinary(captured);
++    let report = &captured.report;
++    assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++    assert_eq!(report.physical_subset_fingerprint, "339a128376c058e0");
++    assert_eq!(report.running_updates, 10_800);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    let terminal_corridor = captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= 1_981);
++    assert!(
++        terminal_corridor
++            .into_iter()
++            .all(|step| step.actors[1].cell == Some([8, 11]))
++    );
++    assert_oscillation(captured);
++    assert_eq!(report.pending_queue_after_drain, 0);
++    assert_eq!(report.outstanding_controllers, 0);
++    assert_eq!(report.queue.failed, 0);
++    assert_eq!(report.queue.dropped, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(captured.native.steps.len() as u64, report.running_updates);
++    assert_eq!(captured.commands.len() as u64, report.sides[1].decisions);
++    assert!(
++        captured
++            .commands
++            .iter()
++            .all(|command| command.admission_recorded())
++    );
++    assert!(escape.bound_candidates <= escape.geometry_matches);
++    assert!(escape.geometry_matches <= escape.attempted_candidates);
++    assert!(risk.vetoed <= risk.attempted);
++    assert!(risk.early_vetoes <= risk.vetoed);
++    let controller = controller_work(captured);
++    assert!(
++        captured.breach.as_ref().map_or(0, |summary| summary.work)
++            + captured.junction.as_ref().map_or(0, |summary| summary.work)
++            + escape.charged_work
++            + risk.work
++            <= controller
++    );
++}
++
++fn assert_oscillation(captured: &Captured) {
++    let decision = |tick| {
++        captured
++            .native
++            .inputs
++            .iter()
++            .find(|input| input.drained_at_tick == tick && input.kind == "movement")
++            .and_then(|input| input.movement.as_deref())
++    };
++    assert_eq!(decision(2_259), Some("South"));
++    assert_eq!(decision(2_262), Some("North"));
++    assert_eq!(decision(2_265), Some("South"));
++    assert_eq!(decision(2_268), Some("North"));
++}
++
++fn emit(
++    seed: u8,
++    captured: &Captured,
++    escape: &StraightPlantEscapeSummary,
++    risk: &RivalTurnGuardSummary,
++) {
++    println!(
++        "GRENADIERS_CPU_MAP37_SEAT_TWO_REACTIVE_CONTACT={}",
++        json!({
++            "identity": {"map": 37, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "contactDiagnostic": evidence::diagnostic(captured),
++            "route": captured.breach.as_ref().map(projection::breach),
++            "junction": captured.junction.as_ref().map(|summary| format!("{summary:?}")),
++            "escape": format!("{escape:?}"),
++            "risk": {"attempted": risk.attempted, "vetoed": risk.vetoed,
++                "earlyVetoes": risk.early_vetoes, "exhausted": risk.exhausted,
++                "work": risk.work, "samples": format!("{:?}", risk.samples)},
++            "terminal": projection::terminal(captured),
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "work": {"controller": controller_work(captured),
++                "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[1].finite_wait_metrics,
++        })
++    );
++}
++
++fn controller_work(captured: &Captured) -> u64 {
++    captured.report.sides[1]
++        .controller_work
++        .expect("Seat Two Search controller work")
++}

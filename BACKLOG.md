@@ -128,8 +128,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     finds a later visible Hard70 bomb whose fuse expires beyond the
     retained escape's safety window. The [full-fuse probe](docs/history/cpu-map37-future-fuse-2026-12-14.md)
     rejects the existing route and completes a South–West recovery
-    under the visible hazard model. Check paid adoption and actual
-    survival in the native replay.
+    under the visible hazard model. The [paid native recovery](docs/history/cpu-map37-future-fuse-native-2026-12-14.md)
+    survives the decisive blast and draws on both seed labels. Screen a
+    board-derived recovery trigger against the 96 development cases.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

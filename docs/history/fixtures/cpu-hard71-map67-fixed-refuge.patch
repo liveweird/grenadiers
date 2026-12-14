@@ -1,0 +1,222 @@
+--- a/core/src/cpu/experimental/hard71_mob_defense_plant.rs
++++ b/core/src/cpu/experimental/hard71_mob_defense_plant.rs
+@@ -3,2 +3,2 @@
+-    PlannedBomb, PlantFailure, PlantRequest, RouteLimits, derive_lair_plant_placement,
+-    plan_lair_ordinary_plant,
++    PlannedBomb, PlantFailure, PlantRequest, RouteFailure, RouteLimits, RouteStep,
++    derive_lair_plant_placement, plan_lair_ordinary_plant, plan_lair_ordinary_plant_to_refuge,
+@@ -7,2 +7,2 @@
+-use crate::cpu::{MovementIntent, Observation, WorkBudget};
+-use crate::game::{Direction, EntityId, MobView, Position, SeatId, Tick};
++use crate::cpu::{MobContactLease, MovementIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, EntityId, MobView, Position, SeatId, Tick};
+@@ -41,0 +42,62 @@
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum FixedRefugeProof {
++    PlantRejected(PlantFailure),
++    RouteCertified {
++        steps: Vec<RouteStep>,
++        placement: PlannedBomb,
++        survive_until: Tick,
++        contact: Result<(), RouteFailure>,
++    },
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct FixedRefugeAttempt {
++    pub refuge: CellId,
++    pub proof: FixedRefugeProof,
++    pub plant_work: u32,
++    pub contact_work: u32,
++    pub remaining: u32,
++    pub trace: Vec<String>,
++}
++
++pub fn audit_east_first_refuges(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    request: PlantRequest,
++    refuges: &[CellId],
++    work: &mut WorkBudget,
++) -> Vec<FixedRefugeAttempt> {
++    assert_eq!(
++        request.first_movement,
++        MovementIntent::Direction(Direction::East)
++    );
++    refuges
++        .iter()
++        .map(|&refuge| {
++            let before = work.spent();
++            let (plant, trace) = crate::cpu::routing::route_hints_trace::capture(|| {
++                plan_lair_ordinary_plant_to_refuge(observation, history, request, refuge, work)
++            });
++            let after_plant = work.spent();
++            let proof = match plant {
++                Ok(plant) => FixedRefugeProof::RouteCertified {
++                    steps: plant.route().steps().to_vec(),
++                    placement: *plant.placement(),
++                    survive_until: plant.route().survive_until(),
++                    contact: MobContactLease::certify_route(observation, plant.route(), work)
++                        .map(|_| ()),
++                },
++                Err(failure) => FixedRefugeProof::PlantRejected(failure),
++            };
++            FixedRefugeAttempt {
++                refuge,
++                proof,
++                plant_work: after_plant - before,
++                contact_work: work.spent() - after_plant,
++                remaining: work.remaining(),
++                trace,
++            }
++        })
++        .collect()
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -37,2 +37,2 @@
+-    Hard71MobDefensePlantAttempt, Hard71MobDefensePlantAudit, Hard71ObservedMobDefense,
+-    audit_hard71_mob_defense_plant,
++    FixedRefugeAttempt, FixedRefugeProof, Hard71MobDefensePlantAttempt, Hard71MobDefensePlantAudit,
++    Hard71ObservedMobDefense, audit_east_first_refuges, audit_hard71_mob_defense_plant,
+--- a/core/src/cpu/routing/mod.rs
++++ b/core/src/cpu/routing/mod.rs
+@@ -29,0 +30,2 @@
++#[cfg(feature = "cpu-experiments")]
++pub(crate) mod route_hints_trace;
+--- a/core/src/cpu/routing/route_checks.rs
++++ b/core/src/cpu/routing/route_checks.rs
+@@ -94,0 +95,18 @@
++        #[cfg(feature = "cpu-experiments")]
++        super::route_hints_trace::note(|| {
++            let static_clear = static_segment_clear(context.observation, segments);
++            let pickups: Vec<_> = context
++                .observation
++                .parts()
++                .pickups
++                .iter()
++                .filter(|pickup| {
++                    segments
++                        .iter()
++                        .any(|segment| segment.overlaps_cell(pickup.cell))
++                })
++                .collect();
++            format!(
++                "transition {window:?} {segments:?}: static clear {static_clear}, overlapping pickups {pickups:?}"
++            )
++        });
+@@ -99 +117 @@
+-        assumptions.extend(check_segments_with_grace(
++        let checked = check_segments_with_grace(
+@@ -106 +124,8 @@
+-        )?);
++        );
++        #[cfg(feature = "cpu-experiments")]
++        if let Err(failure) = checked.as_ref() {
++            super::route_hints_trace::note(|| {
++                format!("forecast transition {window:?} {segments:?}: {failure:?}")
++            });
++        }
++        assumptions.extend(checked?);
+--- a/core/src/cpu/routing/route_hints.rs
++++ b/core/src/cpu/routing/route_hints.rs
+@@ -43,0 +44,2 @@
++    #[cfg(feature = "cpu-experiments")]
++    super::route_hints_trace::note(|| format!("initialized lanes for {refuge:?}"));
+@@ -79,0 +82,8 @@
++    #[cfg(feature = "cpu-experiments")]
++    super::route_hints_trace::note(|| {
++        let lane = &node.lanes[0];
++        format!(
++            "trying {step:?} from {:?} at {:?}",
++            lane.motion.position, lane.ready
++        )
++    });
+@@ -94,0 +105,8 @@
++    #[cfg(feature = "cpu-experiments")]
++    super::route_hints_trace::note(|| {
++        let lane = &node.lanes[0];
++        format!(
++            "completed at {:?}, ready {:?}",
++            lane.motion.position, lane.ready
++        )
++    });
+--- /dev/null
++++ b/core/src/cpu/routing/route_hints_trace.rs
+@@ -0,0 +1,17 @@
++use std::cell::RefCell;
++
++thread_local! { static TRACE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; }
++
++pub(crate) fn capture<T>(probe: impl FnOnce() -> T) -> (T, Vec<String>) {
++    TRACE.with(|trace| assert!(trace.replace(Some(Vec::new())).is_none()));
++    let result = probe();
++    (result, TRACE.with(|trace| trace.take().unwrap()))
++}
++
++pub(super) fn note(description: impl FnOnce() -> String) {
++    TRACE.with(|trace| {
++        if let Some(trace) = trace.borrow_mut().as_mut() {
++            trace.push(description());
++        }
++    });
++}
+--- a/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard71_mob_plant_feasibility_tests.rs
+@@ -5 +5,3 @@
+-        BombKnowledge, ObservedActor, experimental::audit_hard71_mob_defense_plant,
++        BombKnowledge, MovementIntent, ObservedActor, WorkBudget,
++        experimental::{audit_east_first_refuges, audit_hard71_mob_defense_plant},
++        routing::{PlantRequest, RouteLimits},
+@@ -8 +10 @@
+-    game::{SeatId, Tick},
++    game::{CellId, Direction, SeatId, Tick},
+@@ -70,0 +73,45 @@
++    let fixed_refuges = (parts.recipient == SeatId::Two && parts.tick == Tick(807)).then(|| {
++        let mut work = WorkBudget::new(parent_remaining);
++        let attempts = audit_east_first_refuges(
++            observation,
++            witness.basis.hazard_memory,
++            PlantRequest {
++                execution_tick: Tick(814),
++                settled_stop_tick: witness.basis.settled_stop_tick,
++                first_movement: MovementIntent::Direction(Direction::East),
++                limits: RouteLimits::default(),
++            },
++            &[CellId::new(13, 8), CellId::new(13, 2)],
++            &mut work,
++        );
++        assert_eq!(
++            attempts
++                .iter()
++                .map(|attempt| attempt.plant_work + attempt.contact_work)
++                .sum::<u32>(),
++            work.spent()
++        );
++        let arena = &parts.arena;
++        let eastern_terrain = (2..=8)
++            .flat_map(|row| (12..=13).map(move |column| CellId::new(column, row)))
++            .map(|cell| {
++                json!({
++                    "cell": [cell.column, cell.row],
++                    "terrain": format!("{:?}", arena.terrain[arena.index(cell).unwrap()]),
++                    "softBlock": arena.blocks.contains(&cell),
++                })
++            })
++            .collect::<Vec<_>>();
++        json!({
++            "workSpent": work.spent(),
++            "easternTerrain": eastern_terrain,
++            "attempts": attempts.iter().map(|attempt| json!({
++                "refuge": [attempt.refuge.column, attempt.refuge.row],
++                "proof": format!("{:?}", attempt.proof),
++                "plantWork": attempt.plant_work,
++                "contactWork": attempt.contact_work,
++                "workRemaining": attempt.remaining,
++                "trace": attempt.trace,
++            })).collect::<Vec<_>>(),
++        })
++    });
+@@ -120,0 +168 @@
++            "fixedRefuges": fixed_refuges,

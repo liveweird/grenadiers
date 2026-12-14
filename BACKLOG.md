@@ -86,9 +86,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     into the escape lane. The [paid guard and cache trial](docs/history/cpu-map43-rival-turn-guard-2026-12-14.md)
     vetoes four plants and still loses when Hard70 reverses into the lane
     after the next plant. Test a short reversal derived from the visible
-    junction. Audit the earlier plant-first wins that become route draws,
-    starting with Map 17 Seat Two against Standard62 and Map 29 Seat Two
-    against Hard70.
+    junction. The [lost wins audit](docs/history/cpu-route-lost-wins-2026-12-14.md)
+    traces two plant-first wins to the rival's own bomb and a protected
+    route win to Search's bomb. Test a shorter North move in the quiet
+    Map 29 duel against Hard70, where the 12-update forecast and the
+    three-update real command produce a North–South loop.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

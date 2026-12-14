@@ -1,0 +1,526 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_route_guard_tests.rs
+@@ -27,0 +28,2 @@
++#[path = "cpu_challenger_league_route_lost_wins_tests.rs"]
++mod route_lost_wins_tests;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_route_lost_wins_evidence.rs
+@@ -0,0 +1,217 @@
++use serde_json::{Value, json};
++
++use grenadiers_core::cpu::experimental::StallCandidateCapture;
++
++use super::Captured;
++
++pub(super) fn opponent_terminal(captured: &Captured) -> Value {
++    let Some(first) = captured.native.steps.first() else {
++        return Value::Null;
++    };
++    let opponent_id = first.actors[0].id;
++    let focal_id = first.actors[1].id;
++    let death = captured.native.steps.iter().find(|step| {
++        step.events
++            .iter()
++            .any(|event| event.kind == "actorEliminated" && event.actor_id == Some(opponent_id))
++    });
++    let Some(death) = death else {
++        return json!({"opponentId": opponent_id, "focalId": focal_id, "death": null});
++    };
++    let detonations = death
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect::<Vec<_>>();
++    let ids = detonations.iter().map(|bomb| bomb.id).collect::<Vec<_>>();
++    let placements = captured
++        .native
++        .steps
++        .iter()
++        .flat_map(|step| step.events.iter())
++        .filter(|event| {
++            event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| ids.contains(&bomb.id))
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "opponentId": opponent_id,
++        "focalId": focal_id,
++        "deathTick": death.tick,
++        "actors": death.actors,
++        "events": death.events,
++        "causalDetonations": detonations,
++        "causalPlacements": placements,
++        "foreignToOpponent": detonations.iter().any(|bomb| bomb.owner != opponent_id),
++    })
++}
++
++pub(super) fn paired_terminal_episode(plant: &Captured, route: &Captured) -> Value {
++    let opponent_id = plant.native.steps.first().map(|step| step.actors[0].id);
++    let center = plant
++        .native
++        .steps
++        .iter()
++        .find(|step| {
++            step.events
++                .iter()
++                .any(|event| event.kind == "actorEliminated" && event.actor_id == opponent_id)
++        })
++        .map(|step| step.tick)
++        .or_else(|| opponent_death_tick(route))
++        .unwrap_or_else(|| plant.native.steps.last().map_or(0, |step| step.tick));
++    json!({
++        "center": center,
++        "plant": episode(plant, center),
++        "routeAtSamePhysicalTime": episode(route, center),
++    })
++}
++
++pub(super) fn hard70_decision_witness(captured: &Captured, stall: &StallCandidateCapture) -> Value {
++    let executions = [9_346, 9_349, 9_352, 9_355, 9_358];
++    let commands = command_values(captured)
++        .into_iter()
++        .filter(|row| cadence_execution(row).is_some_and(|tick| executions.contains(&tick)))
++        .map(|row| {
++            let tick = cadence_execution(&row).unwrap();
++            json!({
++                "observed": row["observedTick"],
++                "execution": tick,
++                "position": row["position"],
++                "heading": row["heading"],
++                "movement": row["movement"],
++                "manual": row["manual"],
++                "refusal": row["refusal"],
++                "movementAccepted": row["movementAccepted"],
++                "bombAccepted": row["bombAccepted"],
++                "selected": row["selected"],
++                "core": row["core"],
++                "renewal": row["core"]["renewal"],
++                "visibleBombs": row["visibleBombs"],
++                "visibleFlames": row["visibleFlames"],
++                "localCells": row["scene"],
++                "actualActors": actors_at(captured, tick),
++                "drainedInput": captured.native.inputs.iter()
++                    .find(|input| input.drained_at_tick + 1 == tick),
++            })
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "requestedExecutions": executions,
++        "commands": commands,
++        "stallCandidates": format!("{stall:?}"),
++    })
++}
++
++pub(super) fn assert_terminal_bomb(
++    captured: &Captured,
++    bomb_id: u32,
++    placed_at: u64,
++    cell: [u16; 2],
++    death_tick: u64,
++    focal_owned: bool,
++) {
++    let first = captured.native.steps.first().expect("physical capture");
++    let expected_owner = first.actors[usize::from(focal_owned)].id;
++    let death = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == death_tick)
++        .expect("named terminal tick");
++    assert!(death.events.iter().any(|event| {
++        event.kind == "actorEliminated" && event.actor_id == Some(first.actors[0].id)
++    }));
++    let bomb = death
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .find(|bomb| bomb.id == bomb_id)
++        .expect("named causal bomb");
++    assert_eq!(bomb.owner, expected_owner);
++    assert_eq!(bomb.placed_at, placed_at);
++    assert_eq!(bomb.cell, cell);
++}
++
++pub(super) fn assert_opponent_death_and_counterpart(plant: &Captured, route: &Captured) {
++    let opponent_id = plant.native.steps.first().unwrap().actors[0].id;
++    let death = plant.native.steps.iter().find(|step| {
++        step.events
++            .iter()
++            .any(|event| event.kind == "actorEliminated" && event.actor_id == Some(opponent_id))
++    });
++    let death = death.expect("PlantFirst win eliminates the opponent");
++    route
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == death.tick)
++        .expect("route reaches PlantFirst terminal time");
++}
++
++fn episode(captured: &Captured, center: u64) -> Vec<Value> {
++    let start = center.saturating_sub(18);
++    let end = center.saturating_add(18);
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| (start..=end).contains(&step.tick))
++        .filter(|step| {
++            !step.events.is_empty()
++                || step.tick == center
++                || step.tick == start
++                || step.tick == end
++                || captured
++                    .native
++                    .inputs
++                    .iter()
++                    .any(|input| input.drained_at_tick == step.tick)
++        })
++        .map(|step| {
++            json!({
++                "tick": step.tick,
++                "actors": step.actors,
++                "events": step.events,
++                "inputs": captured.native.inputs.iter()
++                    .filter(|input| input.drained_at_tick == step.tick).collect::<Vec<_>>(),
++            })
++        })
++        .collect()
++}
++
++fn opponent_death_tick(captured: &Captured) -> Option<u64> {
++    let opponent_id = captured.native.steps.first()?.actors[0].id;
++    captured.native.steps.iter().find_map(|step| {
++        step.events
++            .iter()
++            .any(|event| event.kind == "actorEliminated" && event.actor_id == Some(opponent_id))
++            .then_some(step.tick)
++    })
++}
++
++fn cadence_execution(row: &Value) -> Option<u64> {
++    row["observedTick"].as_u64()?.checked_add(1)
++}
++
++fn actors_at(captured: &Captured, tick: u64) -> Option<Value> {
++    captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == tick)
++        .and_then(|step| serde_json::to_value(step.actors).ok())
++}
++
++fn command_values(captured: &Captured) -> Vec<Value> {
++    serde_json::to_value(&captured.commands)
++        .expect("command serialization")
++        .as_array()
++        .expect("command rows")
++        .clone()
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_route_lost_wins_tests.rs
+@@ -0,0 +1,298 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        StallCandidateCapture, StraightPlantEscapeSummary, capture_stall_candidates_at,
++        with_no_side_exit_straight_plant_escape,
++    },
++    game::SeatId,
++};
++use serde_json::json;
++
++use super::super::{Focal, LeagueCase, ReferenceProfile};
++use super::{Arm, Captured, assert_ordinary, capture_league_case, projection};
++
++#[path = "cpu_challenger_league_route_lost_wins_evidence.rs"]
++mod evidence;
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    name: &'static str,
++    map: u8,
++    reference: ReferenceProfile,
++    plant_fingerprint: &'static str,
++    plant_result: &'static str,
++    plant_updates: u64,
++    route_fingerprint: &'static str,
++    route_result: &'static str,
++    route_updates: u64,
++}
++
++const CASES: [FrozenCase; 3] = [
++    FrozenCase {
++        name: "map17-seat-two-standard-lost-win",
++        map: 17,
++        reference: ReferenceProfile::Standard62,
++        plant_fingerprint: "16872d1df559b8bd",
++        plant_result: "Winner(Two)",
++        plant_updates: 10_591,
++        route_fingerprint: "8bb731189d95583d",
++        route_result: "Draw(Timeout)",
++        route_updates: 10_800,
++    },
++    FrozenCase {
++        name: "map29-seat-two-hard70-lost-win",
++        map: 29,
++        reference: ReferenceProfile::Hard70,
++        plant_fingerprint: "dd04e460668d3873",
++        plant_result: "Winner(Two)",
++        plant_updates: 9_181,
++        route_fingerprint: "ded37781d2b5582f",
++        route_result: "Draw(Timeout)",
++        route_updates: 10_800,
++    },
++    FrozenCase {
++        name: "map29-seat-two-standard-protected-win",
++        map: 29,
++        reference: ReferenceProfile::Standard62,
++        plant_fingerprint: "3d06b447470e9f0f",
++        plant_result: "Draw(Timeout)",
++        plant_updates: 10_800,
++        route_fingerprint: "3f7afe74e9a9cb20",
++        route_result: "Winner(Two)",
++        route_updates: 8_161,
++    },
++];
++
++#[test]
++#[ignore = "opt-in lost/protected route-win native evidence"]
++fn selected_route_lost_and_protected_wins_native() {
++    for frozen in CASES {
++        for seed in [101, 211] {
++            compare(frozen, seed);
++        }
++    }
++}
++
++fn compare(frozen: FrozenCase, simulation_seed: u8) {
++    let case = league_case(frozen, simulation_seed);
++    let plant = capture_league_case(case, Arm::PlantFirst);
++    let ((route, escape), stall) = if frozen.map == 29
++        && frozen.reference == ReferenceProfile::Hard70
++    {
++        let ((route, escape), stall) =
++            capture_stall_candidates_at(&[9_346, 9_349, 9_352, 9_355, 9_358], || {
++                with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded))
++            });
++        ((route, escape), Some(stall))
++    } else {
++        let (route, escape) =
++            with_no_side_exit_straight_plant_escape(|| capture_league_case(case, Arm::Guarded));
++        ((route, escape), None)
++    };
++    emit(
++        frozen,
++        simulation_seed,
++        "PLANT_FIRST",
++        &plant,
++        None,
++        None,
++        None,
++    );
++    emit(
++        frozen,
++        simulation_seed,
++        "QUALIFIED_ROUTE",
++        &route,
++        Some(&plant),
++        Some(&escape),
++        stall.as_ref(),
++    );
++    assert_frozen(
++        &plant,
++        frozen.plant_fingerprint,
++        frozen.plant_result,
++        frozen.plant_updates,
++    );
++    assert_frozen(
++        &route,
++        frozen.route_fingerprint,
++        frozen.route_result,
++        frozen.route_updates,
++    );
++    assert_prefix(&plant, &route);
++    assert_escape(frozen, &route, &escape);
++    match (frozen.map, frozen.reference) {
++        (17, ReferenceProfile::Standard62) => {
++            evidence::assert_terminal_bomb(&plant, 77, 10_591, [13, 3], 10_771, false);
++            evidence::assert_opponent_death_and_counterpart(&plant, &route);
++        }
++        (29, ReferenceProfile::Hard70) => {
++            evidence::assert_terminal_bomb(&plant, 34, 9_181, [7, 3], 9_361, false);
++            evidence::assert_opponent_death_and_counterpart(&plant, &route);
++            assert_hard70_oscillation(&route);
++        }
++        (29, ReferenceProfile::Standard62) => {
++            evidence::assert_terminal_bomb(&route, 42, 8_161, [9, 5], 8_341, true);
++        }
++        _ => unreachable!("frozen route case"),
++    }
++}
++
++fn assert_hard70_oscillation(captured: &Captured) {
++    for (tick, direction) in [(9_345, "North"), (9_348, "South"), (9_351, "North")] {
++        let input = captured
++            .native
++            .inputs
++            .iter()
++            .find(|input| input.drained_at_tick == tick)
++            .expect("named oscillating input");
++        assert_eq!(input.kind, "movement");
++        assert_eq!(input.movement.as_deref(), Some(direction));
++    }
++}
++
++fn league_case(frozen: FrozenCase, simulation_seed: u8) -> LeagueCase {
++    LeagueCase {
++        label: "route-lost-wins-native",
++        arena_seed: frozen.map,
++        simulation_seed,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Search,
++        focal_seat: SeatId::Two,
++        reference: frozen.reference,
++    }
++}
++
++fn assert_frozen(captured: &Captured, fingerprint: &str, result: &str, updates: u64) {
++    assert_ordinary(captured);
++    assert_eq!(captured.report.physical_subset_fingerprint, fingerprint);
++    assert_eq!(captured.report.round_result.as_deref(), Some(result));
++    assert_eq!(captured.report.running_updates, updates);
++    assert_eq!(captured.report.pending_queue_after_drain, 0);
++    assert_eq!(captured.report.outstanding_controllers, 0);
++    assert_eq!(captured.report.queue.failed, 0);
++    assert_eq!(captured.report.queue.dropped, 0);
++}
++
++fn assert_prefix(plant: &Captured, route: &Captured) {
++    let divergence = projection::divergence(plant, route);
++    let step = divergence["firstPhysicalStep"]
++        .as_u64()
++        .expect("physical divergence");
++    let input = divergence["firstAdmittedInput"]
++        .as_u64()
++        .expect("admitted-input divergence");
++    assert!(
++        plant
++            .native
++            .steps
++            .iter()
++            .zip(&route.native.steps)
++            .all(|(left, right)| left.tick >= step || left == right)
++    );
++    assert!(
++        plant
++            .native
++            .inputs
++            .iter()
++            .zip(&route.native.inputs)
++            .all(|(left, right)| left.drained_at_tick >= input || left == right)
++    );
++}
++
++fn assert_escape(frozen: FrozenCase, route: &Captured, summary: &StraightPlantEscapeSummary) {
++    assert_eq!(summary.bound_candidates, 0);
++    assert!(summary.charged_work <= controller_work(route));
++    if frozen.map == 17 {
++        assert_eq!(summary.attempted_candidates, 483);
++        assert_eq!(summary.geometry_matches, 0);
++        assert_eq!(summary.open_side_exit_declines, 0);
++        assert_eq!(summary.charged_work, 3_864);
++    } else {
++        assert_eq!(summary.attempted_candidates, 0);
++        assert_eq!(summary.charged_work, 0);
++        assert_map29_route(route);
++    }
++}
++
++fn assert_map29_route(captured: &Captured) {
++    let breach = captured.breach.as_ref().expect("qualified route summary");
++    let opening = breach.opening.expect("opening comparison");
++    assert_eq!(opening.observed.0, 183);
++    assert_eq!(
++        (
++            opening.ordinary_approach.column,
++            opening.ordinary_approach.row
++        ),
++        (13, 10)
++    );
++    assert_eq!(
++        opening.ordinary_barrier.map(|cell| (cell.column, cell.row)),
++        Some((13, 9))
++    );
++    assert_eq!(
++        (opening.ordinary_breaches, opening.ordinary_steps),
++        (Some(9), Some(22))
++    );
++    assert_eq!(
++        opening.ranked_approach.map(|cell| (cell.column, cell.row)),
++        Some((12, 11))
++    );
++    assert_eq!(
++        opening.ranked_barrier.map(|cell| (cell.column, cell.row)),
++        Some((11, 11))
++    );
++    assert_eq!(
++        (opening.ranked_breaches, opening.ranked_steps),
++        (Some(8), Some(22))
++    );
++    assert_eq!(opening.scan_work, 1_257);
++    assert!(opening.admitted && !opening.scan_failed);
++    assert_eq!((breach.selected, breach.work), (28, 4_843));
++}
++
++fn emit(
++    frozen: FrozenCase,
++    seed: u8,
++    label: &str,
++    captured: &Captured,
++    plant: Option<&Captured>,
++    escape: Option<&StraightPlantEscapeSummary>,
++    stall: Option<&StallCandidateCapture>,
++) {
++    let focal = usize::from(captured.report.focal_seat == "two");
++    println!(
++        "GRENADIERS_CPU_{}_SEED{seed}_{label}={}",
++        frozen.name.to_ascii_uppercase().replace('-', "_"),
++        json!({
++            "identity": {"map": frozen.map, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "ordinary": {"shadowExact": captured.report.shadow_exact,
++                "replayExact": captured.report.replay_exact,
++                "pending": captured.report.pending_queue_after_drain,
++                "outstanding": captured.report.outstanding_controllers,
++                "queueFailed": captured.report.queue.failed,
++                "queueDropped": captured.report.queue.dropped,
++                "rejected": captured.report.sides.iter().map(|side| side.rejected_actions).collect::<Vec<_>>()},
++            "divergence": plant.map(|plant| projection::divergence(plant, captured)),
++            "route": captured.breach.as_ref().map(projection::breach),
++            "earlyBlockClears": captured.native.removed_soft_cells.iter().take(16).collect::<Vec<_>>(),
++            "escape": escape.map(|summary| format!("{summary:?}")),
++            "opponentTerminal": evidence::opponent_terminal(captured),
++            "pairedEpisode": plant.map(|plant| evidence::paired_terminal_episode(plant, captured)),
++            "hard70DecisionWitness": stall.map(|stall|
++                evidence::hard70_decision_witness(captured, stall)),
++            "work": {"controller": controller_work(captured), "queue": captured.report.queue.work},
++            "stalls": captured.report.sides[focal].finite_wait_metrics,
++        })
++    );
++}
++
++fn controller_work(captured: &Captured) -> u64 {
++    captured.report.sides[1]
++        .controller_work
++        .expect("Seat Two Search controller work")
++}

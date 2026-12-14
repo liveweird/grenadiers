@@ -1,0 +1,185 @@
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -17,2 +17,3 @@
+-    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_route_witness,
+-    with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
++    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_turn_witness,
++    with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
++    with_hard70_protected_turn_window_witness,
+@@ -56 +57,2 @@
+-    let Some((south_legs, start_count)) = shape(parts.recipient, parts.tick) else {
++    let Some((south_legs, start_count, second_east_updates)) = shape(parts.recipient, parts.tick)
++    else {
+@@ -64,0 +67 @@
++        second_east_updates,
+@@ -80,0 +84 @@
++            second_east_updates,
+@@ -118,0 +123 @@
++    second_east_updates: u8,
+@@ -174 +179 @@
+-            updates: 12,
++            updates: second_east_updates,
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -21,0 +22 @@
++    pub second_east_updates: u8,
+@@ -42,0 +44 @@
++    second_east_updates: u8,
+@@ -63 +65 @@
+-    with_shape(seat, basis, 0, 7, operation)
++    with_shape(seat, basis, 0, 7, 12, operation)
+@@ -76 +78 @@
+-    with_shape(seat, basis, south_legs, 7, operation)
++    with_shape(seat, basis, south_legs, 7, 12, operation)
+@@ -94 +96,19 @@
+-    with_shape(seat, basis, south_legs, start_count, operation)
++    with_shape(seat, basis, south_legs, start_count, 12, operation)
++}
++
++pub fn with_hard70_protected_aligned_turn_witness<T>(
++    seat: SeatId,
++    basis: Tick,
++    south_legs: u8,
++    start_count: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    assert!(
++        matches!(south_legs, 2 | 3),
++        "aligned turn needs two or three south legs"
++    );
++    assert!(
++        matches!(start_count, 1 | 3 | 7),
++        "aligned turn needs one, three, or seven starts"
++    );
++    with_shape(seat, basis, south_legs, start_count, 11, operation)
+@@ -101,0 +122 @@
++    second_east_updates: u8,
+@@ -114,0 +136 @@
++            second_east_updates,
+@@ -125 +147 @@
+-pub(super) fn shape(seat: SeatId, basis: Tick) -> Option<(u8, u8)> {
++pub(super) fn shape(seat: SeatId, basis: Tick) -> Option<(u8, u8, u8)> {
+@@ -131 +153,7 @@
+-            .map(|active| (active.south_legs, active.start_count))
++            .map(|active| {
++                (
++                    active.south_legs,
++                    active.start_count,
++                    active.second_east_updates,
++                )
++            })
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -55,2 +55,3 @@
+-    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_route_witness,
+-    with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
++    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_turn_witness,
++    with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
++    with_hard70_protected_turn_window_witness,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
+@@ -115,0 +116 @@
++            "secondEastUpdates": attempt.second_east_updates,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -4,3 +4,3 @@
+-        Hard70ProtectedRouteWitnessSummary, with_hard70_protected_egress,
+-        with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
+-        with_hard70_protected_turn_window_witness,
++        Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_turn_witness,
++        with_hard70_protected_egress, with_hard70_protected_route_witness,
++        with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
+@@ -117,0 +118,93 @@
++#[test]
++#[ignore = "opt-in protected turn comparison after a shorter second East move"]
++fn selected_current_mob_map29_protected_aligned_turn_trials() {
++    let (((pulses, baseline), _), ordinary_turn) =
++        with_hard70_protected_turn_route_witness(SeatId::Four, BASIS, 2, pulse_capture);
++    assert_faithful_replay(&pulses);
++    assert_eq!(eliminated_at(&baseline), Some(1_744));
++    assert_eq!(ordinary_turn.selected, 0);
++
++    let candidates: Vec<_> = [2, 3]
++        .into_iter()
++        .flat_map(|south_legs| {
++            [1, 3, 7]
++                .into_iter()
++                .map(move |start_count| (south_legs, start_count))
++        })
++        .map(|(south_legs, start_count)| {
++            let (((evidence, attempted), _), route) = with_hard70_protected_aligned_turn_witness(
++                SeatId::Four,
++                BASIS,
++                south_legs,
++                start_count,
++                pulse_capture,
++            );
++            verify_comparable(&evidence, &attempted, &baseline, route.attempted);
++            if start_count == 1 {
++                assert_aligned_turn(&route, &attempted, south_legs);
++            } else {
++                assert_contact_refusal(&route, &attempted, &baseline);
++            }
++            json!({
++                "southLegs": south_legs,
++                "firstUpdateCount": start_count,
++                "routeWitness": protected_route_trial::route_value(&route),
++                "changedAcceptedInputs": attempted.actions != baseline.actions,
++                "changedTerminal": attempted.terminal != baseline.terminal,
++                "projection": projection_value(attempted, evidence),
++            })
++        })
++        .collect();
++
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_MAP29_PROTECTED_ALIGNED_TURN={}",
++        json!({
++            "control": projection_value(baseline, pulses),
++            "controlRouteWitness": protected_route_trial::route_value(&ordinary_turn),
++            "candidates": candidates,
++            "scopeBoundary": "test-only strict paid route and ordinary owner admission",
++        })
++    );
++}
++
++fn assert_aligned_turn(
++    route: &Hard70ProtectedRouteWitnessSummary,
++    active: &Active,
++    south_legs: u8,
++) {
++    let (row, arrival, alive_through, elimination) = match south_legs {
++        2 => (10, 1772, 1783, 1850),
++        3 => (11, 1787, 1798, 1883),
++        _ => unreachable!(),
++    };
++    assert_eq!(route.selected, 1);
++    let [attempt] = route.attempts.as_slice() else {
++        panic!("expected one aligned route attempt");
++    };
++    assert_eq!(attempt.second_east_updates, 11);
++    assert_eq!(attempt.survive_until, Some(Tick(alive_through)));
++    let turns = active
++        .actions
++        .iter()
++        .filter_map(|input| {
++            let tick = input["preOperationLifecycleTick"].as_u64()?;
++            ((BASIS.0..=arrival).contains(&tick) && input["action"] == "Movement(Some(South))")
++                .then_some(tick)
++        })
++        .collect::<Vec<_>>();
++    assert_eq!(
++        turns.as_slice(),
++        &[1745, 1760, 1775][..usize::from(south_legs)]
++    );
++    for tick in [arrival, alive_through] {
++        let step = active
++            .steps
++            .iter()
++            .find(|step| step["tick"] == tick)
++            .unwrap();
++        assert_eq!(step["focal"]["position"]["cell"], json!([11, row]));
++        assert_eq!(step["focal"]["alive"], true);
++    }
++    assert_eq!(eliminated_at(active), Some(elimination));
++}
++

@@ -1,0 +1,165 @@
+--- a/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map29_tests.rs
+@@ -30,0 +31,2 @@
++#[path = "current_mob_renewal_probe.rs"]
++mod renewal_probe;
+@@ -95,0 +98 @@
++    let renewal_probe = renewal_probe::assess(&witness);
+@@ -123 +126,2 @@
+-            "teleporterRevealPublicEvidence": teleporter_reveal}));
++            "teleporterRevealPublicEvidence": teleporter_reveal,
++            "offlineRenewalPulseMatrix": renewal_probe}));
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_renewal_probe.rs
+@@ -0,0 +1,151 @@
++use grenadiers_core::{
++    cpu::{
++        MovementIntent, WorkBudget,
++        experimental::{
++            LairPulseAttemptAudit, LairPulseAuditOutcome, with_lair_survival_pulse_audit,
++        },
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{PulseRequest, RouteMode, certify_lair_pulse},
++        survival::WORK_ALLOWANCE,
++    },
++    game::{Direction, Position, Tick},
++};
++use serde_json::{Value, json};
++
++use crate::game::rooms::cpu::PlannedResultWitness;
++
++const BASIS: u64 = 1_761;
++const DIRECTIONS: [Direction; 4] = [
++    Direction::North,
++    Direction::East,
++    Direction::South,
++    Direction::West,
++];
++const HOLDS: [u8; 3] = [3, 6, 12];
++const END_OFFSETS: [u64; 4] = [2, 3, 4, 8];
++
++pub(super) fn assess(witness: &PlannedResultWitness<'_>) -> Option<Value> {
++    let tick = witness.basis.observation.parts().tick.0;
++    if tick != BASIS {
++        return None;
++    }
++    let actual = witness.plan.expect("1761 real worker result is ordinary");
++    assert_eq!(actual.control.intent.movement, MovementIntent::Stop);
++    assert!(actual.lease.is_none() && actual.execution.is_none());
++    assert_eq!(witness.work_spent, 2_007);
++    let matrix = DIRECTIONS
++        .into_iter()
++        .map(|direction| {
++            json!({
++                "direction": format!("{direction:?}"),
++                "holds": HOLDS.into_iter().map(|hold| json!({
++                    "holdTicks": hold,
++                    "fixedStoppedSafeUntil": BASIS + 8 + u64::from(hold) + 9,
++                    "windows": END_OFFSETS.into_iter()
++                        .map(|end| probe(witness, direction, hold, end))
++                        .collect::<Vec<_>>(),
++                })).collect::<Vec<_>>(),
++            })
++        })
++        .collect::<Vec<_>>();
++    Some(json!({
++        "status": "assessedOfflineOnly",
++        "basis": BASIS,
++        "actualWorker": {"intent": format!("{:?}", actual.control.intent),
++            "holdTicks": actual.control.hold_ticks, "workSpent": witness.work_spent,
++            "workAllowance": WORK_ALLOWANCE, "pulseLeasePresent": actual.lease.is_some(),
++            "executionCertificatePresent": actual.execution.is_some()},
++        "fixedSuffixSemantics": "for each hold, all widths share basis+8+hold+9",
++        "matrix": matrix,
++        "scopeBoundary": "independent reporting proofs; no certificate, publication, or input authority",
++    }))
++}
++
++fn probe(
++    witness: &PlannedResultWitness<'_>,
++    direction: Direction,
++    hold_ticks: u8,
++    end_offset: u64,
++) -> Value {
++    let window = TickWindow {
++        start: Tick(BASIS + 1),
++        end: Tick(BASIS + end_offset),
++    };
++    let stopped_safe_until = Tick(BASIS + 8 + u64::from(hold_ticks) + 9);
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let hazards = forecast(
++        witness.basis.observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut work,
++    )
++    .expect("1761 captured basis forecasts");
++    let forecast_work = work.spent();
++    let request = PulseRequest {
++        movement: MovementIntent::Direction(direction),
++        hold_ticks,
++        start_window: window,
++        stopped_safe_until,
++        mode: RouteMode::CertifiedOnly,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++    };
++    let (result, audit) = with_lair_survival_pulse_audit(|| {
++        certify_lair_pulse(witness.basis.observation, &hazards, request, &mut work)
++    });
++    assert_eq!(audit.dropped_attempts, 0);
++    let (certified, failure, usable_window, endpoint) = match result {
++        Ok((lease, _)) => (
++            true,
++            None,
++            Some([lease.start_window().start.0, lease.start_window().end.0]),
++            Some(pose_value(lease.pose_after(hold_ticks))),
++        ),
++        Err(failure) => (false, Some(format!("{failure:?}")), None, None),
++    };
++    json!({
++        "endOffset": end_offset,
++        "window": {"start": window.start.0, "endExclusive": window.end.0},
++        "stoppedSafeUntil": stopped_safe_until.0,
++        "mode": "CertifiedOnly",
++        "forecastHorizonEnd": hazards.horizon_end().0,
++        "forecastWork": forecast_work,
++        "totalWork": work.spent(),
++        "certified": certified,
++        "failure": failure,
++        "usableWindow": usable_window,
++        "endpoint": endpoint,
++        "attempts": audit.attempts.iter().map(attempt_value).collect::<Vec<_>>(),
++    })
++}
++
++fn attempt_value(attempt: &LairPulseAttemptAudit) -> Value {
++    let outcome = match attempt.outcome {
++        LairPulseAuditOutcome::Pending => json!({"kind": "pending"}),
++        LairPulseAuditOutcome::Rejected { stage, failure } => json!({
++            "kind": "rejected", "stage": format!("{stage:?}"),
++            "failure": format!("{failure:?}"),
++        }),
++        LairPulseAuditOutcome::Certified { endpoint } => json!({
++            "kind": "certified", "endpoint": format!("{endpoint:?}"),
++        }),
++    };
++    json!({
++        "order": attempt.order,
++        "workBefore": attempt.work_before,
++        "workAfter": attempt.work_after,
++        "target": attempt.target.map(|cell| [cell.column, cell.row]),
++        "spatialScore": attempt.spatial_score,
++        "outcome": outcome,
++    })
++}
++
++fn pose_value(pose: grenadiers_core::cpu::routing::PoseBounds) -> Value {
++    json!({"min": position(pose.min()), "max": position(pose.max()),
++        "headingMask": pose.heading_mask()})
++}
++
++fn position(position: Position) -> Value {
++    json!({"x": position.x, "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row])})
++}

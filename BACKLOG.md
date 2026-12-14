@@ -74,8 +74,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [public corridor graph](docs/history/cpu-current-mob-graph-egress-2026-12-14.md)
     discovers both legs, completes the same escape, and avoids a repeat detour
     from the same branch. In 32 established soak pairs, ten further attempts
-    produce no accepted moves. Identify why the existing proofs refuse those
-    attempts, including two Seat Four cases that end in mob contact.
+    produce no accepted moves. A [shorter-pulse audit](docs/history/cpu-current-mob-graph-refusals-2026-12-14.md)
+    finds valid shorter movement for Seat Four in Map 29 and Seat Three in Map 31.
+    Both moves admit in native replays and neither prevents the elimination.
+    Trace the stopped junction decisions before those turns.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

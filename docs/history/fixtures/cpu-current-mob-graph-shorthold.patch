@@ -1,0 +1,280 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -34,2 +34,2 @@
+-    MobGraphAttempt, MobGraphEgressSummary, with_hard70_mob_graph_egress,
+-    with_hard70_mob_graph_refusal_probe,
++    MobGraphAttempt, MobGraphEgressSummary, MobGraphShortHoldVariant, with_hard70_mob_graph_egress,
++    with_hard70_mob_graph_refusal_probe, with_hard70_mob_graph_short_hold,
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -10 +10 @@
+-use crate::cpu::routing::PoseBounds;
++use crate::cpu::routing::{PoseBounds, RouteMode};
+@@ -35,0 +36,3 @@
++    pub short_hold_rejection: Option<MobGraphProofFailure>,
++    pub selected_hold: Option<u8>,
++    pub selected_mode: Option<RouteMode>,
+@@ -36,0 +40,6 @@
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum MobGraphShortHoldVariant {
++    Certified6,
++    Conditional3,
+@@ -50,0 +60 @@
++    short_hold: Option<MobGraphShortHoldVariant>,
+@@ -70 +80 @@
+-    with_scope(seat, None, operation)
++    with_scope(seat, None, None, operation)
+@@ -78 +88,9 @@
+-    with_scope(seat, Some(diagnostic_allowance), operation)
++    with_scope(seat, Some(diagnostic_allowance), None, operation)
++}
++
++pub fn with_hard70_mob_graph_short_hold<T>(
++    seat: Option<SeatId>,
++    variant: MobGraphShortHoldVariant,
++    operation: impl FnOnce() -> T,
++) -> (T, MobGraphEgressSummary) {
++    with_scope(seat, None, Some(variant), operation)
+@@ -83,0 +102 @@
++    short_hold: Option<MobGraphShortHoldVariant>,
+@@ -91,0 +111 @@
++            short_hold,
+@@ -163 +183,2 @@
+-    let selected = proof::prove(
++    let short_hold = ACTIVE.with(|active| active.borrow().as_ref()?.short_hold);
++    let proof = proof::prove(
+@@ -168,0 +190 @@
++        short_hold,
+@@ -175 +197,5 @@
+-    let rejection = selected.as_ref().err().copied();
++    let rejection = proof.original_rejection;
++    let short_hold_rejection = proof.short_hold_rejection;
++    let selected_hold = proof.selected_hold;
++    let selected_mode = proof.selected_mode;
++    let selected = proof.outcome;
+@@ -203,0 +230,3 @@
++        short_hold_rejection,
++        selected_hold,
++        selected_mode,
+--- a/core/src/cpu/survival/mob_graph_egress_proof.rs
++++ b/core/src/cpu/survival/mob_graph_egress_proof.rs
+@@ -16,0 +17 @@
++use super::MobGraphShortHoldVariant;
+@@ -41,0 +43,8 @@
++pub(super) struct ProofSelection {
++    pub outcome: Result<(PulseLease, MobContactLease), MobGraphProofFailure>,
++    pub original_rejection: Option<MobGraphProofFailure>,
++    pub short_hold_rejection: Option<MobGraphProofFailure>,
++    pub selected_hold: Option<u8>,
++    pub selected_mode: Option<RouteMode>,
++}
++
+@@ -47,0 +57 @@
++    short_hold: Option<MobGraphShortHoldVariant>,
+@@ -49,5 +59,10 @@
+-) -> Result<(PulseLease, MobContactLease), MobGraphProofFailure> {
+-    let hold = adaptive_hold(observation, actor, next)?;
+-    let hazards = forecast(observation, history, None, ForecastLimits::default(), work)
+-        .map_err(MobGraphProofFailure::Forecast)?;
+-    run_candidate(
++) -> ProofSelection {
++    let hold = match adaptive_hold(observation, actor, next) {
++        Ok(hold) => hold,
++        Err(error) => return refused(error, None),
++    };
++    let hazards = match forecast(observation, history, None, ForecastLimits::default(), work) {
++        Ok(hazards) => hazards,
++        Err(error) => return refused(MobGraphProofFailure::Forecast(error), None),
++    };
++    let original = run_candidate(
+@@ -62,2 +77,64 @@
+-    )
+-    .outcome
++    );
++    match original.outcome {
++        Ok(selected) => ProofSelection {
++            outcome: Ok(selected),
++            original_rejection: None,
++            short_hold_rejection: None,
++            selected_hold: Some(hold),
++            selected_mode: Some(RouteMode::CertifiedOnly),
++        },
++        Err(original_rejection) => {
++            let Some(variant) = short_hold else {
++                return refused(original_rejection, None);
++            };
++            let (fallback_hold, fallback_mode) = variant.parameters();
++            let fallback = run_candidate(
++                observation,
++                &hazards,
++                actor,
++                settled_stop_tick,
++                next,
++                fallback_hold,
++                fallback_mode,
++                work,
++            );
++            match fallback.outcome {
++                Ok(selected) => ProofSelection {
++                    outcome: Ok(selected),
++                    original_rejection: Some(original_rejection),
++                    short_hold_rejection: None,
++                    selected_hold: Some(fallback_hold),
++                    selected_mode: Some(fallback_mode),
++                },
++                Err(fallback_rejection) => ProofSelection {
++                    outcome: Err(fallback_rejection),
++                    original_rejection: Some(original_rejection),
++                    short_hold_rejection: Some(fallback_rejection),
++                    selected_hold: None,
++                    selected_mode: None,
++                },
++            }
++        }
++    }
++}
++
++impl MobGraphShortHoldVariant {
++    const fn parameters(self) -> (u8, RouteMode) {
++        match self {
++            Self::Certified6 => (6, RouteMode::CertifiedOnly),
++            Self::Conditional3 => (3, RouteMode::AllowStationaryAssumptions),
++        }
++    }
++}
++
++fn refused(
++    original_rejection: MobGraphProofFailure,
++    short_hold_rejection: Option<MobGraphProofFailure>,
++) -> ProofSelection {
++    ProofSelection {
++        outcome: Err(short_hold_rejection.unwrap_or(original_rejection)),
++        original_rejection: Some(original_rejection),
++        short_hold_rejection,
++        selected_hold: None,
++        selected_mode: None,
++    }
+@@ -305 +382,13 @@
+-}
++
++    #[test]
++    fn short_hold_variants_map_to_only_the_requested_production_mode() {
++        assert_eq!(
++            MobGraphShortHoldVariant::Certified6.parameters(),
++            (6, RouteMode::CertifiedOnly)
++        );
++        assert_eq!(
++            MobGraphShortHoldVariant::Conditional3.parameters(),
++            (3, RouteMode::AllowStationaryAssumptions)
++        );
++    }
++}
+--- a/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_graph_egress_tests.rs
+@@ -2 +2,2 @@
+-    with_hard70_mob_graph_egress, with_hard70_mob_graph_refusal_probe,
++    MobGraphShortHoldVariant, with_hard70_mob_graph_egress, with_hard70_mob_graph_refusal_probe,
++    with_hard70_mob_graph_short_hold,
+@@ -4 +5 @@
+-use grenadiers_core::game::CellId;
++use grenadiers_core::game::{CellId, SeatId};
+@@ -9 +10 @@
+-    capture, json, run,
++    capture, capture_seat, json, run,
+@@ -164,0 +166,65 @@
++#[test]
++#[ignore = "opt-in shorter graph holds through native owner and exact replay"]
++fn selected_current_mob_graph_short_holds() {
++    for (arena_seed, seat, variant, proposed_at, original_death, direction, hold) in [
++        (
++            29,
++            SeatId::Four,
++            MobGraphShortHoldVariant::Certified6,
++            1650,
++            1744,
++            "East",
++            6,
++        ),
++        (
++            31,
++            SeatId::Three,
++            MobGraphShortHoldVariant::Conditional3,
++            3015,
++            3079,
++            "West",
++            3,
++        ),
++    ] {
++        let case = EvaluationCase {
++            label: "current-mob-graph-short-holds",
++            difficulty: CpuDifficulty::Hard,
++            arena_seed,
++            simulation_root_seed: 113,
++            cpu_seed_set: 71,
++            script: ReferenceScript::BombRetreat,
++        };
++        let native = || {
++            capture_seat(seat, proposed_at - 10..=original_death + 120, || {
++                run(case, FULL_ROUND_CAP).expect("fixed native round")
++            })
++        };
++        let ((control, baseline), _) = with_hard70_mob_graph_egress(Some(seat), native);
++        let ((candidate, trace), summary) =
++            with_hard70_mob_graph_short_hold(Some(seat), variant, native);
++        assert_run(&control);
++        assert_run(&candidate);
++        assert_eq!(baseline.eliminated_at, Some(original_death));
++        println!(
++            "GRENADIERS_CPU_CURRENT_MOB_GRAPH_SHORT_HOLD={}",
++            json!({
++                "arena": arena_seed,
++                "variant": format!("{variant:?}"),
++                "control": control.measurement.deterministic,
++                "controlTrace": baseline,
++                "candidate": candidate.measurement.deterministic,
++                "candidateTrace": trace,
++                "summary": format!("{summary:?}"),
++            })
++        );
++        assert!(summary.attempts.iter().any(|attempt| {
++            attempt.tick.0 == proposed_at
++                && attempt.seat == seat
++                && attempt.selected_hold == Some(hold)
++        }));
++        assert!(trace.moves.iter().any(|movement| {
++            movement.accepted_at == proposed_at && movement.direction.as_deref() == Some(direction)
++        }));
++    }
++}
++
+--- a/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_lateral_witness_tests.rs
+@@ -32,0 +33,2 @@
++    #[serde(skip)]
++    seat: SeatId,
+@@ -65,0 +68,8 @@
++    interval: std::ops::RangeInclusive<u64>,
++    operation: impl FnOnce() -> T,
++) -> (T, Trace) {
++    capture_seat(FOCAL, interval, operation)
++}
++
++fn capture_seat<T>(
++    seat: SeatId,
+@@ -73,0 +84 @@
++            seat,
+@@ -87,3 +98 @@
+-    if seat == FOCAL
+-        && let RosterAction::Movement(direction) = action
+-    {
++    if let RosterAction::Movement(direction) = action {
+@@ -91,0 +101 @@
++                && trace.seat == seat
+@@ -110 +120 @@
+-                StepEventKind::ActorEliminated { seat: FOCAL, .. }
++                StepEventKind::ActorEliminated { seat, .. } if seat == trace.seat
+@@ -116 +126 @@
+-            let actor = state.actor(FOCAL).expect("fixed Seat Two");
++            let actor = state.actor(trace.seat).expect("scoped CPU seat");

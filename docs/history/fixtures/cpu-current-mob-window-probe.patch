@@ -1,0 +1,361 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/current_mob_window_probe_tests.rs
+@@ -0,0 +1,348 @@
++use std::{cell::RefCell, collections::BTreeSet};
++
++use grenadiers_core::{
++    cpu::{
++        MovementIntent, WorkBudget,
++        experimental::{LairPulseAuditOutcome, with_lair_survival_pulse_audit},
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{PulseRequest, RouteMode, certify_lair_pulse},
++        survival::{
++            TeleporterRecoveryChoice, WORK_ALLOWANCE, plan_hard_opportunity_v70_with_origin,
++            select_teleporter_recovery_v50,
++        },
++    },
++    game::{Direction, SeatId, Tick},
++    room::{CpuDifficulty, CpuPolicy},
++};
++use serde_json::{Value, json};
++
++use super::{
++    current_default_terminal_tests::projection::observation_value,
++    live_cpu_evaluation::{FULL_ROUND_CAP, run},
++    live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
++};
++use crate::game::rooms::cpu::{CpuPlanner, PlannedResultWitness, PumpReport};
++
++const MARKER: &str = "GRENADIERS_CPU_CURRENT_MOB_WINDOW_PROBE=";
++const END_OFFSETS: [u64; 7] = [8, 2, 3, 4, 5, 6, 7];
++
++#[derive(Clone, Copy)]
++struct Target {
++    arena: u8,
++    script: ReferenceScript,
++    ticks: &'static [u64],
++    result: &'static str,
++    updates: u64,
++}
++
++struct Active {
++    target: Target,
++    bases: Vec<Value>,
++    captured: BTreeSet<u64>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ACTIVE.with(|active| *active.borrow_mut() = None);
++    }
++}
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| active.borrow().is_none()) {
++        return super::current_mob_stop_basis_tests::pump(planner);
++    }
++    planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let tick = witness.basis.observation.parts().tick.0;
++    let selected = ACTIVE.with(|active| {
++        active.borrow().as_ref().is_some_and(|active| {
++            witness.basis.observation.parts().recipient == SeatId::Two
++                && active.target.ticks.contains(&tick)
++        })
++    });
++    if !selected {
++        return;
++    }
++    assert_eq!(*witness.basis.policy, CpuPolicy::UtilityV70);
++    if witness.basis.escape_origin.is_some() {
++        record(
++            tick,
++            json!({
++                "tick": tick,
++                "observation": observation_value(witness.basis.observation),
++                "status": "skippedActiveOrigin",
++            }),
++        );
++        return;
++    }
++    let actual = witness
++        .plan
++        .expect("selected real worker result is ordinary");
++    let mut rng = witness.rng_before.clone();
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let ordinary = plan_hard_opportunity_v70_with_origin(
++        witness.basis.observation,
++        witness.basis.memory,
++        witness.basis.hazard_memory,
++        witness.basis.settled_stop_tick,
++        None,
++        &mut rng,
++        &mut work,
++    )
++    .expect("authentic Hard70 basis clone");
++    let TeleporterRecoveryChoice::Ordinary(cloned) = select_teleporter_recovery_v50(
++        witness.basis.observation,
++        witness.basis.hazard_memory,
++        witness.basis.settled_stop_tick,
++        witness.basis.memory,
++        None,
++        ordinary,
++        &mut work,
++    ) else {
++        panic!("selected clone changed worker result shape")
++    };
++    assert_eq!(cloned.survival, *actual);
++    assert_eq!(cloned.contact.as_ref(), witness.contact);
++    assert_eq!(work.spent(), witness.work_spent);
++    assert_eq!(rng.draws(), witness.rng_draws_after);
++
++    let directions = [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ];
++    let proofs = directions
++        .into_iter()
++        .map(|direction| direction_proofs(&witness, direction))
++        .collect::<Vec<_>>();
++    let parts = witness.basis.observation.parts();
++    record(
++        tick,
++        json!({
++            "tick": tick,
++            "status": "probed",
++            "observation": observation_value(witness.basis.observation),
++            "pickups": parts.pickups.iter().map(|pickup| json!({
++                "cell": [pickup.cell.column, pickup.cell.row],
++                "kind": format!("{:?}", pickup.kind),
++            })).collect::<Vec<_>>(),
++            "settledStopTick": witness.basis.settled_stop_tick.0,
++            "actualIntent": format!("{:?}", actual.control.intent),
++            "actualHoldTicks": actual.control.hold_ticks,
++            "actualContact": format!("{:?}", witness.contact),
++            "workerWork": witness.work_spent,
++            "workerRng": {"before": witness.rng_draws_before, "after": witness.rng_draws_after},
++            "proofs": proofs,
++        }),
++    );
++}
++
++fn direction_proofs(witness: &PlannedResultWitness<'_>, direction: Direction) -> Value {
++    let three = END_OFFSETS
++        .into_iter()
++        .map(|end| probe(witness, direction, 3, end))
++        .collect::<Vec<_>>();
++    let any_three = three.iter().any(|proof| proof["certified"] == true);
++    let one = (!any_three).then(|| {
++        END_OFFSETS
++            .into_iter()
++            .map(|end| probe(witness, direction, 1, end))
++            .collect::<Vec<_>>()
++    });
++    json!({
++        "direction": format!("{direction:?}"),
++        "holdThree": three,
++        "holdOneWhenThreeUnavailable": one,
++    })
++}
++
++fn probe(
++    witness: &PlannedResultWitness<'_>,
++    direction: Direction,
++    hold_ticks: u8,
++    end_offset: u64,
++) -> Value {
++    let basis = witness.basis.observation.parts().tick.0;
++    let window = TickWindow {
++        start: Tick(basis + 1),
++        end: Tick(basis + end_offset),
++    };
++    let stopped_safe_until = Tick(window.end.0 + u64::from(hold_ticks) + 9);
++    let mut work = WorkBudget::new(WORK_ALLOWANCE);
++    let hazards = forecast(
++        witness.basis.observation,
++        witness.basis.hazard_memory,
++        None,
++        ForecastLimits::default(),
++        &mut work,
++    )
++    .expect("captured worker basis forecasts");
++    let forecast_work = work.spent();
++    let request = PulseRequest {
++        movement: MovementIntent::Direction(direction),
++        hold_ticks,
++        start_window: window,
++        stopped_safe_until,
++        mode: RouteMode::AllowStationaryAssumptions,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++    };
++    let (result, audit) = with_lair_survival_pulse_audit(|| {
++        certify_lair_pulse(witness.basis.observation, &hazards, request, &mut work)
++    });
++    assert_eq!(audit.dropped_attempts, 0);
++    let attempt = audit.attempts.last();
++    let (failure_stage, audited_failure) =
++        attempt.map_or((None, None), |attempt| match attempt.outcome {
++            LairPulseAuditOutcome::Rejected { stage, failure } => {
++                (Some(format!("{stage:?}")), Some(format!("{failure:?}")))
++            }
++            LairPulseAuditOutcome::Pending | LairPulseAuditOutcome::Certified { .. } => {
++                (None, None)
++            }
++        });
++    let (certified, failure, earliest, latest, endpoint, assurance) = match result {
++        Ok((lease, _)) => {
++            let pose = lease.pose_after(hold_ticks);
++            (
++                true,
++                None,
++                Some(lease.start_window().start.0),
++                lease.start_window().end.0.checked_sub(1),
++                Some(json!({
++                    "min": position(pose.min()), "max": position(pose.max()),
++                    "headingMask": pose.heading_mask(),
++                })),
++                Some(format!("{:?}", lease.assurance())),
++            )
++        }
++        Err(error) => (false, Some(format!("{error:?}")), None, None, None, None),
++    };
++    json!({
++        "originalWindow": end_offset == 8,
++        "holdTicks": hold_ticks,
++        "window": {"start": window.start.0, "endExclusive": window.end.0},
++        "stoppedSafeUntil": stopped_safe_until.0,
++        "forecastHorizonEnd": hazards.horizon_end().0,
++        "forecastWork": forecast_work,
++        "totalWork": work.spent(),
++        "certified": certified,
++        "earliestUsableStart": earliest,
++        "latestUsableStart": latest,
++        "endpoint": endpoint,
++        "assurance": assurance,
++        "failure": failure,
++        "failureStage": failure_stage,
++        "auditedFailure": audited_failure,
++    })
++}
++
++fn position(position: grenadiers_core::game::Position) -> Value {
++    json!({"x": position.x, "y": position.y,
++        "cell": position.cell().map(|cell| [cell.column, cell.row])})
++}
++
++fn record(tick: u64, value: Value) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let active = active.as_mut().unwrap();
++        assert!(
++            active.captured.insert(tick),
++            "one SeatTwo worker basis per target tick"
++        );
++        active.bases.push(value);
++    });
++}
++
++#[test]
++#[ignore = "opt-in current-default mob conditional-window diagnostic"]
++fn selected_current_mob_window_probes() {
++    for target in [
++        Target {
++            arena: 41,
++            script: ReferenceScript::FixedIdle,
++            ticks: &[876, 882, 885, 888],
++            result: "Winner(Three)",
++            updates: 2380,
++        },
++        Target {
++            arena: 67,
++            script: ReferenceScript::BombRetreat,
++            ticks: &[1092, 1095, 1098, 1104, 1107, 1110, 1113],
++            result: "Winner(Three)",
++            updates: 2161,
++        },
++    ] {
++        run_target(target);
++    }
++}
++
++fn run_target(target: Target) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    target,
++                    bases: Vec::new(),
++                    captured: BTreeSet::new(),
++                })
++                .is_none()
++        );
++    });
++    let guard = Guard;
++    let evidence = run(
++        EvaluationCase {
++            label: "current-mob-window-probe",
++            difficulty: CpuDifficulty::Hard,
++            arena_seed: target.arena,
++            simulation_root_seed: 113,
++            cpu_seed_set: 71,
++            script: target.script,
++        },
++        FULL_ROUND_CAP,
++    )
++    .expect("fixed live default evaluation");
++    assert_native(&evidence, target);
++    let active = ACTIVE.with(|active| active.borrow_mut().take().unwrap());
++    assert_eq!(
++        active.captured,
++        target.ticks.iter().copied().collect::<BTreeSet<_>>()
++    );
++    println!(
++        "{MARKER}{}",
++        json!({
++            "case": {"arenaSeed": target.arena, "script": target.script,
++                "simulationRootSeed": 113, "cpuSeedFingerprints": [71, 72, 73]},
++            "bases": active.bases,
++            "native": evidence.measurement.deterministic,
++            "semantics": "offline conditional proofs only; no result is submitted to the controller",
++        })
++    );
++    drop(guard);
++}
++
++fn assert_native(evidence: &EpisodeEvidence, target: Target) {
++    let report = &evidence.measurement.deterministic;
++    assert_eq!(report.round_result.as_deref(), Some(target.result));
++    assert_eq!(report.running_updates, target.updates);
++    assert_eq!(report.profile_version, 70);
++    assert_eq!(report.cpu_seed_fingerprints, [71, 72, 73]);
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert_eq!(
++        report.queue.outstanding + report.queue.failed + report.queue.dropped,
++        0
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered + report.queue.cancelled
++    );
++}
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -304 +304 @@
+-    return super::current_mob_stop_basis_tests::pump(planner);
++    return super::current_mob_window_probe_tests::pump(planner);
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -16,0 +17,2 @@
++#[cfg(test)]
++mod current_mob_window_probe_tests;

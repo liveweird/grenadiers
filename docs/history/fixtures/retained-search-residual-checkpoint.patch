@@ -1,0 +1,936 @@
+--- a/core/src/cpu/experimental/history.rs
++++ b/core/src/cpu/experimental/history.rs
+@@ -61,0 +62 @@
++    residual_checkpoint: super::residual_checkpoint::ResidualState,
+@@ -79,0 +81 @@
++            residual_checkpoint: super::residual_checkpoint::ResidualState::default(),
+@@ -173 +175,10 @@
+-        if self.stop_confirmed_at(parts.tick) {
++        let confirmed_stop = self.confirmed_stop_at(parts.tick);
++        super::residual_checkpoint::observe(
++            &mut self.residual_checkpoint,
++            &self.records,
++            observation,
++            &own,
++            confirmed_stop,
++            work,
++        )?;
++        if confirmed_stop.is_some() {
+@@ -193,0 +205 @@
++        super::residual_checkpoint::admission(&mut self.residual_checkpoint, admission);
+@@ -233 +244,0 @@
+-            || self.truncated_after_basis
+@@ -239,0 +251,10 @@
++        }
++        if self.truncated_after_basis {
++            return super::residual_checkpoint::recover(
++                &self.residual_checkpoint,
++                observation_tick,
++                position,
++                heading,
++                speed,
++                work,
++            );
+@@ -282,2 +303,2 @@
+-    fn stop_confirmed_at(&self, observation_tick: Tick) -> bool {
+-        let mut stopped = false;
++    fn confirmed_stop_at(&self, observation_tick: Tick) -> Option<Tick> {
++        let mut stopped = None;
+@@ -292,2 +313,2 @@
+-                Some(MovementIntent::Stop) => stopped = true,
+-                Some(MovementIntent::Direction(_)) => stopped = false,
++                Some(MovementIntent::Stop) => stopped = Some(admission.execution_tick),
++                Some(MovementIntent::Direction(_)) => stopped = None,
+@@ -314,6 +335,10 @@
+-            && let Some(Record::Admission(admission)) = self.records.pop_front()
+-            && self
+-                .stop_basis
+-                .is_some_and(|basis| admission.execution_tick > basis.tick)
+-        {
+-            self.truncated_after_basis = true;
++            && let Some(removed) = self.records.pop_front()
++        {
++            if let Record::Admission(admission) = removed
++                && self
++                    .stop_basis
++                    .is_some_and(|basis| admission.execution_tick > basis.tick)
++            {
++                self.truncated_after_basis = true;
++            }
++            super::residual_checkpoint::evicting(&mut self.residual_checkpoint, removed);
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -2 +1,0 @@
+-
+@@ -71,0 +71,3 @@
++mod residual_checkpoint;
++#[cfg(test)]
++mod residual_checkpoint_tests;
+@@ -86 +88,2 @@
+-
++use crate::cpu::{Intent, Observation, WorkBudget};
++use crate::game::Tick;
+@@ -188,0 +192,3 @@
++pub use residual_checkpoint::{
++    ResidualCheckpointSummary, with_residual_checkpoint, with_residual_checkpoint_from_tick,
++};
+@@ -210,4 +215,0 @@
+-
+-use crate::cpu::{Intent, Observation, WorkBudget};
+-use crate::game::Tick;
+-
+@@ -220 +221,0 @@
+-
+@@ -228 +228,0 @@
+-
+--- /dev/null
++++ b/core/src/cpu/experimental/residual_checkpoint.rs
+@@ -0,0 +1,382 @@
++use std::cell::RefCell;
++use std::collections::VecDeque;
++use std::sync::atomic::{AtomicU64, Ordering};
++
++use crate::cpu::{MovementIntent, Observation, VisibleActor, WorkBudget};
++use crate::game::types::{TICKS_PER_SECOND, UNITS_PER_CELL};
++use crate::game::{Direction, EntityId, SpeedLevel, Tick};
++
++use super::history::{HistoryError, OwnAdmission, Record};
++
++#[path = "residual_checkpoint_profile.rs"]
++mod profile;
++
++const MAX_HORIZON: u64 = 256;
++const DIRECTION_LEASE: u64 = 15;
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct ResidualCheckpointSummary {
++    pub created: u64,
++    pub advanced_observations: u64,
++    pub invalidated: u64,
++    pub recovered_truncated: u64,
++    pub recovery_refused: u64,
++    pub recovery_cutoff: Option<Tick>,
++    pub first_recovered_observation: Option<Tick>,
++    pub first_recovered_residual: Option<u16>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct ResidualCheckpoint {
++    generation: u64,
++    observed_through: Tick,
++    actor: EntityId,
++    speed: SpeedLevel,
++    held: MovementIntent,
++    last_direction: Option<Tick>,
++    residual: u16,
++    stop_executed: Tick,
++    stop_observed: Tick,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(super) struct ResidualState {
++    generation: Option<u64>,
++    observed_through: Option<Tick>,
++    checkpoint: Option<ResidualCheckpoint>,
++    stop_seen: Option<Tick>,
++    blocked_through: Option<Tick>,
++}
++
++struct Scope {
++    generation: u64,
++    summary: ResidualCheckpointSummary,
++}
++
++thread_local! {
++    static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
++}
++
++static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        SCOPE.with(|scope| *scope.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_residual_checkpoint<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, ResidualCheckpointSummary) {
++    with_scope(None, operation)
++}
++
++/// Tracks from the first observed Stop, but cannot recover before `observed_cutoff`.
++#[doc(hidden)]
++pub fn with_residual_checkpoint_from_tick<T>(
++    observed_cutoff: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, ResidualCheckpointSummary) {
++    with_scope(Some(observed_cutoff), operation)
++}
++
++fn with_scope<T>(
++    recovery_cutoff: Option<Tick>,
++    operation: impl FnOnce() -> T,
++) -> (T, ResidualCheckpointSummary) {
++    let generation = NEXT_GENERATION
++        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
++            current.checked_add(1)
++        })
++        .expect("scope generation overflow");
++    SCOPE.with(|scope| {
++        assert!(
++            scope
++                .borrow_mut()
++                .replace(Scope {
++                    generation,
++                    summary: ResidualCheckpointSummary {
++                        recovery_cutoff,
++                        ..ResidualCheckpointSummary::default()
++                    },
++                })
++                .is_none(),
++            "residual-checkpoint scope cannot be nested"
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = SCOPE.with(|scope| scope.borrow_mut().take().expect("active scope").summary);
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn admission(state: &mut ResidualState, admission: OwnAdmission) {
++    let Some(generation) = generation() else {
++        *state = ResidualState::default();
++        return;
++    };
++    if state.generation != Some(generation) {
++        let blocked_through = state
++            .observed_through
++            .or_else(|| admission.execution_tick.0.checked_sub(1).map(Tick));
++        *state = ResidualState {
++            generation: Some(generation),
++            blocked_through,
++            ..ResidualState::default()
++        };
++    }
++    if admission.movement.is_some()
++        && state
++            .checkpoint
++            .is_some_and(|checkpoint| admission.execution_tick <= checkpoint.observed_through)
++    {
++        state.blocked_through = Some(
++            state
++                .blocked_through
++                .map_or(admission.execution_tick, |tick| {
++                    tick.max(admission.execution_tick)
++                }),
++        );
++        invalidate(state);
++    }
++}
++
++pub(super) fn evicting(state: &mut ResidualState, record: Record) {
++    let Record::Admission(admission) = record else {
++        return;
++    };
++    if admission.movement.is_some()
++        && state
++            .checkpoint
++            .is_some_and(|checkpoint| admission.execution_tick > checkpoint.observed_through)
++    {
++        invalidate(state);
++    }
++}
++
++pub(super) fn observe(
++    state: &mut ResidualState,
++    records: &VecDeque<Record>,
++    observation: &Observation,
++    own: &VisibleActor,
++    confirmed_stop: Option<Tick>,
++    work: &mut WorkBudget,
++) -> Result<(), HistoryError> {
++    let Some(generation) = generation() else {
++        *state = ResidualState::default();
++        return Ok(());
++    };
++    if state.generation != Some(generation) {
++        *state = ResidualState {
++            generation: Some(generation),
++            observed_through: Some(observation.parts().tick),
++            blocked_through: Some(observation.parts().tick),
++            ..ResidualState::default()
++        };
++    }
++    state.observed_through = Some(observation.parts().tick);
++    let profile_scan = observation.environment().map_or(1, |environment| {
++        environment
++            .actor_storm_slow_remaining_ticks()
++            .len()
++            .saturating_add(1)
++    });
++    charge(work, profile_scan)?;
++    if !profile::supported(observation, own) {
++        invalidate(state);
++        return Ok(());
++    }
++    if let Some(mut checkpoint) = state.checkpoint {
++        if checkpoint.actor != own.id || checkpoint.speed != own.speed {
++            invalidate(state);
++        } else {
++            match advance(&mut checkpoint, records, observation.parts().tick, work) {
++                Ok(()) => {
++                    state.checkpoint = Some(checkpoint);
++                    update(|summary| {
++                        summary.advanced_observations =
++                            summary.advanced_observations.saturating_add(1)
++                    });
++                }
++                Err(HistoryError::WorkExhausted) => {
++                    invalidate(state);
++                    return Err(HistoryError::WorkExhausted);
++                }
++                Err(_) => invalidate(state),
++            }
++        }
++    }
++    if let Some(stop_executed) = confirmed_stop
++        && state.stop_seen != Some(stop_executed)
++        && state
++            .blocked_through
++            .is_none_or(|blocked| stop_executed > blocked)
++    {
++        state.stop_seen = Some(stop_executed);
++        state.blocked_through = None;
++        state.checkpoint = Some(ResidualCheckpoint {
++            generation,
++            observed_through: observation.parts().tick,
++            actor: own.id,
++            speed: own.speed,
++            held: MovementIntent::Stop,
++            last_direction: None,
++            residual: 0,
++            stop_executed,
++            stop_observed: observation.parts().tick,
++        });
++        update(|summary| summary.created = summary.created.saturating_add(1));
++    }
++    Ok(())
++}
++
++fn advance(
++    checkpoint: &mut ResidualCheckpoint,
++    records: &VecDeque<Record>,
++    through: Tick,
++    work: &mut WorkBudget,
++) -> Result<(), HistoryError> {
++    let elapsed = through
++        .0
++        .checked_sub(checkpoint.observed_through.0)
++        .ok_or(HistoryError::RegressingTick)?;
++    if elapsed > MAX_HORIZON || through.0.saturating_sub(checkpoint.stop_observed.0) > MAX_HORIZON {
++        return Err(HistoryError::InvalidObservation);
++    }
++    charge(work, records.len())?;
++    let mut admissions = records.iter().filter_map(|record| match record {
++        Record::Admission(admission)
++            if admission.execution_tick > checkpoint.observed_through
++                && admission.execution_tick <= through =>
++        {
++            Some(*admission)
++        }
++        Record::Observation { .. } | Record::Admission(_) => None,
++    });
++    let mut next = admissions.next();
++    let start = checkpoint
++        .observed_through
++        .0
++        .checked_add(1)
++        .filter(|_| elapsed > 0);
++    for raw_tick in start.into_iter().flat_map(|start| start..=through.0) {
++        charge(work, 1)?;
++        let tick = Tick(raw_tick);
++        while next.is_some_and(|admission| admission.execution_tick == tick) {
++            let admission = next.expect("matching admission");
++            if let Some(movement) = admission.movement {
++                checkpoint.held = movement;
++                match movement {
++                    MovementIntent::Stop => {
++                        checkpoint.residual = 0;
++                        checkpoint.last_direction = None;
++                    }
++                    MovementIntent::Direction(_) => {
++                        checkpoint.last_direction = Some(tick);
++                    }
++                }
++            }
++            next = admissions.next();
++        }
++        if matches!(checkpoint.held, MovementIntent::Direction(_))
++            && checkpoint
++                .last_direction
++                .is_none_or(|pressed| raw_tick.saturating_sub(pressed.0) >= DIRECTION_LEASE)
++        {
++            return Err(HistoryError::InvalidObservation);
++        }
++        if matches!(checkpoint.held, MovementIntent::Direction(_)) {
++            checkpoint.residual =
++                (checkpoint.residual + checkpoint.speed.units_per_second()) % TICKS_PER_SECOND;
++        }
++    }
++    checkpoint.observed_through = through;
++    Ok(())
++}
++
++pub(super) fn recover(
++    state: &ResidualState,
++    tick: Tick,
++    position: crate::game::Position,
++    heading: Direction,
++    speed: SpeedLevel,
++    work: &mut WorkBudget,
++) -> Result<u16, super::history::ExactError> {
++    let Some(generation) = generation() else {
++        return Err(super::history::ExactError::Unconfirmed);
++    };
++    if state.generation != Some(generation) {
++        update(|summary| summary.recovery_refused = summary.recovery_refused.saturating_add(1));
++        return Err(super::history::ExactError::Unconfirmed);
++    }
++    let Some(checkpoint) = state.checkpoint.filter(|checkpoint| {
++        checkpoint.generation == generation
++            && checkpoint.observed_through == tick
++            && checkpoint.speed == speed
++            && checkpoint.stop_executed <= checkpoint.stop_observed
++            && tick.0.saturating_sub(checkpoint.stop_observed.0) <= MAX_HORIZON
++            && (!matches!(checkpoint.held, MovementIntent::Direction(_))
++                || checkpoint
++                    .last_direction
++                    .is_some_and(|pressed| tick.0.saturating_sub(pressed.0) < DIRECTION_LEASE))
++    }) else {
++        update(|summary| summary.recovery_refused = summary.recovery_refused.saturating_add(1));
++        return Err(super::history::ExactError::Unconfirmed);
++    };
++    if SCOPE.with(|scope| {
++        scope
++            .borrow()
++            .as_ref()
++            .and_then(|scope| scope.summary.recovery_cutoff)
++            .is_some_and(|cutoff| tick < cutoff)
++    }) {
++        update(|summary| summary.recovery_refused = summary.recovery_refused.saturating_add(1));
++        return Err(super::history::ExactError::Unconfirmed);
++    }
++    work.try_take(1)
++        .map_err(|_| super::history::ExactError::WorkExhausted)?;
++    let transverse = match heading {
++        Direction::North | Direction::South => position.x.rem_euclid(UNITS_PER_CELL),
++        Direction::East | Direction::West => position.y.rem_euclid(UNITS_PER_CELL),
++    };
++    if transverse != UNITS_PER_CELL / 2 {
++        update(|summary| summary.recovery_refused = summary.recovery_refused.saturating_add(1));
++        return Err(super::history::ExactError::Unconfirmed);
++    }
++    update(|summary| {
++        summary.recovered_truncated = summary.recovered_truncated.saturating_add(1);
++        if summary.first_recovered_observation.is_none() {
++            summary.first_recovered_observation = Some(tick);
++            summary.first_recovered_residual = Some(checkpoint.residual);
++        }
++    });
++    Ok(checkpoint.residual)
++}
++
++fn generation() -> Option<u64> {
++    SCOPE.with(|scope| scope.borrow().as_ref().map(|scope| scope.generation))
++}
++
++fn invalidate(state: &mut ResidualState) {
++    if state.checkpoint.take().is_some() {
++        update(|summary| summary.invalidated = summary.invalidated.saturating_add(1));
++    }
++}
++
++fn update(operation: impl FnOnce(&mut ResidualCheckpointSummary)) {
++    SCOPE.with(|scope| {
++        if let Some(scope) = scope.borrow_mut().as_mut() {
++            operation(&mut scope.summary);
++        }
++    });
++}
++
++fn charge(work: &mut WorkBudget, count: usize) -> Result<(), HistoryError> {
++    work.try_take(u32::try_from(count).map_err(|_| HistoryError::WorkExhausted)?)
++        .map_err(|_| HistoryError::WorkExhausted)
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/residual_checkpoint_profile.rs
+@@ -0,0 +1,30 @@
++use crate::cpu::{Observation, VisibleActor};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{EnabledItems, PunchActivationPolicy, StormCloudConfig};
++
++pub(super) fn supported(observation: &Observation, own: &VisibleActor) -> bool {
++    let parts = observation.parts();
++    let environment = observation.environment();
++    parts.rules.version == 10
++        && parts.rules.punch_activation_policy == PunchActivationPolicy::ContactV2
++        && parts.rules.tick_rate == TICKS_PER_SECOND
++        && parts.rules.settings.bomb_fuse_ticks() == 180
++        && parts.rules.settings.enabled_items() == EnabledItems::EMPTY
++        && environment.is_some_and(|environment| {
++            environment.storm_cloud_config() == StormCloudConfig::Disabled
++                && environment.storm_cloud().is_none()
++                && environment
++                    .actor_storm_slow_remaining_ticks()
++                    .iter()
++                    .all(|remaining| *remaining == Some(0))
++        })
++        && observation.respawn_lairs().is_none()
++        && observation.spike_pits().is_none()
++        && parts.oil.is_empty()
++        && own.alive
++        && own.equipment.is_none()
++        && own.weapon.is_none()
++        && own.effects.is_empty()
++        && !own.voluntary_actions_frozen
++        && own.damage_grace_remaining_ticks == 0
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/residual_checkpoint_tests.rs
+@@ -0,0 +1,253 @@
++use crate::cpu::{MovementIntent, ObservedActor, WorkBudget};
++use crate::game::{Direction, EnabledItems, SpeedLevel, Tick};
++
++use super::history::ExactError;
++use super::tests::{confirmed_history, observation, rebuild};
++use super::{OwnAdmission, with_residual_checkpoint, with_residual_checkpoint_from_tick};
++
++fn admit(history: &mut super::History, tick: u64, movement: MovementIntent) {
++    let observed = observation(tick);
++    history
++        .admitted(OwnAdmission {
++            key: crate::cpu::MemoryKey {
++                world: observed.parts().world,
++                cpu_seat: observed.parts().recipient,
++            },
++            execution_tick: Tick(tick),
++            movement: Some(movement),
++            bomb_accepted: false,
++        })
++        .unwrap();
++}
++
++fn exact(history: &super::History, observed: &crate::cpu::Observation) -> Result<u16, ExactError> {
++    let ObservedActor::Visible(own) = &observed.parts().actors[1] else {
++        unreachable!()
++    };
++    history.exact_residual(
++        observed.parts().tick,
++        own.position,
++        own.heading,
++        own.speed,
++        &mut WorkBudget::new(1_000),
++    )
++}
++
++fn forward_history() -> (super::History, crate::cpu::Observation) {
++    let basis = observation(20);
++    let mut history = confirmed_history(&basis);
++    let mut current = basis;
++    for index in 0..18 {
++        let tick = 21 + index * 3;
++        admit(
++            &mut history,
++            tick,
++            MovementIntent::Direction(Direction::East),
++        );
++        current = observation(tick);
++        history
++            .observe(&current, &mut WorkBudget::new(1_000))
++            .unwrap();
++    }
++    (history, current)
++}
++
++fn forward_stream() -> (Result<u16, ExactError>, Tick) {
++    let (history, current) = forward_history();
++    (exact(&history, &current), current.parts().tick)
++}
++
++#[test]
++fn observed_forward_stream_survives_the_ring_window() {
++    let ((result, observed_tick), summary) = with_residual_checkpoint(forward_stream);
++    let expected =
++        ((observed_tick.0 - 20) * u64::from(SpeedLevel::Base.units_per_second()) % 60) as u16;
++    assert_eq!(result, Ok(expected));
++    assert_eq!(summary.recovered_truncated, 1);
++    assert_eq!(summary.first_recovered_observation, Some(observed_tick));
++    assert_eq!(summary.first_recovered_residual, Some(expected));
++}
++
++#[test]
++fn cutoff_delays_use_but_not_checkpoint_tracking() {
++    let ((result, observed_tick), summary) =
++        with_residual_checkpoint_from_tick(Tick(72), forward_stream);
++    assert_eq!(observed_tick, Tick(72));
++    assert!(result.is_ok());
++    assert_eq!(summary.recovery_cutoff, Some(Tick(72)));
++    assert_eq!(summary.first_recovered_observation, Some(Tick(72)));
++}
++
++#[test]
++fn unobserved_eviction_remains_unconfirmed() {
++    let (result, summary) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        for tick in 21..=60 {
++            admit(
++                &mut history,
++                tick,
++                MovementIntent::Direction(Direction::East),
++            );
++        }
++        let current = observation(60);
++        history
++            .observe(&current, &mut WorkBudget::new(1_000))
++            .unwrap();
++        exact(&history, &current)
++    });
++    assert_eq!(result, Err(ExactError::Unconfirmed));
++    assert!(summary.invalidated >= 1 && summary.recovery_refused >= 1);
++}
++
++#[test]
++fn same_tick_stop_then_direction_resets_before_motion() {
++    let (result, _) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        admit(&mut history, 21, MovementIntent::Stop);
++        admit(&mut history, 21, MovementIntent::Direction(Direction::East));
++        let mut current = observation(21);
++        history
++            .observe(&current, &mut WorkBudget::new(1_000))
++            .unwrap();
++        for index in 1..=17 {
++            let tick = 21 + index * 3;
++            admit(
++                &mut history,
++                tick,
++                MovementIntent::Direction(Direction::East),
++            );
++            current = observation(tick);
++            history
++                .observe(&current, &mut WorkBudget::new(1_000))
++                .unwrap();
++        }
++        exact(&history, &current)
++    });
++    let expected = (52_u64 * u64::from(SpeedLevel::Base.units_per_second()) % 60) as u16;
++    assert_eq!(result, Ok(expected));
++}
++
++#[test]
++fn speed_change_and_expired_direction_invalidate_checkpoint() {
++    let (_, speed_summary) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        let mut parts = observation(21).into_parts();
++        let ObservedActor::Visible(own) = &mut parts.actors[1] else {
++            unreachable!()
++        };
++        own.speed = SpeedLevel::One;
++        history
++            .observe(&rebuild(parts), &mut WorkBudget::new(1_000))
++            .unwrap();
++    });
++    assert_eq!(speed_summary.invalidated, 1);
++
++    let (_, expiry_summary) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        admit(&mut history, 21, MovementIntent::Direction(Direction::East));
++        history
++            .observe(&observation(36), &mut WorkBudget::new(1_000))
++            .unwrap();
++    });
++    assert_eq!(expiry_summary.invalidated, 1);
++}
++
++#[test]
++fn direction_refresh_at_exact_expiry_tick_wins() {
++    let (_, summary) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        admit(&mut history, 21, MovementIntent::Direction(Direction::East));
++        admit(&mut history, 36, MovementIntent::Direction(Direction::West));
++        history
++            .observe(&observation(36), &mut WorkBudget::new(1_000))
++            .unwrap();
++    });
++    assert_eq!(summary.invalidated, 0);
++    assert_eq!(summary.advanced_observations, 1);
++}
++
++#[test]
++fn unsupported_motion_profile_taints_checkpoint() {
++    let (_, summary) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        let mut parts = observation(21).into_parts();
++        parts.rules.settings = parts.rules.settings.with_enabled_items(EnabledItems::PUNCH);
++        history
++            .observe(&rebuild(parts), &mut WorkBudget::new(1_000))
++            .unwrap();
++    });
++    assert_eq!(summary.invalidated, 1);
++}
++
++#[test]
++fn stale_stop_cannot_recreate_checkpoint_but_a_future_stop_can() {
++    let (_, summary) = with_residual_checkpoint(|| {
++        let basis = observation(20);
++        let mut history = confirmed_history(&basis);
++        admit(&mut history, 20, MovementIntent::Stop);
++        history
++            .observe(&observation(20), &mut WorkBudget::new(1_000))
++            .unwrap();
++        admit(&mut history, 21, MovementIntent::Stop);
++        history
++            .observe(&observation(21), &mut WorkBudget::new(1_000))
++            .unwrap();
++    });
++    assert_eq!(summary.invalidated, 1);
++    assert_eq!(summary.created, 2);
++}
++
++#[test]
++fn checkpoint_cannot_escape_its_scope() {
++    let ((history, current), _) = with_residual_checkpoint(forward_history);
++    assert_eq!(exact(&history, &current), Err(ExactError::Unconfirmed));
++}
++
++#[test]
++fn checkpoint_generation_cannot_collide_after_cross_thread_transfer() {
++    let (history, current) = std::thread::spawn(|| with_residual_checkpoint(forward_history).0)
++        .join()
++        .unwrap();
++    let (result, summary) =
++        std::thread::spawn(move || with_residual_checkpoint(|| exact(&history, &current)))
++            .join()
++            .unwrap();
++    assert_eq!(result, Err(ExactError::Unconfirmed));
++    assert_eq!(summary.recovery_refused, 1);
++}
++
++#[test]
++fn new_scope_requires_a_fresh_stop_before_recovery() {
++    let ((mut history, mut current), _) = with_residual_checkpoint(forward_history);
++    let ((old, fresh), summary) = with_residual_checkpoint(|| {
++        let old = exact(&history, &current);
++        admit(&mut history, 73, MovementIntent::Stop);
++        current = observation(73);
++        history
++            .observe(&current, &mut WorkBudget::new(1_000))
++            .unwrap();
++        for index in 0..18 {
++            let tick = 74 + index * 3;
++            admit(
++                &mut history,
++                tick,
++                MovementIntent::Direction(Direction::East),
++            );
++            current = observation(tick);
++            history
++                .observe(&current, &mut WorkBudget::new(1_000))
++                .unwrap();
++        }
++        (old, exact(&history, &current))
++    });
++    assert_eq!(old, Err(ExactError::Unconfirmed));
++    assert!(fresh.is_ok());
++    assert_eq!(summary.created, 1);
++    assert_eq!(summary.recovered_truncated, 1);
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -32,0 +33,2 @@
++#[path = "cpu_challenger_league_residual_checkpoint_development.rs"]
++mod residual_checkpoint_development;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_aligned_west_native_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_aligned_west_native_tests.rs
+@@ -10,0 +11,3 @@
++
++#[path = "cpu_challenger_league_residual_checkpoint_tests.rs"]
++mod residual_checkpoint;
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_residual_checkpoint_development.rs
+@@ -0,0 +1,63 @@
++use grenadiers_core::cpu::experimental::with_residual_checkpoint;
++use serde_json::json;
++
++use super::{move_progress_development_tests, run_strongest, with_ordinary_root_development};
++
++macro_rules! development_map_test {
++    ($(($name:ident, $map:literal)),+ $(,)?) => {$ (
++        #[test]
++        #[ignore = "opt-in residual checkpoint 96-case development shard"]
++        fn $name() {
++            screen_map($map);
++        }
++    )+};
++}
++
++development_map_test!(
++    (selected_residual_checkpoint_development_map11, 11),
++    (selected_residual_checkpoint_development_map17, 17),
++    (selected_residual_checkpoint_development_map23, 23),
++    (selected_residual_checkpoint_development_map29, 29),
++    (selected_residual_checkpoint_development_map31, 31),
++    (selected_residual_checkpoint_development_map37, 37),
++    (selected_residual_checkpoint_development_map41, 41),
++    (selected_residual_checkpoint_development_map43, 43),
++);
++
++fn screen_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, |case| {
++        let (((report, _), _), checkpoint) =
++            with_residual_checkpoint(|| with_ordinary_root_development(|| run_strongest(case)));
++        move_progress_development_tests::assert_ordinary(&report);
++        assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);
++        assert_eq!(report.pending_queue_after_drain, 0);
++        assert_eq!(report.outstanding_controllers, 0);
++        assert_eq!(report.queue.failed, 0);
++        assert_eq!(report.queue.dropped, 0);
++        assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++        assert_eq!(
++            checkpoint.first_recovered_observation.is_some(),
++            checkpoint.recovered_truncated > 0
++        );
++        assert!(
++            checkpoint
++                .first_recovered_residual
++                .is_none_or(|value| value < 60)
++        );
++        println!(
++            "GRENADIERS_CPU_RESIDUAL_CHECKPOINT_DEVELOPMENT={}",
++            json!({
++                "report": report,
++                "checkpoint": {
++                    "created": checkpoint.created,
++                    "advancedObservations": checkpoint.advanced_observations,
++                    "invalidated": checkpoint.invalidated,
++                    "recoveredTruncated": checkpoint.recovered_truncated,
++                    "recoveryRefused": checkpoint.recovery_refused,
++                    "firstRecoveredObservation": checkpoint.first_recovered_observation.map(|tick| tick.0),
++                    "firstRecoveredResidual": checkpoint.first_recovered_residual,
++                },
++            })
++        );
++    });
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_residual_checkpoint_tests.rs
+@@ -0,0 +1,97 @@
++use grenadiers_core::{
++    cpu::experimental::{with_map29_aligned_west_native, with_residual_checkpoint_from_tick},
++    game::Tick,
++};
++use serde_json::json;
++
++use super::{Captured, assert_native, assert_route, emit, league_case, routed};
++
++const CHECKPOINT_OBSERVATION: u64 = 9_426;
++
++#[test]
++#[ignore = "opt-in Map29 exact residual checkpoint replay"]
++fn selected_map29_residual_checkpoint_native_trial() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = league_case(seed);
++    let (((control, _), _), control_route) = with_map29_aligned_west_native(|| routed(case));
++    let ((((trial, _), _), trial_route), checkpoint) =
++        with_residual_checkpoint_from_tick(Tick(CHECKPOINT_OBSERVATION), || {
++            with_map29_aligned_west_native(|| routed(case))
++        });
++    assert_route(&control, &control_route);
++    assert_native(&control);
++    assert_native(&trial);
++    assert_identical_prefix(&control, &trial);
++    let first = trial
++        .native
++        .inputs
++        .iter()
++        .find(|row| row.drained_at_tick == CHECKPOINT_OBSERVATION);
++    println!(
++        "GRENADIERS_CPU_MAP29_RESIDUAL_CHECKPOINT={}",
++        json!({
++            "simulationSeed": seed,
++            "observedTick": CHECKPOINT_OBSERVATION,
++            "firstAdmitted": first,
++            "checkpoint": format!("{checkpoint:#?}"),
++        })
++    );
++    emit(
++        seed,
++        "RESIDUAL_CONTROL",
++        &control,
++        json!(format!("{control_route:#?}")),
++    );
++    emit(
++        seed,
++        "RESIDUAL_TRIAL",
++        &trial,
++        json!(format!("{trial_route:#?}")),
++    );
++    assert!(checkpoint.recovered_truncated > 0);
++    assert_eq!(
++        checkpoint.first_recovered_observation,
++        Some(Tick(CHECKPOINT_OBSERVATION))
++    );
++    assert_eq!(checkpoint.first_recovered_residual, Some(12));
++    assert_eq!(first.and_then(|row| row.movement.as_deref()), Some("South"));
++    assert_eq!(trial.report.physical_subset_fingerprint, "480b5363a9683d19");
++    assert_eq!(trial.report.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.report.running_updates, 10_800);
++    assert_eq!(
++        trial.report.sides[1]
++            .finite_wait_metrics
++            .as_ref()
++            .unwrap()
++            .non_exempt_stationary_updates,
++        134
++    );
++}
++
++fn assert_identical_prefix(control: &Captured, trial: &Captured) {
++    let earlier_inputs = |captured: &Captured| {
++        captured
++            .native
++            .inputs
++            .partition_point(|row| row.drained_at_tick < CHECKPOINT_OBSERVATION)
++    };
++    let earlier_steps = |captured: &Captured| {
++        captured
++            .native
++            .steps
++            .partition_point(|step| step.tick <= CHECKPOINT_OBSERVATION)
++    };
++    assert_eq!(
++        control.native.inputs[..earlier_inputs(control)],
++        trial.native.inputs[..earlier_inputs(trial)]
++    );
++    assert_eq!(
++        control.native.steps[..earlier_steps(control)],
++        trial.native.steps[..earlier_steps(trial)]
++    );
++}

@@ -1,0 +1,411 @@
+--- a/core/src/cpu/experimental/future_fuse_retained_guard.rs
++++ b/core/src/cpu/experimental/future_fuse_retained_guard.rs
+@@ -8 +8,2 @@
+-    Threat, TriggerKey, admit, base_eligible, proof_limit,
++    Threat, TriggerKey, admit, base_eligible, extended_failure, proof_limit, proof_outcome,
++    recovery_failure,
+@@ -66,0 +68,3 @@
++    pub urgency_checks: u64,
++    pub urgency_candidates_filtered: u64,
++    pub urgency_candidates_admitted: u64,
+@@ -78,0 +83 @@
++    static URGENT: Cell<bool> = const { Cell::new(false) };
+@@ -86,0 +92 @@
++        URGENT.with(|urgent| urgent.set(false));
+@@ -93,0 +100,10 @@
++    scoped(false, operation)
++}
++
++pub fn with_urgent_future_fuse_retained_guard<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, FutureFuseRetainedGuardSummary) {
++    scoped(true, operation)
++}
++
++fn scoped<T>(urgent: bool, operation: impl FnOnce() -> T) -> (T, FutureFuseRetainedGuardSummary) {
+@@ -96,0 +113 @@
++    URGENT.with(|enabled| enabled.set(urgent));
+@@ -118,0 +136,4 @@
++    let urgent = URGENT.with(Cell::get);
++    if urgent {
++        update(|summary| summary.urgency_checks = summary.urgency_checks.saturating_add(1));
++    }
+@@ -121,3 +142,3 @@
+-    let threat = match admit(observation, scene, active, &mut paid) {
+-        Ok(Some(threat)) => threat,
+-        Ok(None) | Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
++    let admission = match admit(observation, scene, active, urgent, &mut paid) {
++        Ok(admission) => admission,
++        Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
+@@ -134,0 +156,15 @@
++    };
++    if urgent {
++        update(|summary| {
++            summary.urgency_candidates_filtered = summary
++                .urgency_candidates_filtered
++                .saturating_add(u64::from(admission.urgency_filtered));
++            summary.urgency_candidates_admitted = summary
++                .urgency_candidates_admitted
++                .saturating_add(u64::from(admission.threat.is_some()));
++        });
++    }
++    let Some(threat) = admission.threat else {
++        charge(work, paid.spent());
++        add_work(paid.spent());
++        return ordinary;
+@@ -352,29 +387,0 @@
+-
+-fn extended_failure<T>(result: &Result<T, NoPlan>) -> FutureFuseRetainedGuardOutcome {
+-    match result {
+-        Ok(_) => FutureFuseRetainedGuardOutcome::ExtendedAccepted,
+-        Err(NoPlan::WorkExhausted) => FutureFuseRetainedGuardOutcome::ExtendedWorkExhausted,
+-        Err(_) => FutureFuseRetainedGuardOutcome::ExtendedUnsupported,
+-    }
+-}
+-
+-fn recovery_failure(error: NoPlan) -> FutureFuseRetainedGuardOutcome {
+-    match error {
+-        NoPlan::NoCompletedCandidate => FutureFuseRetainedGuardOutcome::RecoveryNoCandidate,
+-        NoPlan::WorkExhausted => FutureFuseRetainedGuardOutcome::RecoveryWorkExhausted,
+-        NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop => {
+-            FutureFuseRetainedGuardOutcome::RecoveryUnsupported
+-        }
+-    }
+-}
+-
+-fn proof_outcome<T>(result: &Result<T, NoPlan>) -> FutureFuseRetainedProofOutcome {
+-    match result {
+-        Ok(_) => FutureFuseRetainedProofOutcome::Completed,
+-        Err(NoPlan::NoCompletedCandidate) => FutureFuseRetainedProofOutcome::NoCompletedCandidate,
+-        Err(NoPlan::WorkExhausted) => FutureFuseRetainedProofOutcome::WorkExhausted,
+-        Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
+-            FutureFuseRetainedProofOutcome::Unsupported
+-        }
+-    }
+-}
+--- a/core/src/cpu/experimental/future_fuse_retained_guard_support.rs
++++ b/core/src/cpu/experimental/future_fuse_retained_guard_support.rs
+@@ -4,2 +4,6 @@
+-use crate::game::{BlastKind, CellId, EntityId, Tick};
+-
++use crate::game::types::{HALF_FOOTPRINT, TICKS_PER_SECOND, UNITS_PER_CELL};
++use crate::game::{BlastKind, CellId, EntityId, Position, SpeedLevel, Tick};
++
++use super::future_fuse_retained_guard::{
++    FutureFuseRetainedGuardOutcome, FutureFuseRetainedProofOutcome,
++};
+@@ -38,0 +43,5 @@
++}
++
++pub(super) struct Admission {
++    pub(super) threat: Option<Threat>,
++    pub(super) urgency_filtered: u32,
+@@ -61,0 +71 @@
++    urgent_only: bool,
+@@ -63 +73 @@
+-) -> Result<Option<Threat>, NoPlan> {
++) -> Result<Admission, NoPlan> {
+@@ -74,0 +85 @@
++    let mut urgency_filtered = 0_u32;
+@@ -113 +124,17 @@
+-            rival = Some(*bomb);
++            if urgent_only {
++                take(work, 1)?;
++                if urgent_threat(
++                    scene.own.position,
++                    scene.own.speed,
++                    current,
++                    bomb.cell,
++                    detonate_at,
++                    active.retire_at,
++                ) {
++                    rival = Some(*bomb);
++                } else {
++                    urgency_filtered = urgency_filtered.saturating_add(1);
++                }
++            } else {
++                rival = Some(*bomb);
++            }
+@@ -117 +144,6 @@
+-    let Some(rival) = rival else { return Ok(None) };
++    let Some(rival) = rival else {
++        return Ok(Admission {
++            threat: None,
++            urgency_filtered,
++        });
++    };
+@@ -130,5 +162,12 @@
+-    Ok(Some(Threat {
+-        key: TriggerKey {
+-            memory: MemoryKey {
+-                world: observation.parts().world,
+-                cpu_seat: observation.parts().recipient,
++    Ok(Admission {
++        threat: Some(Threat {
++            key: TriggerKey {
++                memory: MemoryKey {
++                    world: observation.parts().world,
++                    cpu_seat: observation.parts().recipient,
++                },
++                own_bomb: own.id,
++                rival_bomb: rival.id,
++                latest_retire_at,
++                route_cell: current,
++                bombs: revisions,
+@@ -137,0 +177,3 @@
++            own_cell: own.cell,
++            rival_cell: rival.cell,
++            rival_range: rival.range,
+@@ -139,10 +181,3 @@
+-            route_cell: current,
+-            bombs: revisions,
+-        },
+-        own_bomb: own.id,
+-        rival_bomb: rival.id,
+-        own_cell: own.cell,
+-        rival_cell: rival.cell,
+-        rival_range: rival.range,
+-        latest_retire_at,
+-    }))
++        }),
++        urgency_filtered,
++    })
+@@ -213,0 +249,43 @@
++fn urgent_threat(
++    position: Position,
++    speed: SpeedLevel,
++    route: CellId,
++    bomb: CellId,
++    detonate_at: Tick,
++    retire_at: Tick,
++) -> bool {
++    let Some(move_updates) = lateral_clearance(position, speed, route, bomb) else {
++        return false;
++    };
++    detonate_at.0.saturating_sub(retire_at.0) <= 3_u64.saturating_add(move_updates)
++}
++
++fn lateral_clearance(
++    position: Position,
++    speed: SpeedLevel,
++    route: CellId,
++    bomb: CellId,
++) -> Option<u64> {
++    let mut distance = None;
++    if route.column == bomb.column {
++        distance = Some(clearance_axis(position.x, bomb.column));
++    }
++    if route.row == bomb.row {
++        let row = clearance_axis(position.y, bomb.row);
++        distance = Some(distance.map_or(row, |column: u64| column.min(row)));
++    }
++    let numerator = distance?.checked_mul(u64::from(TICKS_PER_SECOND))?;
++    let speed = u64::from(speed.units_per_second());
++    Some(numerator.saturating_add(speed - 1) / speed)
++}
++
++fn clearance_axis(coordinate: i32, cell: u16) -> u64 {
++    let low = i64::from(cell) * i64::from(UNITS_PER_CELL);
++    let high = low + i64::from(UNITS_PER_CELL);
++    let coordinate = i64::from(coordinate);
++    let half = i64::from(HALF_FOOTPRINT);
++    let toward_low = (coordinate + half - low).max(0);
++    let toward_high = (high - coordinate + half).max(0);
++    u64::try_from(toward_low.min(toward_high)).unwrap_or(0)
++}
++
+@@ -215,0 +294,29 @@
++}
++
++pub(super) fn extended_failure<T>(result: &Result<T, NoPlan>) -> FutureFuseRetainedGuardOutcome {
++    match result {
++        Ok(_) => FutureFuseRetainedGuardOutcome::ExtendedAccepted,
++        Err(NoPlan::WorkExhausted) => FutureFuseRetainedGuardOutcome::ExtendedWorkExhausted,
++        Err(_) => FutureFuseRetainedGuardOutcome::ExtendedUnsupported,
++    }
++}
++
++pub(super) fn recovery_failure(error: NoPlan) -> FutureFuseRetainedGuardOutcome {
++    match error {
++        NoPlan::NoCompletedCandidate => FutureFuseRetainedGuardOutcome::RecoveryNoCandidate,
++        NoPlan::WorkExhausted => FutureFuseRetainedGuardOutcome::RecoveryWorkExhausted,
++        NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop => {
++            FutureFuseRetainedGuardOutcome::RecoveryUnsupported
++        }
++    }
++}
++
++pub(super) fn proof_outcome<T>(result: &Result<T, NoPlan>) -> FutureFuseRetainedProofOutcome {
++    match result {
++        Ok(_) => FutureFuseRetainedProofOutcome::Completed,
++        Err(NoPlan::NoCompletedCandidate) => FutureFuseRetainedProofOutcome::NoCompletedCandidate,
++        Err(NoPlan::WorkExhausted) => FutureFuseRetainedProofOutcome::WorkExhausted,
++        Err(NoPlan::UnsupportedScene | NoPlan::UnconfirmedStop) => {
++            FutureFuseRetainedProofOutcome::Unsupported
++        }
++    }
+--- a/core/src/cpu/experimental/future_fuse_retained_guard_tests.rs
++++ b/core/src/cpu/experimental/future_fuse_retained_guard_tests.rs
+@@ -2 +2,4 @@
+-use super::{BombRevision, TriggerKey, axis_threat, matches_identity, proof_limit};
++use super::{
++    BombRevision, TriggerKey, axis_threat, lateral_clearance, matches_identity, proof_limit,
++    urgent_threat,
++};
+@@ -4 +7,2 @@
+-use crate::game::{BlastKind, CellId, Direction, EntityId, SeatId, SpeedLevel, Tick};
++use crate::game::types::UNITS_PER_CELL;
++use crate::game::{BlastKind, CellId, Direction, EntityId, Position, SeatId, SpeedLevel, Tick};
+@@ -22,0 +27,53 @@
++}
++
++#[test]
++fn centered_base_geometry_admits_twelve_slack_and_filters_fifty_seven() {
++    let route = CellId::new(11, 6);
++    let position = Position::center(route);
++    let rival = CellId::new(11, 9);
++    assert_eq!(
++        lateral_clearance(position, SpeedLevel::Base, route, rival),
++        Some(17)
++    );
++    assert!(urgent_threat(
++        position,
++        SpeedLevel::Base,
++        route,
++        rival,
++        Tick(5_005),
++        Tick(4_993),
++    ));
++    assert!(!urgent_threat(
++        position,
++        SpeedLevel::Base,
++        route,
++        rival,
++        Tick(5_050),
++        Tick(4_993),
++    ));
++}
++
++#[test]
++fn urgency_rotates_axes_rounds_up_and_saturates_earlier_fuses() {
++    let route = CellId::new(11, 6);
++    let center = Position::center(route);
++    assert_eq!(
++        lateral_clearance(center, SpeedLevel::Base, route, CellId::new(14, 6)),
++        Some(17)
++    );
++    let boundary = Position {
++        x: i32::from(route.column) * UNITS_PER_CELL,
++        y: center.y,
++    };
++    assert_eq!(
++        lateral_clearance(boundary, SpeedLevel::Base, route, CellId::new(11, 9)),
++        Some(7)
++    );
++    assert!(urgent_threat(
++        center,
++        SpeedLevel::Four,
++        route,
++        CellId::new(14, 6),
++        Tick(4_990),
++        Tick(4_993),
++    ));
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_future_fuse_guard_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_future_fuse_guard_development.rs
+@@ -2 +2,3 @@
+-    future_fuse_retained_guard::with_future_fuse_retained_guard,
++    future_fuse_retained_guard::{
++        with_future_fuse_retained_guard, with_urgent_future_fuse_retained_guard,
++    },
+@@ -12,0 +15,3 @@
++        future_fuse_map_test!($name, $map, GuardArm::Broad);
++    };
++    ($name:ident, $map:literal, $arm:expr) => {
+@@ -16 +21 @@
+-            screen_map($map);
++            screen_map($map, $arm);
+@@ -30 +35,48 @@
+-fn screen_map(arena_seed: u8) {
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map11,
++    11,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map17,
++    17,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map23,
++    23,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map29,
++    29,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map31,
++    31,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map37,
++    37,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map41,
++    41,
++    GuardArm::Urgent
++);
++future_fuse_map_test!(
++    selected_future_fuse_urgency_development_map43,
++    43,
++    GuardArm::Urgent
++);
++
++#[derive(Clone, Copy)]
++enum GuardArm {
++    Broad,
++    Urgent,
++}
++
++fn screen_map(arena_seed: u8, arm: GuardArm) {
+@@ -32,3 +84,5 @@
+-        let ((captured, frontier), guard) = with_future_fuse_retained_guard(|| {
+-            with_quiet_frontier_escape_development(|| capture_combined(case))
+-        });
++        let run_case = || with_quiet_frontier_escape_development(|| capture_combined(case));
++        let ((captured, frontier), guard) = match arm {
++            GuardArm::Broad => with_future_fuse_retained_guard(run_case),
++            GuardArm::Urgent => with_urgent_future_fuse_retained_guard(run_case),
++        };
+@@ -54,0 +109,3 @@
++            "urgencyChecks": guard.urgency_checks,
++            "urgencyCandidatesFiltered": guard.urgency_candidates_filtered,
++            "urgencyCandidatesAdmitted": guard.urgency_candidates_admitted,
+@@ -58 +115,5 @@
+-        println!("GRENADIERS_CPU_FUTURE_FUSE_GUARD_DEVELOPMENT={report}");
++        let marker = match arm {
++            GuardArm::Broad => "GRENADIERS_CPU_FUTURE_FUSE_GUARD_DEVELOPMENT",
++            GuardArm::Urgent => "GRENADIERS_CPU_FUTURE_FUSE_URGENCY_DEVELOPMENT",
++        };
++        println!("{marker}={report}");
+@@ -73,0 +135,14 @@
++        match arm {
++            GuardArm::Urgent => {
++                assert_eq!(guard.urgency_checks, guard.examined);
++                assert_eq!(guard.urgency_candidates_admitted, guard.eligible);
++            }
++            GuardArm::Broad => assert_eq!(
++                (
++                    guard.urgency_checks,
++                    guard.urgency_candidates_filtered,
++                    guard.urgency_candidates_admitted
++                ),
++                (0, 0, 0)
++            ),
++        }

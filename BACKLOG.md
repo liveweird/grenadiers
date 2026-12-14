@@ -35,6 +35,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     has 59 points from 96 cases versus 58 for authentic Hard70. The paired map interval
     crosses zero and the gain is below the promotion threshold. Prioritize converting
     safe draws into wins, especially the six distinct Reactive matchups that Hard70 wins.
+    The [authentic Hard70 terminal audit](docs/history/cpu-hard70-terminal-losses-2026-12-14.md)
+    finds that one rival bomb detonates on the elimination update in four of its
+    five distinct development losses. Check the first visible fuse for viable exits.
     The [pressure audit](docs/history/cpu-reactive-pressure-audit-2026-12-13.md)
     finds repeated distant bombing on maps 11 and 31. The
     [six-match contact audit](docs/history/cpu-reactive-pressure-development-2026-12-13.md)

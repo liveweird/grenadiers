@@ -1,0 +1,380 @@
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_terminal_loss_tests.rs
+@@ -0,0 +1,372 @@
++use std::collections::{BTreeMap, BTreeSet};
++
++use grenadiers_core::game::SeatId;
++use serde_json::{Value, json};
++
++use super::super::{
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, ReferenceProfile,
++    cases::development_cases,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    run, seat_name,
++};
++
++const REPORT_PREFIX: &str = "GRENADIERS_CPU_HARD70_TERMINAL_LOSSES=";
++const SIMULATION_SEEDS: [u8; 2] = [101, 211];
++
++#[derive(Clone, Copy)]
++struct FrozenLoss {
++    label: &'static str,
++    arena_seed: u8,
++    focal_seat: SeatId,
++    reference: ReferenceProfile,
++    running_updates: u64,
++    focal_bombs: u64,
++    fingerprint: &'static str,
++}
++
++const LOSSES: [FrozenLoss; 5] = [
++    FrozenLoss {
++        label: "MAP11_ONE_HARD70",
++        arena_seed: 11,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        running_updates: 6_907,
++        focal_bombs: 16,
++        fingerprint: "cb23951e1fd09868",
++    },
++    FrozenLoss {
++        label: "MAP11_ONE_STANDARD62",
++        arena_seed: 11,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Standard62,
++        running_updates: 5_911,
++        focal_bombs: 16,
++        fingerprint: "21264437d515b71b",
++    },
++    FrozenLoss {
++        label: "MAP37_TWO_HARD70",
++        arena_seed: 37,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++        running_updates: 9_562,
++        focal_bombs: 21,
++        fingerprint: "0dfbe884d06e94ee",
++    },
++    FrozenLoss {
++        label: "MAP41_TWO_REACTIVE",
++        arena_seed: 41,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++        running_updates: 6_526,
++        focal_bombs: 19,
++        fingerprint: "eb0a73ce2f7098d2",
++    },
++    FrozenLoss {
++        label: "MAP43_ONE_HARD70",
++        arena_seed: 43,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::Hard70,
++        running_updates: 4_831,
++        focal_bombs: 9,
++        fingerprint: "8646c9fcacfb8a1b",
++    },
++];
++
++struct Captured {
++    report: LeagueReport,
++    native: Map41SurvivalCapture,
++}
++
++#[test]
++#[ignore = "opt-in read-only native audit of the ten archived Hard70 loss replays"]
++fn selected_hard70_terminal_loss_audit() {
++    let mut rows = Vec::with_capacity(LOSSES.len() * SIMULATION_SEEDS.len());
++    let mut fingerprints = BTreeSet::new();
++    let mut replication = BTreeMap::<_, usize>::new();
++
++    for frozen in LOSSES {
++        let mut paired_evidence = None;
++        let mut paired_queue = None;
++        for simulation_seed in SIMULATION_SEEDS {
++            let case = fixed_case(frozen, simulation_seed);
++            let captured = capture(case);
++            assert_frozen(frozen, case, &captured);
++            let evidence = terminal_evidence(case, &captured.native);
++            let queue = queue_projection(&captured.report);
++
++            if let Some(expected) = &paired_evidence {
++                assert_eq!(expected, &evidence, "{} seed labels diverged", frozen.label);
++            } else {
++                paired_evidence = Some(evidence.clone());
++            }
++            if let Some(expected) = &paired_queue {
++                assert_eq!(expected, &queue, "{} queue path diverged", frozen.label);
++            } else {
++                paired_queue = Some(queue.clone());
++            }
++
++            fingerprints.insert(captured.report.physical_subset_fingerprint.clone());
++            *replication
++                .entry(captured.report.physical_subset_fingerprint.clone())
++                .or_default() += 1;
++            rows.push(json!({
++                "caseLabel": frozen.label,
++                "arenaSeed": case.arena_seed,
++                "simulationSeedLabel": simulation_seed,
++                "focalSeed": case.focal_seed,
++                "referenceSeed": case.reference_seed,
++                "focalSeat": seat_name(case.focal_seat),
++                "referenceIdentity": case.reference.identity(),
++                "runningUpdates": captured.report.running_updates,
++                "physicalSubsetFingerprint": captured.report.physical_subset_fingerprint,
++                "roundResult": captured.report.round_result,
++                "controllerIdentities": captured.report.controller_identities,
++                "controllerRngFingerprints": captured.report.controller_rng_fingerprints,
++                "queue": queue,
++                "terminalEvidence": evidence,
++            }));
++        }
++    }
++
++    assert_eq!(rows.len(), 10);
++    assert_eq!(fingerprints.len(), 5);
++    assert!(replication.values().all(|count| *count == 2));
++    println!(
++        "{REPORT_PREFIX}{}",
++        json!({
++            "auditKind": "readOnlyNativeTerminalLosses",
++            "focalIdentity": Focal::Hard70.identity(),
++            "simulationSeedLabels": SIMULATION_SEEDS,
++            "replayCount": rows.len(),
++            "distinctPhysicalTrajectoryCount": fingerprints.len(),
++            "replicatedTrajectoryCount": rows.len() - fingerprints.len(),
++            "fingerprintReplication": replication,
++            "cases": rows,
++        })
++    );
++}
++
++fn fixed_case(frozen: FrozenLoss, simulation_seed: u8) -> LeagueCase {
++    let case = development_cases()
++        .into_iter()
++        .find(|case| {
++            case.focal == Focal::Hard70
++                && case.arena_seed == frozen.arena_seed
++                && case.focal_seat == frozen.focal_seat
++                && case.simulation_seed == simulation_seed
++                && case.reference == frozen.reference
++        })
++        .expect("archived Hard70 loss is in the frozen development matrix");
++    assert_eq!((case.focal_seed, case.reference_seed), (47, 31));
++    case
++}
++
++fn capture(case: LeagueCase) -> Captured {
++    let (report, native) =
++        map41_survival_capture::capture(case.focal_seat, || run(case, LEAGUE_UPDATE_CAP));
++    Captured {
++        report: report.expect("archived Hard70 loss replay"),
++        native,
++    }
++}
++
++fn assert_frozen(frozen: FrozenLoss, case: LeagueCase, captured: &Captured) {
++    let report = &captured.report;
++    let reference_seat = case.reference_seat();
++    assert_eq!(report.focal, Focal::Hard70);
++    assert_eq!(report.focal_seed, 47);
++    assert_eq!(report.reference_seed, 31);
++    assert_eq!(report.simulation_seed, case.simulation_seed);
++    assert_eq!(report.focal_seat, seat_name(case.focal_seat));
++    assert_eq!(report.reference_seat, seat_name(reference_seat));
++    assert_eq!(report.reference_identity, case.reference.identity());
++    assert_eq!(
++        report.controller_identities[case.focal_seat.index()],
++        Focal::Hard70.identity()
++    );
++    assert_eq!(
++        report.controller_identities[reference_seat.index()],
++        case.reference.identity()
++    );
++    assert_eq!(
++        report.controller_rng_fingerprints[case.focal_seat.index()],
++        Some(47)
++    );
++    assert_eq!(
++        report.controller_rng_fingerprints[reference_seat.index()],
++        case.reference.authentic_profile().map(|_| 31)
++    );
++    assert_eq!(report.physical_subset_fingerprint, frozen.fingerprint);
++    assert_eq!(report.running_updates, frozen.running_updates);
++    assert_eq!(
++        report.sides[case.focal_seat.index()].bombs_placed,
++        frozen.focal_bombs
++    );
++    assert_eq!(
++        report.round_result.as_deref(),
++        Some(if case.focal_seat == SeatId::One {
++            "Winner(Two)"
++        } else {
++            "Winner(One)"
++        })
++    );
++    assert!(report.terminal && !report.censored);
++    assert!(report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.human_actions > 0);
++    assert_eq!(report.cpu_actions, 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_eq!(
++        report.queue.dequeued,
++        report.queue.delivered
++            + report.queue.cancelled
++            + report.queue.failed
++            + report.queue.dropped
++    );
++    assert!(report.queue.dequeued > 0);
++    assert_eq!(captured.native.steps.len() as u64, frozen.running_updates);
++    assert_eq!(
++        captured
++            .native
++            .steps
++            .iter()
++            .flat_map(|step| step.events.iter())
++            .filter(|event| event.kind == "bombPlaced")
++            .count() as u64,
++        report
++            .sides
++            .iter()
++            .map(|side| side.bombs_placed)
++            .sum::<u64>()
++    );
++    assert_eq!(
++        captured
++            .native
++            .steps
++            .last()
++            .expect("terminal native step")
++            .tick,
++        180 + frozen.running_updates
++    );
++    assert!(
++        report
++            .sides
++            .iter()
++            .all(|side| side.search_program_diagnostics.is_none())
++    );
++}
++
++fn queue_projection(report: &LeagueReport) -> Value {
++    json!({
++        "dequeued": report.queue.dequeued,
++        "delivered": report.queue.delivered,
++        "cancelled": report.queue.cancelled,
++        "failed": report.queue.failed,
++        "dropped": report.queue.dropped,
++        "work": report.queue.work,
++        "pendingAfterDrain": report.pending_queue_after_drain,
++        "outstandingControllers": report.outstanding_controllers,
++        "shadowExact": report.shadow_exact,
++        "replayExact": report.replay_exact,
++    })
++}
++
++fn terminal_evidence(case: LeagueCase, native: &Map41SurvivalCapture) -> Value {
++    let terminal = native.steps.last().expect("terminal native step");
++    let focal = terminal.actors[case.focal_seat.index()];
++    let elimination = terminal
++        .events
++        .iter()
++        .find(|event| {
++            event.kind == "actorEliminated"
++                && event.actor_id == Some(focal.id)
++                && event.seat == Some(seat_name(case.focal_seat))
++        })
++        .expect("terminal step eliminates the focal actor");
++    let same_step_bombs = terminal
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect::<Vec<_>>();
++    let bomb_births = native
++        .steps
++        .iter()
++        .flat_map(|step| step.events.iter())
++        .filter(|event| event.kind == "bombPlaced")
++        .filter_map(|event| {
++            event
++                .bomb
++                .as_ref()
++                .map(|bomb| json!({"birthTick": event.tick, "bomb": bomb}))
++        })
++        .collect::<Vec<_>>();
++    let terminal_hazard = native
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick == terminal.tick)
++        .expect("terminal hazard sample");
++    let prior_hazard = native
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick + 1 == terminal.tick);
++    let terminal_flame = focal.cell.is_some_and(|cell| {
++        terminal_hazard
++            .flames
++            .iter()
++            .any(|flame| flame.cell == cell)
++    });
++    let prior_flame = focal.cell.is_some_and(|cell| {
++        prior_hazard.is_some_and(|hazard| hazard.flames.iter().any(|flame| flame.cell == cell))
++    });
++    let owners = same_step_bombs
++        .iter()
++        .map(|bomb| bomb.owner)
++        .collect::<BTreeSet<_>>();
++    let (classification, source_owner) = if !terminal_flame {
++        ("notEstablished", None)
++    } else if prior_flame || same_step_bombs.is_empty() {
++        ("hazardTailAmbiguous", None)
++    } else if owners.len() == 1 {
++        ("sameStepSoleOwner", owners.first().copied())
++    } else {
++        ("sameStepMultipleDetonators", None)
++    };
++    let hazard_start = native
++        .hazard_tail
++        .first()
++        .expect("bounded hazard tail")
++        .tick;
++    let local_steps = native
++        .steps
++        .iter()
++        .filter(|step| step.tick + 15 >= terminal.tick)
++        .collect::<Vec<_>>();
++    let local_inputs = native
++        .inputs
++        .iter()
++        .filter(|input| input.drained_at_tick + 1 >= hazard_start)
++        .collect::<Vec<_>>();
++
++    json!({
++        "terminalTick": terminal.tick,
++        "eliminatedActor": focal,
++        "eliminationEvent": elimination,
++        "sameStepDetonatedBombs": same_step_bombs,
++        "bombBirthEvents": bomb_births,
++        "hazardTailBoundSteps": native.hazard_tail.len(),
++        "hazardTail": native.hazard_tail,
++        "localPhysicalSteps": local_steps,
++        "focalInputsAcrossHazardTail": local_inputs,
++        "sourceClassification": classification,
++        "sourceOwner": source_owner,
++        "terminalCellHasFlame": terminal_flame,
++        "priorStepSameCellHadFlame": prior_flame,
++        "avoidabilityAssessment": "notAssessed",
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -16,0 +17,2 @@
++#[path = "cpu_challenger_league_hard70_terminal_loss_tests.rs"]
++mod hard70_terminal_loss_tests;

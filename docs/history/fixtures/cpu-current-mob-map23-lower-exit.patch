@@ -1,0 +1,21 @@
+--- a/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
+@@ -166,0 +167,18 @@
++#[test]
++#[ignore = "opt-in authorized Map23 third-turn witness trials"]
++fn selected_current_mob_map23_lower_exit_trials() {
++    for (first, last, label) in [
++        (1_029, 1_029, "east-south-east12-at-1029"),
++        (1_023, 1_065, "east-south-east12-repeat-1023-1065"),
++    ] {
++        run_candidate(
++            label,
++            &[
++                step(927, 942, Direction::East),
++                step(957, 1_005, Direction::South),
++                step(first, last, Direction::East),
++            ],
++        );
++    }
++}
++

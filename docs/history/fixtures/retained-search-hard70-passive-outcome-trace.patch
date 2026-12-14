@@ -1,0 +1,564 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_fixture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_fixture.rs
+@@ -174,0 +175 @@
++            super::super::lateral_recovery_development_tests::hard70_passive_refuge_development::outcome_trace_tests::observe_planning_basis(&basis);
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_outcome_trace_projection.rs
+@@ -0,0 +1,236 @@
++use std::collections::BTreeSet;
++
++use serde_json::{Value, json};
++
++use super::super::super::super::map41_survival_capture::{Map41Event, Map41SurvivalStep};
++use super::{BasisRow, Captured};
++
++pub(super) fn paired(ordinary: &Captured, passive: &Captured) -> Value {
++    let divergence = first_input_divergence(ordinary, passive)
++        .expect("pinned physical trajectories have a focal input divergence");
++    let tick = divergence["tick"]
++        .as_u64()
++        .expect("input divergence has a tick");
++    json!({
++        "scope": {
++            "baseline": "ordinary authentic Hard70",
++            "candidate": "ordinary authentic Hard70 inside passive-pickup refuge scope",
++            "policySubstitution": false,
++            "causation": "not inferred",
++            "avoidability": "not assessed",
++        },
++        "firstAcceptedInputDivergence": divergence,
++        "publicBasis": {
++            "ordinary": basis_at(&ordinary.bases, tick),
++            "passive": basis_at(&passive.bases, tick),
++        },
++        "passiveAdmission": passive_admission(passive),
++        "nextRelevantEventDivergence": first_event_divergence(ordinary, passive, tick),
++        "ordinary": arm(ordinary, tick),
++        "passive": arm(passive, tick),
++    })
++}
++
++fn first_input_divergence(left: &Captured, right: &Captured) -> Option<Value> {
++    let length = left.native.inputs.len().max(right.native.inputs.len());
++    (0..length).find_map(|index| {
++        let ordinary = left.native.inputs.get(index);
++        let passive = right.native.inputs.get(index);
++        (ordinary != passive).then(|| {
++            let tick = ordinary
++                .map(|row| row.drained_at_tick)
++                .into_iter()
++                .chain(passive.map(|row| row.drained_at_tick))
++                .min();
++            json!({"index": index, "tick": tick, "ordinary": ordinary, "passive": passive})
++        })
++    })
++}
++
++fn basis_at(rows: &[BasisRow], tick: u64) -> Option<&Value> {
++    rows.iter()
++        .find(|row| row.tick == tick)
++        .or_else(|| rows.iter().rev().find(|row| row.tick < tick))
++        .map(|row| &row.value)
++}
++
++fn passive_admission(captured: &Captured) -> Value {
++    let summary = captured.scope.expect("passive arm has a scope summary");
++    let first = summary.first_allowed_contact;
++    let actual = first.and_then(|contact| {
++        let kind = format!("{:?}", contact.kind);
++        captured
++            .native
++            .steps
++            .iter()
++            .filter(|step| step.tick >= contact.observed_at.0)
++            .flat_map(|step| &step.events)
++            .find(|event| {
++                event.kind == "pickupCollected"
++                    && event.seat == Some(seat_name(captured.focal_seat))
++                    && event.cell == Some([contact.cell.column, contact.cell.row])
++                    && event.pickup.as_deref() == Some(kind.as_str())
++            })
++    });
++    json!({
++        "plannerAttempts": summary.planner_attempts,
++        "eligiblePlanners": summary.eligible_planners,
++        "allowedRefugeContacts": summary.allowed_refuge_contacts,
++        "deniedRefugeContacts": summary.denied_refuge_contacts,
++        "relaxedPulses": summary.relaxed_pulses,
++        "firstAllowedContact": first.map(|row| json!({
++            "observedAt": row.observed_at.0,
++            "cell": [row.cell.column, row.cell.row],
++            "kind": format!("{:?}", row.kind),
++        })),
++        "admissionPublicBasis": first.and_then(|row| basis_at(&captured.bases, row.observed_at.0)),
++        "firstMatchingActualContact": actual,
++        "mechanismEvidence": if first.is_some() {
++            "pickupAdmissionPresent"
++        } else if summary.relaxed_pulses > 0 {
++            "stationaryPulseWithoutPickupAdmission"
++        } else {
++            "noPickupAdmissionOrRelaxedPulseRecorded"
++        },
++    })
++}
++
++fn first_event_divergence(left: &Captured, right: &Captured, after: u64) -> Value {
++    let ordinary = relevant_events(left, after);
++    let passive = relevant_events(right, after);
++    let length = ordinary.len().max(passive.len());
++    let index = (0..length).find(|&index| ordinary.get(index) != passive.get(index));
++    json!({
++        "index": index,
++        "ordinary": index.and_then(|index| ordinary.get(index)),
++        "passive": index.and_then(|index| passive.get(index)),
++        "ordinaryWindow": ordinary.into_iter().take(12).collect::<Vec<_>>(),
++        "passiveWindow": passive.into_iter().take(12).collect::<Vec<_>>(),
++    })
++}
++
++fn relevant_events(captured: &Captured, after: u64) -> Vec<&Map41Event> {
++    captured
++        .native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= after)
++        .flat_map(|step| &step.events)
++        .filter(|event| event.kind != "other")
++        .collect()
++}
++
++fn arm(captured: &Captured, divergence: u64) -> Value {
++    let focal = captured.focal_seat.index();
++    json!({
++        "result": captured.report.round_result,
++        "runningUpdates": captured.report.running_updates,
++        "physicalSubsetFingerprint": captured.report.physical_subset_fingerprint,
++        "queue": {
++            "dequeued": captured.report.queue.dequeued,
++            "delivered": captured.report.queue.delivered,
++            "cancelled": captured.report.queue.cancelled,
++            "failed": captured.report.queue.failed,
++            "dropped": captured.report.queue.dropped,
++            "work": captured.report.queue.work,
++        },
++        "focalSide": captured.report.sides[focal],
++        "inputWindow": captured.native.inputs.iter().filter(|row| {
++            row.drained_at_tick.saturating_add(12) >= divergence
++                && row.drained_at_tick <= divergence.saturating_add(18)
++        }).collect::<Vec<_>>(),
++        "physicalWindow": captured.native.steps.iter().filter(|row| {
++            row.tick.saturating_add(6) >= divergence
++                && row.tick <= divergence.saturating_add(12)
++        }).collect::<Vec<_>>(),
++        "terminal": terminal(captured),
++    })
++}
++
++fn terminal(captured: &Captured) -> Value {
++    let terminal = captured.native.steps.last().expect("terminal native step");
++    let eliminations = terminal
++        .events
++        .iter()
++        .filter(|event| event.kind == "actorEliminated")
++        .map(|event| elimination_source(captured, terminal, event))
++        .collect::<Vec<_>>();
++    let classification = if eliminations.is_empty() {
++        "terminalWithoutElimination"
++    } else {
++        "physicalEliminationSourcesProjected"
++    };
++    json!({
++        "tick": terminal.tick,
++        "roundEvents": terminal.events,
++        "actors": terminal.actors,
++        "eliminations": eliminations,
++        "classification": classification,
++    })
++}
++
++fn elimination_source(
++    captured: &Captured,
++    terminal: &Map41SurvivalStep,
++    elimination: &Map41Event,
++) -> Value {
++    let actor = terminal
++        .actors
++        .iter()
++        .find(|actor| Some(actor.id) == elimination.actor_id)
++        .expect("eliminated actor is in terminal state");
++    let detonated = terminal
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect::<Vec<_>>();
++    let hazard = captured
++        .native
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick == terminal.tick)
++        .expect("terminal hazard sample");
++    let prior = captured
++        .native
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick + 1 == terminal.tick);
++    let terminal_flame = actor
++        .cell
++        .is_some_and(|cell| hazard.flames.iter().any(|flame| flame.cell == cell));
++    let prior_flame = actor.cell.is_some_and(|cell| {
++        prior.is_some_and(|hazard| hazard.flames.iter().any(|flame| flame.cell == cell))
++    });
++    let owners = detonated
++        .iter()
++        .map(|bomb| bomb.owner)
++        .collect::<BTreeSet<_>>();
++    let classification = if !terminal_flame {
++        "sourceNotEstablished"
++    } else if prior_flame || detonated.is_empty() {
++        "hazardTailAmbiguous"
++    } else if owners.len() == 1 {
++        "sameStepSoleOwner"
++    } else {
++        "sameStepMultipleDetonators"
++    };
++    json!({
++        "actor": actor,
++        "event": elimination,
++        "sameStepDetonatedBombs": detonated,
++        "sourceClassification": classification,
++        "soleBombOwner": (owners.len() == 1).then(|| *owners.first().unwrap()),
++        "terminalCellHasFlame": terminal_flame,
++        "priorStepSameCellHadFlame": prior_flame,
++    })
++}
++
++const fn seat_name(seat: grenadiers_core::game::SeatId) -> &'static str {
++    match seat {
++        grenadiers_core::game::SeatId::One => "one",
++        grenadiers_core::game::SeatId::Two => "two",
++        grenadiers_core::game::SeatId::Three => "three",
++        grenadiers_core::game::SeatId::Four => "four",
++    }
++}
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_outcome_trace_tests.rs
+@@ -0,0 +1,307 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, ObservedActor,
++        experimental::{Hard70PassivePickupRefugeSummary, with_hard70_passive_pickup_refuge},
++    },
++    game::SeatId,
++};
++use serde_json::{Value, json};
++
++use super::super::super::{
++    Focal, LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, ReferenceProfile,
++    map41_survival_capture::{self, Map41SurvivalCapture},
++    run, seat_name,
++};
++use crate::game::rooms::cpu::PlanningBasis;
++
++#[path = "cpu_challenger_league_hard70_passive_outcome_trace_projection.rs"]
++mod projection;
++
++const MARKER: &str = "GRENADIERS_CPU_HARD70_PASSIVE_OUTCOME_TRACE=";
++const MAX_BASES: usize = 3_600;
++
++#[derive(Clone, Copy)]
++struct FrozenArm {
++    result: &'static str,
++    updates: u64,
++    fingerprint: &'static str,
++}
++
++#[derive(Clone, Copy)]
++struct FrozenCase {
++    label: &'static str,
++    arena_seed: u8,
++    focal_seat: SeatId,
++    reference: ReferenceProfile,
++    ordinary: FrozenArm,
++    passive: FrozenArm,
++}
++
++const CASES: [FrozenCase; 3] = [
++    FrozenCase {
++        label: "map43-one-reactive-hard70-passive-outcome",
++        arena_seed: 43,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        ordinary: FrozenArm {
++            result: "Winner(One)",
++            updates: 5_185,
++            fingerprint: "2069609997676ea1",
++        },
++        passive: FrozenArm {
++            result: "Draw(Timeout)",
++            updates: 10_800,
++            fingerprint: "879b78fefeddb142",
++        },
++    },
++    FrozenCase {
++        label: "map37-two-hard70-hard70-passive-outcome",
++        arena_seed: 37,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::Hard70,
++        ordinary: FrozenArm {
++            result: "Winner(One)",
++            updates: 9_562,
++            fingerprint: "0dfbe884d06e94ee",
++        },
++        passive: FrozenArm {
++            result: "Draw(Timeout)",
++            updates: 10_800,
++            fingerprint: "57ee07781e5989ef",
++        },
++    },
++    FrozenCase {
++        label: "map11-two-reactive-hard70-passive-outcome",
++        arena_seed: 11,
++        focal_seat: SeatId::Two,
++        reference: ReferenceProfile::AggressiveReactive,
++        ordinary: FrozenArm {
++            result: "Winner(Two)",
++            updates: 5_860,
++            fingerprint: "b226b0a7f83665f0",
++        },
++        passive: FrozenArm {
++            result: "Winner(Two)",
++            updates: 4_864,
++            fingerprint: "b9971470d5512c28",
++        },
++    },
++];
++
++pub(super) struct BasisRow {
++    pub(super) tick: u64,
++    pub(super) value: Value,
++}
++
++struct BasisCapture {
++    seat: SeatId,
++    rows: Vec<BasisRow>,
++    overflowed: bool,
++}
++
++thread_local! {
++    static BASES: RefCell<Option<BasisCapture>> = const { RefCell::new(None) };
++}
++
++struct BasisGuard;
++
++impl Drop for BasisGuard {
++    fn drop(&mut self) {
++        BASES.with(|capture| *capture.borrow_mut() = None);
++    }
++}
++
++pub(in crate::game::rooms) fn observe_planning_basis(basis: &PlanningBasis<'_>) {
++    BASES.with(|capture| {
++        let mut capture = capture.borrow_mut();
++        let Some(capture) = capture.as_mut() else {
++            return;
++        };
++        if basis.observation.parts().recipient != capture.seat {
++            return;
++        }
++        let tick = basis.observation.parts().tick.0;
++        if capture.rows.last().is_some_and(|row| row.tick == tick) {
++            return;
++        }
++        if capture.rows.len() == MAX_BASES {
++            capture.overflowed = true;
++            return;
++        }
++        capture.rows.push(BasisRow {
++            tick,
++            value: public_basis(basis),
++        });
++    });
++}
++
++pub(super) struct Captured {
++    pub(super) report: LeagueReport,
++    pub(super) native: Map41SurvivalCapture,
++    pub(super) bases: Vec<BasisRow>,
++    pub(super) scope: Option<Hard70PassivePickupRefugeSummary>,
++    pub(super) focal_seat: SeatId,
++}
++
++#[test]
++#[ignore = "opt-in authentic Hard70 paired passive-outcome native audit"]
++fn selected_hard70_passive_outcome_native_trace() {
++    for frozen in CASES {
++        let case = fixed_case(frozen);
++        let ordinary = capture(case, false);
++        let passive = capture(case, true);
++        assert_arm(case, &ordinary, frozen.ordinary);
++        assert_arm(case, &passive, frozen.passive);
++        println!(
++            "{MARKER}{}",
++            json!({
++                "case": {
++                    "label": frozen.label, "arenaSeed": frozen.arena_seed,
++                    "simulationSeedLabel": 101, "focalSeat": seat_name(frozen.focal_seat),
++                    "focalIdentity": Focal::Hard70.identity(),
++                    "referenceIdentity": frozen.reference.identity(),
++                    "focalSeed": 47, "referenceSeed": 31,
++                },
++                "trace": projection::paired(&ordinary, &passive),
++            })
++        );
++    }
++}
++
++fn fixed_case(frozen: FrozenCase) -> LeagueCase {
++    LeagueCase {
++        label: frozen.label,
++        arena_seed: frozen.arena_seed,
++        simulation_seed: 101,
++        focal_seed: 47,
++        reference_seed: 31,
++        focal: Focal::Hard70,
++        focal_seat: frozen.focal_seat,
++        reference: frozen.reference,
++    }
++}
++
++fn capture(case: LeagueCase, passive: bool) -> Captured {
++    let native = || {
++        capture_bases(case.focal_seat, || {
++            map41_survival_capture::capture_blocks_with_hazard_tail(case.focal_seat, 10_800, || {
++                run(case, LEAGUE_UPDATE_CAP)
++            })
++        })
++    };
++    let (((report, physical), bases), scope) = if passive {
++        let (captured, scope) = with_hard70_passive_pickup_refuge(case.focal_seat, native);
++        (captured, Some(scope))
++    } else {
++        (native(), None)
++    };
++    Captured {
++        report: report.expect("fixed authentic Hard70 replay"),
++        native: physical,
++        bases,
++        scope,
++        focal_seat: case.focal_seat,
++    }
++}
++
++fn capture_bases<T>(seat: SeatId, operation: impl FnOnce() -> T) -> (T, Vec<BasisRow>) {
++    BASES.with(|capture| {
++        assert!(
++            capture
++                .borrow_mut()
++                .replace(BasisCapture {
++                    seat,
++                    rows: Vec::new(),
++                    overflowed: false,
++                })
++                .is_none(),
++            "Hard70 outcome basis capture cannot nest"
++        );
++    });
++    let guard = BasisGuard;
++    let result = operation();
++    let capture = BASES.with(|capture| capture.borrow_mut().take().expect("active basis capture"));
++    drop(guard);
++    assert!(
++        !capture.overflowed,
++        "Hard70 outcome basis capture overflowed"
++    );
++    (result, capture.rows)
++}
++
++fn assert_arm(case: LeagueCase, captured: &Captured, expected: FrozenArm) {
++    let report = &captured.report;
++    assert_eq!(report.focal, Focal::Hard70);
++    assert_eq!(report.round_result.as_deref(), Some(expected.result));
++    assert_eq!(report.running_updates, expected.updates);
++    assert_eq!(report.physical_subset_fingerprint, expected.fingerprint);
++    assert_eq!(
++        report.controller_identities[case.focal_seat.index()],
++        Focal::Hard70.identity()
++    );
++    assert_eq!(report.reference_identity, case.reference.identity());
++    assert_eq!(
++        report.controller_rng_fingerprints[case.focal_seat.index()],
++        Some(47)
++    );
++    assert!(report.terminal && !report.censored && report.shadow_exact && report.replay_exact);
++    assert!(report.empty_cpu_provenance && report.cpu_actions == 0 && report.human_actions > 0);
++    assert_eq!(
++        (
++            report.pending_queue_after_drain,
++            report.outstanding_controllers
++        ),
++        (0, 0)
++    );
++    assert_eq!(report.queue.failed + report.queue.dropped, 0);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    assert_eq!(captured.native.steps.len() as u64, expected.updates);
++}
++
++fn public_basis(basis: &PlanningBasis<'_>) -> Value {
++    let parts = basis.observation.parts();
++    let actors = parts
++        .actors
++        .iter()
++        .map(|actor| match actor {
++            ObservedActor::Visible(actor) => json!({
++                "visibility": "visible", "id": actor.id.0, "seat": format!("{:?}", actor.seat),
++                "position": {"x": actor.position.x, "y": actor.position.y,
++                    "cell": actor.position.cell().map(|cell| [cell.column, cell.row])},
++                "heading": format!("{:?}", actor.heading), "alive": actor.alive,
++                "bombCapacity": actor.bomb_capacity, "bombRange": actor.bomb_range,
++                "liveBombCount": actor.live_bomb_count,
++            }),
++            ObservedActor::Hidden { id, seat, alive } => json!({
++                "visibility": "hidden", "id": id.0, "seat": format!("{seat:?}"), "alive": alive,
++            }),
++        })
++        .collect::<Vec<_>>();
++    let bombs =
++        match &parts.bombs {
++            BombKnowledge::Unavailable => json!("unavailable"),
++            BombKnowledge::Visible(bombs) => json!(bombs.iter().map(|bomb| json!({
++            "id": bomb.id.0, "owner": bomb.owner.0, "placedAt": bomb.placed_at.0,
++            "cell": [bomb.cell.column, bomb.cell.row], "range": bomb.range,
++            "trigger": format!("{:?}", bomb.trigger), "blast": format!("{:?}", bomb.blast),
++        })).collect::<Vec<_>>()),
++        };
++    json!({
++        "tick": parts.tick.0, "recipient": format!("{:?}", parts.recipient),
++        "rulesVersion": parts.rules.version, "runningUpdates": parts.rules.running_updates,
++        "actors": actors, "bombs": bombs,
++        "flames": parts.flames.iter().map(|flame| json!({
++            "cell": [flame.cell.column, flame.cell.row], "remainingTicks": flame.remaining_ticks,
++        })).collect::<Vec<_>>(),
++        "pickups": parts.pickups.iter().map(|pickup| json!({
++            "cell": [pickup.cell.column, pickup.cell.row], "kind": format!("{:?}", pickup.kind),
++        })).collect::<Vec<_>>(),
++        "arena": {"width": parts.arena.width, "height": parts.arena.height,
++            "blocks": parts.arena.blocks.iter().map(|cell| [cell.column, cell.row]).collect::<Vec<_>>()},
++        "controllerState": {"policy": format!("{:?}", basis.policy),
++            "settledStopTick": basis.settled_stop_tick.0,
++            "escapeOriginPresent": basis.escape_origin.is_some()},
++    })
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_refuge_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_hard70_passive_refuge_development.rs
+@@ -7,0 +8,3 @@
++
++#[path = "cpu_challenger_league_hard70_passive_outcome_trace_tests.rs"]
++pub(crate) mod outcome_trace_tests;
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lateral_recovery_development_tests.rs
+@@ -18 +18 @@
+-mod hard70_passive_refuge_development;
++pub(crate) mod hard70_passive_refuge_development;

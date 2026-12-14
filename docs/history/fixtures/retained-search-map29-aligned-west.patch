@@ -1,0 +1,740 @@
+--- /dev/null
++++ b/core/src/cpu/experimental/aligned_west_geometry.rs
+@@ -0,0 +1,80 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, TICKS_PER_SECOND, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, Position};
++
++use super::navigation::{adjacent, is_open};
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++
++const MAX_LONG_UPDATES: u32 = 120;
++
++pub(super) fn west_target(
++    observation: &Observation,
++    scene: &TacticalScene,
++    origin: CellId,
++    work: &mut WorkBudget,
++) -> Option<(CellId, BendProgram)> {
++    let parts = observation.parts();
++    let scans = parts.arena.blocks.len().checked_add(parts.oil.len())?;
++    work.try_take(u32::try_from(scans).ok()?.saturating_add(3))
++        .ok()?;
++    let mut blocked = parts.arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    blocked.extend(parts.oil.iter().map(|oil| oil.cell));
++    let first = adjacent(origin, Direction::West)?;
++    let target = adjacent(first, Direction::West)?;
++    if !is_open(&parts.arena, &blocked, first) || !is_open(&parts.arena, &blocked, target) {
++        return None;
++    }
++    let target_x = Position::center(target).x;
++    if target_x >= scene.own.position.x {
++        return None;
++    }
++    let distance = scene.own.position.x.abs_diff(target_x);
++    let numerator = distance
++        .saturating_mul(u32::from(TICKS_PER_SECOND))
++        .saturating_sub(u32::from(scene.residual));
++    let speed = u32::from(scene.own.speed.units_per_second());
++    let updates = numerator.div_ceil(speed).max(1).next_multiple_of(3);
++    if updates > MAX_LONG_UPDATES {
++        return None;
++    }
++    let end_offset = u8::try_from(updates).ok()?;
++    Some((
++        target,
++        BendProgram {
++            root: Direction::West,
++            turn: Direction::West,
++            switch_offset: end_offset,
++            end_offset,
++        },
++    ))
++}
++
++pub(super) fn fully_inside(position: Position, cell: CellId) -> bool {
++    let left = i32::from(cell.column) * UNITS_PER_CELL;
++    let top = i32::from(cell.row) * UNITS_PER_CELL;
++    let right = left + UNITS_PER_CELL;
++    let bottom = top + UNITS_PER_CELL;
++    position.x - HALF_FOOTPRINT >= left
++        && position.x + HALF_FOOTPRINT <= right
++        && position.y - HALF_FOOTPRINT >= top
++        && position.y + HALF_FOOTPRINT <= bottom
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn full_footprint_requires_clearance_from_both_cell_edges() {
++        let cell = CellId::new(6, 7);
++        assert!(fully_inside(Position::center(cell), cell));
++        let touching_next_cell = Position {
++            x: (i32::from(cell.column) + 1) * UNITS_PER_CELL + HALF_FOOTPRINT,
++            y: Position::center(cell).y,
++        };
++        assert!(!fully_inside(touching_next_cell, cell));
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/aligned_west_probe.rs
+@@ -0,0 +1,370 @@
++use crate::cpu::{BombKnowledge, ManualIntent, MovementIntent, Observation, WorkBudget};
++use crate::game::geometry::position_overlaps_cell;
++use crate::game::{CellId, Direction, EntityId, Position, SeatId, Tick};
++use std::cell::RefCell;
++
++pub use super::aligned_west_types::*;
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::pair::MovementOrder;
++use super::program::{OwnProgram, RivalProgram};
++use super::rollout::BranchResult;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan, Objective, SelectionKind};
++
++const EXECUTION: Tick = Tick(9_406);
++const START: Position = Position { x: 8_704, y: 7_564 };
++const PROOF_CAP: u32 = 65_536;
++const SHORT_UPDATES: u8 = 12;
++
++#[derive(Default)]
++struct State {
++    witness: Option<Map29AlignedWestWitness>,
++    current: Option<Current>,
++}
++
++struct Current {
++    kind: AlignedWestCandidateKind,
++    program: OwnProgram,
++    origin: CellId,
++    target: Option<CellId>,
++    work_before: u32,
++    branches: Vec<AlignedWestBranchWitness>,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_map29_aligned_west_probe<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Option<Map29AlignedWestWitness>) {
++    STATE.with(|state| {
++        assert!(
++            state.borrow_mut().replace(State::default()).is_none(),
++            "aligned-west probe cannot be nested"
++        );
++    });
++    let guard = Guard;
++    let result = operation();
++    let witness = STATE.with(|state| state.borrow_mut().take().expect("active scope").witness);
++    drop(guard);
++    (result, witness)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn probe(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    original: Completed,
++    retreat: Direction,
++    goal: StrategicGoal,
++    controller_work: u32,
++) {
++    if !enabled()
++        || !anchor(observation, scene, execution_tick, goal)
++        || !matched_original(original)
++    {
++        return;
++    }
++    let origin = scene
++        .own
++        .position
++        .cell()
++        .expect("anchored position has cell");
++    let mut work = WorkBudget::new(PROOF_CAP);
++    let target = super::aligned_west_geometry::west_target(observation, scene, origin, &mut work);
++    let mut cache = ScenarioCache::default();
++    let mut terrain = TerrainCache::default();
++    let mut diagnostics = Diagnostics::default();
++    let mut candidates = vec![check(
++        AlignedWestCandidateKind::ShortComparison,
++        OwnProgram::Move(Direction::West),
++        origin,
++        None,
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        retreat,
++        goal,
++        &mut cache,
++        &mut terrain,
++        &mut work,
++        &mut diagnostics,
++    )];
++    if let Some((cell, bend)) = target {
++        candidates.push(check(
++            AlignedWestCandidateKind::ClearWestLane,
++            OwnProgram::BentMove(bend),
++            origin,
++            Some(cell),
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            retreat,
++            goal,
++            &mut cache,
++            &mut terrain,
++            &mut work,
++            &mut diagnostics,
++        ));
++    }
++    let witness = Map29AlignedWestWitness {
++        execution_tick,
++        proof_cap: PROOF_CAP,
++        charged_work: work.spent(),
++        controller_work_before: controller_work,
++        controller_work_after: controller_work,
++        original_selected: original.selected,
++        original_score: score_diagnostic(original.score),
++        derived_target_cell: target.map(|value| value.0),
++        candidates,
++    };
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let state = state.as_mut().expect("active aligned-west scope");
++        assert!(
++            state.witness.replace(witness).is_none(),
++            "anchor matched twice"
++        );
++    });
++}
++
++#[allow(clippy::too_many_arguments)]
++fn check(
++    kind: AlignedWestCandidateKind,
++    program: OwnProgram,
++    origin: CellId,
++    target: Option<CellId>,
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> AlignedWestCandidateWitness {
++    let before = work.spent();
++    begin(kind, program, origin, target, before);
++    let result = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    finish(result, work.spent())
++}
++
++pub(super) fn observe_branch(
++    rival: RivalProgram,
++    order: MovementOrder,
++    operation: impl FnOnce() -> Result<Option<BranchResult>, NoPlan>,
++) -> Result<Option<BranchResult>, NoPlan> {
++    let result = operation();
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(current) = state.as_mut().and_then(|state| state.current.as_mut()) else {
++            return;
++        };
++        current.branches.push(AlignedWestBranchWitness {
++            rival: rival_name(rival),
++            movement_order: order_name(order),
++            outcome: match result {
++                Ok(Some(branch)) => AlignedWestBranchOutcome::Completed {
++                    win: branch.win,
++                    own_committed_endpoint: branch.own_committed_endpoint,
++                    own_endpoint: branch.own_endpoint,
++                    rival_endpoint: branch.rival_endpoint,
++                },
++                Ok(None) => AlignedWestBranchOutcome::Rejected,
++                Err(error) => AlignedWestBranchOutcome::Error(error),
++            },
++        });
++    });
++    result
++}
++
++fn begin(
++    kind: AlignedWestCandidateKind,
++    program: OwnProgram,
++    origin: CellId,
++    target: Option<CellId>,
++    work_before: u32,
++) {
++    STATE.with(|state| {
++        let mut state = state.borrow_mut();
++        let current = &mut state.as_mut().expect("active scope").current;
++        assert!(current.is_none(), "candidate capture already active");
++        *current = Some(Current {
++            kind,
++            program,
++            origin,
++            target,
++            work_before,
++            branches: Vec::new(),
++        });
++    });
++}
++
++fn finish(
++    result: Result<Option<Completed>, NoPlan>,
++    work_after: u32,
++) -> AlignedWestCandidateWitness {
++    let current = STATE.with(|state| {
++        state
++            .borrow_mut()
++            .as_mut()
++            .expect("active scope")
++            .current
++            .take()
++            .expect("active candidate")
++    });
++    let completed = result.as_ref().ok().and_then(|value| *value);
++    let expected = RivalProgram::hypotheses(false).len() * 2;
++    let all = current.branches.len() == expected
++        && current
++            .branches
++            .iter()
++            .all(|branch| matches!(branch.outcome, AlignedWestBranchOutcome::Completed { .. }));
++    let endpoints = current
++        .branches
++        .iter()
++        .filter_map(|branch| match branch.outcome {
++            AlignedWestBranchOutcome::Completed {
++                own_committed_endpoint,
++                own_endpoint,
++                ..
++            } => Some((own_committed_endpoint, own_endpoint)),
++            AlignedWestBranchOutcome::Rejected | AlignedWestBranchOutcome::Error(_) => None,
++        });
++    let endpoints: Vec<_> = endpoints.collect();
++    AlignedWestCandidateWitness {
++        kind: current.kind,
++        root: Direction::West,
++        switch_offset: program_offsets(current.program).0,
++        end_offset: program_offsets(current.program).1,
++        result: result.map(|value| value.is_some()),
++        selected: completed.map(|value| value.selected),
++        score: completed.map(|value| score_diagnostic(value.score)),
++        all_branches_completed: all,
++        all_committed_endpoints_progress_west: all
++            && endpoints.iter().all(|(committed, _)| committed.x < START.x),
++        all_final_footprints_clear_origin: all
++            && endpoints
++                .iter()
++                .all(|(_, endpoint)| !position_overlaps_cell(*endpoint, current.origin)),
++        all_final_footprints_inside_target: all
++            && current.target.is_some_and(|target| {
++                endpoints.iter().all(|(_, endpoint)| {
++                    super::aligned_west_geometry::fully_inside(*endpoint, target)
++                })
++            }),
++        work_before: current.work_before,
++        work_after,
++        branches: current.branches,
++    }
++}
++
++fn anchor(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    goal: StrategicGoal,
++) -> bool {
++    let parts = observation.parts();
++    execution_tick == EXECUTION
++        && parts.tick == Tick(EXECUTION.0 - 1)
++        && parts.recipient == SeatId::Two
++        && parts.actors.len() == 2
++        && scene.own.id == EntityId(2)
++        && scene.own.position == START
++        && goal.objective == Objective::Rival
++        && goal.target.is_none()
++        && parts.flames.is_empty()
++        && parts.oil.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++}
++
++fn matched_original(original: Completed) -> bool {
++    original.proposal.intent.manual == Some(ManualIntent::Bomb)
++        && original.proposal.intent.movement == MovementIntent::Direction(Direction::East)
++        && original.selected.kind == SelectionKind::FreshTimedPlant
++        && original.selected.root == Some(Direction::East)
++        && original.selected.turn == Some(Direction::North)
++        && original.selected.manual == Some(ManualIntent::Bomb)
++        && original
++            .selected
++            .bomb
++            .is_some_and(|bomb| bomb.cell == Some(CellId::new(8, 7)) && bomb.range == Some(3))
++}
++
++const fn program_offsets(program: OwnProgram) -> (u8, u8) {
++    match program {
++        OwnProgram::Move(_) => (SHORT_UPDATES, SHORT_UPDATES),
++        OwnProgram::BentMove(bend) => (bend.switch_offset, bend.end_offset),
++        OwnProgram::Plant(_) | OwnProgram::BentPlant(_) => (0, 0),
++    }
++}
++
++pub(super) fn enabled() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++const fn rival_name(rival: RivalProgram) -> &'static str {
++    match rival {
++        RivalProgram::Continue => "continue",
++        RivalProgram::Counter => "counter",
++        RivalProgram::Stationary => "stationary",
++    }
++}
++
++const fn order_name(order: MovementOrder) -> &'static str {
++    match order {
++        MovementOrder::OwnFirst => "own-first",
++        MovementOrder::RivalFirst => "rival-first",
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    use super::*;
++
++    #[test]
++    fn scope_is_inactive_by_default_and_resets_after_unwind() {
++        assert!(!enabled());
++        let panic = catch_unwind(AssertUnwindSafe(|| {
++            with_map29_aligned_west_probe(|| panic!("expected"));
++        }));
++        assert!(panic.is_err());
++        assert!(!enabled());
++        let (_, witness) = with_map29_aligned_west_probe(|| ());
++        assert_eq!(witness, None);
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/aligned_west_types.rs
+@@ -0,0 +1,64 @@
++use crate::game::{CellId, Direction, Position, Tick};
++
++use super::{NoPlan, SelectedProgramDiagnostic};
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AlignedWestCandidateKind {
++    ShortComparison,
++    ClearWestLane,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AlignedWestBranchOutcome {
++    Completed {
++        win: bool,
++        own_committed_endpoint: Position,
++        own_endpoint: Position,
++        rival_endpoint: Position,
++    },
++    Rejected,
++    Error(NoPlan),
++}
++
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct AlignedWestBranchWitness {
++    pub rival: &'static str,
++    pub movement_order: &'static str,
++    pub outcome: AlignedWestBranchOutcome,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct AlignedWestCandidateWitness {
++    pub kind: AlignedWestCandidateKind,
++    pub root: Direction,
++    pub switch_offset: u8,
++    pub end_offset: u8,
++    pub result: Result<bool, NoPlan>,
++    pub selected: Option<SelectedProgramDiagnostic>,
++    pub score: Option<[i64; 6]>,
++    pub all_branches_completed: bool,
++    pub all_committed_endpoints_progress_west: bool,
++    pub all_final_footprints_clear_origin: bool,
++    pub all_final_footprints_inside_target: bool,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub branches: Vec<AlignedWestBranchWitness>,
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Map29AlignedWestWitness {
++    pub execution_tick: Tick,
++    pub proof_cap: u32,
++    pub charged_work: u32,
++    pub controller_work_before: u32,
++    pub controller_work_after: u32,
++    pub original_selected: SelectedProgramDiagnostic,
++    pub original_score: [i64; 6],
++    pub derived_target_cell: Option<CellId>,
++    pub candidates: Vec<AlignedWestCandidateWitness>,
++}
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -196,26 +196,28 @@
+-            let Some(result) = super::combat_turn_probe::observe_branch(rival, order, || {
+-                super::stall_candidates::observe_branch(rival, order, || {
+-                    super::pickup_provenance::observe_branch(
+-                        execution_tick,
+-                        program,
+-                        rival,
+-                        order,
+-                        observation,
+-                        || {
+-                            rollout_branch(
+-                                observation,
+-                                scene,
+-                                empty,
+-                                execution_tick,
+-                                program,
+-                                rival,
+-                                retreat,
+-                                order,
+-                                true,
+-                                goal.target,
+-                                cache,
+-                                work,
+-                                diagnostics,
+-                            )
+-                        },
+-                    )
++            let Some(result) = super::aligned_west_probe::observe_branch(rival, order, || {
++                super::combat_turn_probe::observe_branch(rival, order, || {
++                    super::stall_candidates::observe_branch(rival, order, || {
++                        super::pickup_provenance::observe_branch(
++                            execution_tick,
++                            program,
++                            rival,
++                            order,
++                            observation,
++                            || {
++                                rollout_branch(
++                                    observation,
++                                    scene,
++                                    empty,
++                                    execution_tick,
++                                    program,
++                                    rival,
++                                    retreat,
++                                    order,
++                                    true,
++                                    goal.target,
++                                    cache,
++                                    work,
++                                    diagnostics,
++                                )
++                            },
++                        )
++                    })
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -2,0 +3,3 @@
++mod aligned_west_geometry;
++mod aligned_west_probe;
++mod aligned_west_types;
+@@ -79,0 +83,2 @@
++pub use aligned_west_probe::*;
++#[doc(hidden)]
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -92,0 +93,10 @@
++        super::aligned_west_probe::probe(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            original,
++            retreat,
++            goal,
++            work.spent(),
++        );
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_aligned_west_tests.rs
+@@ -0,0 +1,130 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        AlignedWestCandidateKind, Map29AlignedWestWitness, with_map29_aligned_west_probe,
++    },
++    game::{CellId, Direction},
++};
++use serde_json::json;
++
++use super::{Captured, assert_frozen, assert_read_only, league_case, routed};
++
++const EXECUTION: u64 = 9_406;
++
++#[test]
++#[ignore = "opt-in read-only Map29 aligned West approach diagnostic"]
++fn selected_map29_aligned_west_native_probe() {
++    for seed in [101, 211] {
++        compare(seed);
++    }
++}
++
++fn compare(seed: u8) {
++    let case = league_case(seed);
++    let ((control, control_escape), control_route) = routed(case);
++    let (((trial, trial_escape), trial_route), witness) =
++        with_map29_aligned_west_probe(|| routed(case));
++    emit(seed, "CONTROL", &control, None);
++    emit(seed, "PROBE", &trial, witness.as_ref());
++    assert_frozen(&control);
++    assert_frozen(&trial);
++    assert_read_only(
++        &control,
++        &trial,
++        &control_escape,
++        &trial_escape,
++        &control_route,
++        &trial_route,
++    );
++    let proof = witness.as_ref().expect("anchored aligned West probe");
++    assert_eq!(proof.execution_tick.0, EXECUTION);
++    assert_eq!(proof.proof_cap, 65_536);
++    assert!(proof.charged_work <= proof.proof_cap);
++    assert_eq!(proof.charged_work, 11_927);
++    assert_eq!(proof.controller_work_before, 39_683);
++    assert_eq!(proof.controller_work_before, proof.controller_work_after);
++    assert_eq!(proof.original_score, [0, 0, 0, 0, 79, -6_028]);
++    assert_eq!(proof.derived_target_cell, Some(CellId::new(6, 7)));
++    let [short, clear_lane] = proof.candidates.as_slice() else {
++        panic!("one short comparison and one board-derived West route");
++    };
++    assert_eq!(short.kind, AlignedWestCandidateKind::ShortComparison);
++    assert_eq!(short.result, Ok(false));
++    assert!(!short.all_branches_completed);
++    assert_eq!(clear_lane.kind, AlignedWestCandidateKind::ClearWestLane);
++    assert_eq!(clear_lane.root, Direction::West);
++    assert_eq!(clear_lane.end_offset, 42);
++    assert_eq!(clear_lane.result, Ok(true));
++    assert_eq!(clear_lane.score, Some([0, 0, 0, 0, 153, -6_130]));
++    assert_eq!(clear_lane.work_after - clear_lane.work_before, 7_609);
++    assert_eq!(clear_lane.branches.len(), 4);
++    assert!(clear_lane.all_branches_completed && clear_lane.all_committed_endpoints_progress_west);
++    assert!(
++        clear_lane.all_final_footprints_clear_origin
++            && clear_lane.all_final_footprints_inside_target
++    );
++}
++
++fn emit(seed: u8, label: &str, captured: &Captured, proof: Option<&Map29AlignedWestWitness>) {
++    let placement = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == EXECUTION)
++        .unwrap();
++    let prior = captured
++        .native
++        .steps
++        .iter()
++        .find(|step| step.tick == EXECUTION - 1)
++        .unwrap();
++    let inputs: Vec<_> = captured
++        .native
++        .inputs
++        .iter()
++        .filter(|input| input.drained_at_tick == EXECUTION - 1)
++        .collect();
++    let commands = serde_json::to_value(&captured.commands).unwrap();
++    let command = commands
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row["observedTick"] == EXECUTION - 1);
++    println!(
++        "GRENADIERS_CPU_MAP29_ALIGNED_WEST_{label}={}",
++        json!({
++            "identity": {"map": 29, "seat": "two", "simulationSeed": seed,
++                "reference": captured.report.reference_identity},
++            "result": captured.report.round_result,
++            "runningUpdates": captured.report.running_updates,
++            "fingerprint": captured.report.physical_subset_fingerprint,
++            "proof": proof.map(|row| json!({
++                "execution": row.execution_tick.0, "proofCap": row.proof_cap,
++                "chargedWork": row.charged_work,
++                "controllerWorkBefore": row.controller_work_before,
++                "controllerWorkAfter": row.controller_work_after,
++                "originalSelected": format!("{:?}", row.original_selected),
++                "originalScore": row.original_score,
++                "target": row.derived_target_cell.map(|cell| [cell.column, cell.row]),
++                "candidates": row.candidates.iter().map(|candidate| json!({
++                    "kind": format!("{:?}", candidate.kind),
++                    "root": format!("{:?}", candidate.root),
++                    "switchOffset": candidate.switch_offset, "endOffset": candidate.end_offset,
++                    "result": format!("{:?}", candidate.result), "score": candidate.score,
++                    "selected": format!("{:?}", candidate.selected),
++                    "allBranchesCompleted": candidate.all_branches_completed,
++                    "allCommittedEndpointsProgressWest": candidate.all_committed_endpoints_progress_west,
++                    "allFinalFootprintsClearOrigin": candidate.all_final_footprints_clear_origin,
++                    "allFinalFootprintsInsideTarget": candidate.all_final_footprints_inside_target,
++                    "workBefore": candidate.work_before, "workAfter": candidate.work_after,
++                    "branches": candidate.branches.iter().map(|branch| json!({
++                        "rival": branch.rival, "order": branch.movement_order,
++                        "outcome": format!("{:?}", branch.outcome),
++                    })).collect::<Vec<_>>(),
++                })).collect::<Vec<_>>(),
++            })),
++            "checkpoint": {"before": prior, "placed": placement, "inputs": inputs, "command": command},
++            "work": {"controller": captured.report.sides[1].controller_work,
++                "queue": captured.report.queue.work},
++        })
++    );
++}
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_attack_lane_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_attack_lane_tests.rs
+@@ -14,0 +15,2 @@
++#[path = "cpu_challenger_league_map29_aligned_west_tests.rs"]
++mod aligned_west;

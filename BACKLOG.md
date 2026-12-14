@@ -109,8 +109,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     two longer demolishing plants in all four modeled branches. The
     [paid native trial](docs/history/cpu-map37-paid-frontier-plant-2026-12-14.md)
     wins the decision through ordinary ranking, clears the soft block and
-    converts the draw into a Search win. Screen the board-derived
-    straight escape with the same development cases and progress limits.
+    converts the draw into a Search win. The
+    [board-derived screen](docs/history/cpu-quiet-frontier-escape-2026-12-14.md)
+    wins the Reactive matchup earlier and loses the opposite seat
+    against Hard70, leaving the score at 57. The
+    [progress check](docs/history/cpu-quiet-frontier-escape-2026-12-14.md#preserving-positive-movement-progress)
+    defers Seat One's first plants and preserves the same outcomes.
+    Trace the Hard70 loss to the physical terminal bomb and the
+    decisions leading to it.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

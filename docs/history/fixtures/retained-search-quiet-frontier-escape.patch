@@ -1,0 +1,761 @@
+--- a/core/src/cpu/experimental/map37_paid_frontier_plant.rs
++++ b/core/src/cpu/experimental/map37_paid_frontier_plant.rs
+@@ -6 +6 @@
+-use super::evaluation::{Completed, evaluate};
++use super::evaluation::Completed;
+@@ -9,2 +9 @@
+-use super::program::OwnProgram;
+-use super::rollout::BranchResult;
++use super::quiet_frontier_escape_proof::{ProofOutcome, prove};
+@@ -61 +59,0 @@
+-    active: Option<Map37PaidFrontierPlantWitness>,
+@@ -156,2 +154 @@
+-    STATE.with(|state| state.borrow_mut().active = Some(witness));
+-    let result = evaluate(
++    let (selected, proof) = prove(
+@@ -162 +159 @@
+-        OwnProgram::BentPlant(candidate),
++        candidate,
+@@ -164,0 +162 @@
++        original,
+@@ -170 +167,0 @@
+-    let mut witness = STATE.with(|state| state.borrow_mut().active.take().expect("paid attempt"));
+@@ -172,15 +169,8 @@
+-    let selected = match result {
+-        Ok(Some(candidate)) => qualify(candidate, original, &mut witness, diagnostics),
+-        Ok(None) => {
+-            witness.outcome = Map37PaidFrontierPlantOutcome::Rejected;
+-            original
+-        }
+-        Err(NoPlan::WorkExhausted) => {
+-            witness.outcome = Map37PaidFrontierPlantOutcome::WorkExhausted;
+-            original
+-        }
+-        Err(_) => {
+-            witness.outcome = Map37PaidFrontierPlantOutcome::Unsupported;
+-            original
+-        }
+-    };
++    witness.completed_branches = proof.completed_branches;
++    witness.minimum_demolition = proof.minimum_demolition;
++    witness.continuation_bound = proof.continuation_bound;
++    witness.candidate_score = proof
++        .candidate
++        .map(|candidate| score_diagnostic(candidate.score));
++    witness.candidate_selected = proof.candidate.map(|candidate| candidate.selected);
++    witness.outcome = map_outcome(proof.outcome);
+@@ -211,21 +201,10 @@
+-fn qualify(
+-    candidate: Completed,
+-    original: Completed,
+-    witness: &mut Map37PaidFrontierPlantWitness,
+-    diagnostics: &mut Diagnostics,
+-) -> Completed {
+-    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
+-    witness.candidate_score = Some(score_diagnostic(candidate.score));
+-    witness.candidate_selected = Some(candidate.selected);
+-    witness.continuation_bound = candidate.continuation.is_some();
+-    if witness.completed_branches != 4 {
+-        witness.outcome = Map37PaidFrontierPlantOutcome::IncompleteBranches;
+-    } else if witness.minimum_demolition.is_none_or(|value| value == 0) {
+-        witness.outcome = Map37PaidFrontierPlantOutcome::NonProductive;
+-    } else if !witness.continuation_bound {
+-        witness.outcome = Map37PaidFrontierPlantOutcome::NoContinuation;
+-    } else if candidate.score <= original.score {
+-        witness.outcome = Map37PaidFrontierPlantOutcome::NotBetter;
+-    } else {
+-        witness.outcome = Map37PaidFrontierPlantOutcome::Selected;
+-        return candidate;
++const fn map_outcome(outcome: ProofOutcome) -> Map37PaidFrontierPlantOutcome {
++    match outcome {
++        ProofOutcome::Selected => Map37PaidFrontierPlantOutcome::Selected,
++        ProofOutcome::Rejected => Map37PaidFrontierPlantOutcome::Rejected,
++        ProofOutcome::WorkExhausted => Map37PaidFrontierPlantOutcome::WorkExhausted,
++        ProofOutcome::Unsupported => Map37PaidFrontierPlantOutcome::Unsupported,
++        ProofOutcome::IncompleteBranches => Map37PaidFrontierPlantOutcome::IncompleteBranches,
++        ProofOutcome::NonProductive => Map37PaidFrontierPlantOutcome::NonProductive,
++        ProofOutcome::NoContinuation => Map37PaidFrontierPlantOutcome::NoContinuation,
++        ProofOutcome::NotBetter => Map37PaidFrontierPlantOutcome::NotBetter,
+@@ -233,19 +211,0 @@
+-    original
+-}
+-
+-pub(super) fn finish_branch(result: &Result<Option<BranchResult>, NoPlan>) {
+-    let Ok(Some(branch)) = result else {
+-        return;
+-    };
+-    STATE.with(|state| {
+-        if let Some(witness) = state.borrow_mut().active.as_mut() {
+-            witness.completed_branches += 1;
+-            witness.minimum_demolition = Some(
+-                witness
+-                    .minimum_demolition
+-                    .map_or(branch.own_demolition, |value| {
+-                        value.min(branch.own_demolition)
+-                    }),
+-            );
+-        }
+-    });
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -56,0 +57,3 @@
++mod quiet_frontier_escape_development;
++mod quiet_frontier_escape_geometry;
++mod quiet_frontier_escape_proof;
+@@ -172,0 +176,5 @@
++};
++#[doc(hidden)]
++pub use quiet_frontier_escape_development::{
++    QuietFrontierEscapeDevelopmentSummary, QuietFrontierEscapeDevelopmentWitness,
++    QuietFrontierEscapeOutcome, with_quiet_frontier_escape_development,
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -104,0 +105,13 @@
++    best = super::quiet_frontier_escape_development::replace_if_better(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        retreat,
++        goal,
++        best,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
+--- /dev/null
++++ b/core/src/cpu/experimental/quiet_frontier_escape_development.rs
+@@ -0,0 +1,222 @@
++use std::cell::{Cell, RefCell};
++
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::{Direction, Position, Tick};
++
++use super::evaluation::Completed;
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::quiet_frontier_escape_proof::{ProofOutcome, prove};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, NoPlan, Objective, SelectedProgramDiagnostic};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum QuietFrontierEscapeOutcome {
++    Selected,
++    NoBoardCandidate,
++    Rejected,
++    WorkExhausted,
++    Unsupported,
++    IncompleteBranches,
++    NonProductive,
++    NoContinuation,
++    NotBetter,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct QuietFrontierEscapeDevelopmentWitness {
++    pub execution_tick: Tick,
++    pub direction: Direction,
++    pub duration: u8,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub ordinary_score: [i64; 6],
++    pub candidate_score: Option<[i64; 6]>,
++    pub completed_branches: usize,
++    pub minimum_demolition: Option<u16>,
++    pub continuation_bound: bool,
++    pub ordinary_selected: SelectedProgramDiagnostic,
++    pub candidate_selected: Option<SelectedProgramDiagnostic>,
++    pub outcome: QuietFrontierEscapeOutcome,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct QuietFrontierEscapeDevelopmentSummary {
++    pub eligible: u64,
++    pub attempted: u64,
++    pub selected: u64,
++    pub work_spent: u64,
++    pub work_exhausted: u64,
++    pub first: Option<QuietFrontierEscapeDevelopmentWitness>,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static SUMMARY: RefCell<QuietFrontierEscapeDevelopmentSummary> =
++        RefCell::new(QuietFrontierEscapeDevelopmentSummary::default());
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++        SUMMARY.with(|summary| {
++            *summary.borrow_mut() = QuietFrontierEscapeDevelopmentSummary::default()
++        });
++    }
++}
++
++pub fn with_quiet_frontier_escape_development<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFrontierEscapeDevelopmentSummary) {
++    ENABLED.with(|enabled| {
++        assert!(
++            !enabled.replace(true),
++            "quiet frontier escape development cannot nest"
++        );
++    });
++    SUMMARY
++        .with(|summary| *summary.borrow_mut() = QuietFrontierEscapeDevelopmentSummary::default());
++    let guard = Guard;
++    let result = operation();
++    let summary = SUMMARY.with(|summary| *summary.borrow());
++    drop(guard);
++    (result, summary)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn replace_if_better(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    retreat: Direction,
++    goal: StrategicGoal,
++    original: Option<Completed>,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<Completed> {
++    let Some(original) = original else {
++        return None;
++    };
++    if !base_eligible(observation, scene, goal, original) {
++        return Some(original);
++    }
++    let before = work.spent();
++    let generated = super::quiet_frontier_escape_geometry::candidate(observation, scene, work);
++    let (direction, candidate) = match generated {
++        Ok(Some(candidate)) => candidate,
++        Ok(None) => {
++            add_work(before, *work);
++            return Some(original);
++        }
++        Err(NoPlan::WorkExhausted) => {
++            add_work(before, *work);
++            SUMMARY.with(|summary| {
++                let mut summary = summary.borrow_mut();
++                summary.work_exhausted = summary.work_exhausted.saturating_add(1);
++            });
++            return Some(original);
++        }
++        Err(_) => {
++            add_work(before, *work);
++            return Some(original);
++        }
++    };
++    SUMMARY.with(|summary| {
++        let mut summary = summary.borrow_mut();
++        summary.eligible = summary.eligible.saturating_add(1);
++        summary.attempted = summary.attempted.saturating_add(1);
++    });
++    let (selected, proof) = prove(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        candidate,
++        retreat,
++        goal,
++        original,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let outcome = map_outcome(proof.outcome);
++    let witness = QuietFrontierEscapeDevelopmentWitness {
++        execution_tick,
++        direction,
++        duration: candidate.end_offset,
++        work_before: before,
++        work_after: work.spent(),
++        ordinary_score: score_diagnostic(original.score),
++        candidate_score: proof
++            .candidate
++            .map(|completed| score_diagnostic(completed.score)),
++        completed_branches: proof.completed_branches,
++        minimum_demolition: proof.minimum_demolition,
++        continuation_bound: proof.continuation_bound,
++        ordinary_selected: original.selected,
++        candidate_selected: proof.candidate.map(|completed| completed.selected),
++        outcome,
++    };
++    SUMMARY.with(|summary| {
++        let mut summary = summary.borrow_mut();
++        summary.work_spent = summary
++            .work_spent
++            .saturating_add(u64::from(work.spent().saturating_sub(before)));
++        summary.work_exhausted = summary
++            .work_exhausted
++            .saturating_add(u64::from(proof.outcome == ProofOutcome::WorkExhausted));
++        summary.selected = summary
++            .selected
++            .saturating_add(u64::from(outcome == QuietFrontierEscapeOutcome::Selected));
++        if summary.first.is_none() {
++            summary.first = Some(witness);
++        }
++    });
++    Some(selected)
++}
++
++fn base_eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    goal: StrategicGoal,
++    original: Completed,
++) -> bool {
++    ENABLED.with(Cell::get)
++        && original.proposal.intent.manual.is_none()
++        && goal.objective == Objective::Frontier
++        && goal.target.and_then(Position::cell) == scene.own.position.cell()
++        && scene.own.live_bomb_count == 0
++        && scene.own.live_bomb_count < scene.own.bomb_capacity
++        && !scene.observed_owned_bomb
++        && matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && observation.parts().flames.is_empty()
++}
++
++fn add_work(before: u32, work: WorkBudget) {
++    SUMMARY.with(|summary| {
++        let mut summary = summary.borrow_mut();
++        summary.work_spent = summary
++            .work_spent
++            .saturating_add(u64::from(work.spent().saturating_sub(before)));
++    });
++}
++
++const fn map_outcome(outcome: ProofOutcome) -> QuietFrontierEscapeOutcome {
++    match outcome {
++        ProofOutcome::Selected => QuietFrontierEscapeOutcome::Selected,
++        ProofOutcome::Rejected => QuietFrontierEscapeOutcome::Rejected,
++        ProofOutcome::WorkExhausted => QuietFrontierEscapeOutcome::WorkExhausted,
++        ProofOutcome::Unsupported => QuietFrontierEscapeOutcome::Unsupported,
++        ProofOutcome::IncompleteBranches => QuietFrontierEscapeOutcome::IncompleteBranches,
++        ProofOutcome::NonProductive => QuietFrontierEscapeOutcome::NonProductive,
++        ProofOutcome::NoContinuation => QuietFrontierEscapeOutcome::NoContinuation,
++        ProofOutcome::NotBetter => QuietFrontierEscapeOutcome::NotBetter,
++    }
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/quiet_frontier_escape_geometry.rs
+@@ -0,0 +1,144 @@
++use std::collections::BTreeSet;
++
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{CellId, Direction, Position, Terrain};
++
++use super::NoPlan;
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++
++pub(super) fn candidate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Result<Option<(Direction, BendProgram)>, NoPlan> {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return Err(NoPlan::UnsupportedScene);
++    };
++    charge(
++        work,
++        observation.parts().arena.blocks.len() + observation.parts().oil.len() + bombs.len() + 4,
++    )?;
++    let blocks = observation
++        .parts()
++        .arena
++        .blocks
++        .iter()
++        .copied()
++        .collect::<BTreeSet<_>>();
++    let occupied = observation
++        .parts()
++        .oil
++        .iter()
++        .map(|oil| oil.cell)
++        .chain(bombs.iter().map(|bomb| bomb.cell))
++        .collect::<BTreeSet<_>>();
++    let origin = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
++    let exits = directions()
++        .into_iter()
++        .filter(|direction| {
++            adjacent(origin, *direction)
++                .is_some_and(|cell| open(observation, &blocks, &occupied, cell))
++        })
++        .collect::<Vec<_>>();
++    let [direction] = exits.as_slice() else {
++        return Ok(None);
++    };
++    let has_soft = directions().into_iter().any(|other| {
++        other != *direction && adjacent(origin, other).is_some_and(|cell| blocks.contains(&cell))
++    });
++    if !has_soft {
++        return Ok(None);
++    }
++    let mut target = origin;
++    for _ in 0..=scene.own.bomb_range {
++        charge(work, 1)?;
++        let Some(next) = adjacent(target, *direction) else {
++            return Ok(None);
++        };
++        if !open(observation, &blocks, &occupied, next) {
++            return Ok(None);
++        }
++        target = next;
++    }
++    let duration = duration(scene, *direction, Position::center(target))?;
++    Ok(Some((
++        *direction,
++        BendProgram {
++            root: *direction,
++            turn: *direction,
++            switch_offset: duration,
++            end_offset: duration,
++        },
++    )))
++}
++
++fn duration(scene: &TacticalScene, direction: Direction, target: Position) -> Result<u8, NoPlan> {
++    let distance = match direction {
++        Direction::North | Direction::South => scene.own.position.y.abs_diff(target.y),
++        Direction::East | Direction::West => scene.own.position.x.abs_diff(target.x),
++    };
++    let required = distance
++        .checked_mul(u32::from(TICKS_PER_SECOND))
++        .ok_or(NoPlan::UnsupportedScene)?;
++    let updates = required
++        .saturating_sub(u32::from(scene.residual))
++        .div_ceil(u32::from(scene.own.speed.units_per_second()))
++        .next_multiple_of(3);
++    u8::try_from(updates)
++        .ok()
++        .filter(|updates| (1..=180).contains(updates))
++        .ok_or(NoPlan::UnsupportedScene)
++}
++
++fn open(
++    observation: &Observation,
++    blocks: &BTreeSet<CellId>,
++    occupied: &BTreeSet<CellId>,
++    cell: CellId,
++) -> bool {
++    observation
++        .parts()
++        .arena
++        .index(cell)
++        .and_then(|index| observation.parts().arena.terrain.get(index))
++        == Some(&Terrain::Floor)
++        && !blocks.contains(&cell)
++        && !occupied.contains(&cell)
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    match direction {
++        Direction::North => cell
++            .row
++            .checked_sub(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::East => cell
++            .column
++            .checked_add(1)
++            .map(|column| CellId::new(column, cell.row)),
++        Direction::South => cell
++            .row
++            .checked_add(1)
++            .map(|row| CellId::new(cell.column, row)),
++        Direction::West => cell
++            .column
++            .checked_sub(1)
++            .map(|column| CellId::new(column, cell.row)),
++    }
++}
++
++const fn directions() -> [Direction; 4] {
++    [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++}
++
++fn charge(work: &mut WorkBudget, units: usize) -> Result<(), NoPlan> {
++    work.try_take(u32::try_from(units).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)
++}
+--- /dev/null
++++ b/core/src/cpu/experimental/quiet_frontier_escape_proof.rs
+@@ -0,0 +1,137 @@
++use std::cell::RefCell;
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{Direction, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{BendProgram, OwnProgram};
++use super::rollout::BranchResult;
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::{Diagnostics, NoPlan};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum ProofOutcome {
++    Selected,
++    Rejected,
++    WorkExhausted,
++    Unsupported,
++    IncompleteBranches,
++    NonProductive,
++    NoContinuation,
++    NotBetter,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Proof {
++    pub(super) outcome: ProofOutcome,
++    pub(super) completed_branches: usize,
++    pub(super) minimum_demolition: Option<u16>,
++    pub(super) continuation_bound: bool,
++    pub(super) candidate: Option<Completed>,
++}
++
++#[derive(Default)]
++struct Branches {
++    completed: usize,
++    minimum_demolition: Option<u16>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Branches>> = const { RefCell::new(None) };
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn prove(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &crate::cpu::forecast::scenario::ScenarioForecast,
++    execution_tick: Tick,
++    candidate: BendProgram,
++    retreat: Direction,
++    goal: StrategicGoal,
++    original: Completed,
++    cache: &mut ScenarioCache,
++    terrain: &mut TerrainCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> (Completed, Proof) {
++    ACTIVE.with(|active| {
++        assert!(
++            active.borrow().is_none(),
++            "quiet frontier proof cannot nest"
++        );
++        *active.borrow_mut() = Some(Branches::default());
++    });
++    let result = evaluate(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        OwnProgram::BentPlant(candidate),
++        retreat,
++        goal,
++        cache,
++        terrain,
++        work,
++        diagnostics,
++    );
++    let branches = ACTIVE.with(|active| active.borrow_mut().take().expect("active proof"));
++    let mut proof = Proof {
++        outcome: ProofOutcome::Rejected,
++        completed_branches: branches.completed,
++        minimum_demolition: branches.minimum_demolition,
++        continuation_bound: false,
++        candidate: None,
++    };
++    let candidate = match result {
++        Ok(Some(candidate)) => candidate,
++        other => {
++            proof.outcome = match other {
++                Err(NoPlan::WorkExhausted) => ProofOutcome::WorkExhausted,
++                Err(_) => ProofOutcome::Unsupported,
++                Ok(None) => ProofOutcome::Rejected,
++                Ok(Some(_)) => unreachable!(),
++            };
++            return (original, proof);
++        }
++    };
++    diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++    proof.continuation_bound = candidate.continuation.is_some();
++    proof.candidate = Some(candidate);
++    proof.outcome = if proof.completed_branches != 4 {
++        ProofOutcome::IncompleteBranches
++    } else if proof.minimum_demolition.is_none_or(|value| value == 0) {
++        ProofOutcome::NonProductive
++    } else if !proof.continuation_bound {
++        ProofOutcome::NoContinuation
++    } else if candidate.score <= original.score {
++        ProofOutcome::NotBetter
++    } else {
++        ProofOutcome::Selected
++    };
++    if proof.outcome == ProofOutcome::Selected {
++        (candidate, proof)
++    } else {
++        (original, proof)
++    }
++}
++
++pub(super) fn finish_branch(result: &Result<Option<BranchResult>, NoPlan>) {
++    let Ok(Some(branch)) = result else {
++        return;
++    };
++    ACTIVE.with(|active| {
++        if let Some(active) = active.borrow_mut().as_mut() {
++            active.completed += 1;
++            active.minimum_demolition = Some(
++                active
++                    .minimum_demolition
++                    .map_or(branch.own_demolition, |value| {
++                        value.min(branch.own_demolition)
++                    }),
++            );
++        }
++    });
++}
+--- a/core/src/cpu/experimental/stall_candidates.rs
++++ b/core/src/cpu/experimental/stall_candidates.rs
+@@ -299 +299 @@
+-    super::map37_paid_frontier_plant::finish_branch(result);
++    super::quiet_frontier_escape_proof::finish_branch(result);
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_corridor_escape_screen_development.rs
+@@ -4,0 +5 @@
++    with_quiet_frontier_escape_development,
+@@ -9 +10 @@
+-    LEAGUE_UPDATE_CAP, LeagueReport, move_progress_development_tests, run,
++    LEAGUE_UPDATE_CAP, LeagueCase, LeagueReport, move_progress_development_tests, run,
+@@ -61,0 +63,19 @@
++
++macro_rules! quiet_frontier_map_test {
++    ($name:ident, $map:literal) => {
++        #[test]
++        #[ignore = "opt-in quiet frontier escape 96-case development shard"]
++        fn $name() {
++            quiet_frontier_map($map);
++        }
++    };
++}
++
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map11, 11);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map17, 17);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map23, 23);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map29, 29);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map31, 31);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map37, 37);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map41, 41);
++quiet_frontier_map_test!(selected_quiet_frontier_escape_development_map43, 43);
+@@ -85,7 +105,40 @@
+-        let ((((result, route), junction), escape), risk) =
+-            with_early_lethal_rival_turn_plant_guard(|| {
+-                with_no_side_exit_straight_plant_escape(|| {
+-                    with_junction_recovery(|| {
+-                        with_breach_advance(BreachAdvanceArm::QualifiedOpening, || {
+-                            with_strongest(|| run(case, LEAGUE_UPDATE_CAP)).0
+-                        })
++        let captured = capture_combined(case);
++        println!(
++            "GRENADIERS_CPU_COMBINED_ESCAPE_GUARD_DEVELOPMENT={}",
++            combined_report(&captured)
++        );
++        assert_combined_ordinary(&captured);
++        assert_restored_draws(&captured.base.report);
++    });
++}
++
++fn quiet_frontier_map(arena_seed: u8) {
++    move_progress_development_tests::run_map(arena_seed, |case| {
++        let (captured, frontier) =
++            with_quiet_frontier_escape_development(|| capture_combined(case));
++        let mut report = combined_report(&captured);
++        report["quietFrontier"] = json!({
++            "eligible": frontier.eligible,
++            "attempted": frontier.attempted,
++            "selected": frontier.selected,
++            "work": frontier.work_spent,
++            "exhausted": frontier.work_exhausted,
++            "first": frontier.first.map(|row| format!("{row:?}")),
++        });
++        println!("GRENADIERS_CPU_QUIET_FRONTIER_ESCAPE_DEVELOPMENT={report}");
++        assert_combined_ordinary(&captured);
++        let base_report = &captured.base.report;
++        let focal = usize::from(base_report.focal_seat == "two");
++        assert!(frontier.work_spent <= base_report.sides[focal].controller_work.unwrap());
++        assert!(frontier.selected <= frontier.attempted);
++        assert!(frontier.attempted <= frontier.eligible);
++    });
++}
++
++fn capture_combined(case: LeagueCase) -> CombinedCaptured {
++    let ((((result, route), junction), escape), risk) =
++        with_early_lethal_rival_turn_plant_guard(|| {
++            with_no_side_exit_straight_plant_escape(|| {
++                with_junction_recovery(|| {
++                    with_breach_advance(BreachAdvanceArm::QualifiedOpening, || {
++                        with_strongest(|| run(case, LEAGUE_UPDATE_CAP)).0
+@@ -94,13 +147,11 @@
+-            });
+-        let captured = CombinedCaptured {
+-            base: Captured {
+-                report: result.expect("fixed combined escape-guard development replay"),
+-                route,
+-                junction,
+-                escape,
+-            },
+-            risk,
+-        };
+-        emit_combined(&captured);
+-        assert_combined_ordinary(&captured);
+-    });
++            })
++        });
++    CombinedCaptured {
++        base: Captured {
++            report: result.expect("fixed combined escape-guard development replay"),
++            route,
++            junction,
++            escape,
++        },
++        risk,
++    }
+@@ -146,0 +198,3 @@
++}
++
++fn assert_restored_draws(report: &LeagueReport) {
+@@ -197 +251 @@
+-fn emit_combined(captured: &CombinedCaptured) {
++fn combined_report(captured: &CombinedCaptured) -> serde_json::Value {
+@@ -201,3 +255 @@
+-    println!(
+-        "GRENADIERS_CPU_COMBINED_ESCAPE_GUARD_DEVELOPMENT={}",
+-        json!({
++    json!({
+@@ -235,3 +287,2 @@
+-        })
+-    );
+-}
++    })
++}

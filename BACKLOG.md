@@ -133,8 +133,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     retained escape's safety window. The [full-fuse probe](docs/history/cpu-map37-future-fuse-2026-12-14.md)
     rejects the existing route and completes a South–West recovery
     under the visible hazard model. The [paid native recovery](docs/history/cpu-map37-future-fuse-native-2026-12-14.md)
-    survives the decisive blast and draws on both seed labels. Screen a
-    board-derived recovery trigger against the 96 development cases.
+    survives the decisive blast and draws on both seed labels. The
+    [structural fuse screen](docs/history/cpu-future-fuse-guard-2026-12-14.md)
+    reproduces both draws and loses the Map 23 Seat Two Reactive matchup.
+    The aggregate score stays at 57. Trace the new loss before narrowing
+    the guard.
     The [map-17 corridor audit](docs/history/cpu-map17-frontier-cycle-2026-12-13.md)
     finds repeated plants that win the final approach score with zero modeled demolition.
     The [native lane witness](docs/history/cpu-map17-frontier-lane-2026-12-13.md)

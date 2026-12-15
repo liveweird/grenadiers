@@ -1,0 +1,508 @@
+diff --git a/core/src/cpu/forecast/evolution.rs b/core/src/cpu/forecast/evolution.rs
+index 7835f6b2..24bb6449 100644
+--- a/core/src/cpu/forecast/evolution.rs
++++ b/core/src/cpu/forecast/evolution.rs
+@@ -142,11 +142,18 @@ impl ForecastEvolution {
+
+     #[must_use]
+     pub fn matches_scene(&self, basis: &Observation, current: &Observation) -> bool {
+-        self.header_matches(basis, current)
+-            && self.blocks_match(basis, current)
+-            && self.bombs_match(basis, current, None)
+-            && self.oil_matches(basis, current)
+-            && self.flames_match(basis, current)
++        let header = self.header_matches(basis, current);
++        let blocks = self.blocks_match(basis, current);
++        let bombs = self.bombs_match(basis, current, None);
++        let oil = self.oil_matches(basis, current);
++        let flames = self.flames_match(basis, current);
++        if basis.parts().recipient == crate::game::SeatId::Two && basis.parts().tick == Tick(300) {
++            eprintln!(
++                "MAP11_EVOLUTION current={:?} header={header} blocks={blocks} bombs={bombs} oil={oil} flames={flames}",
++                current.parts().tick,
++            );
++        }
++        header && blocks && bombs && oil && flames
+     }
+
+     pub(crate) fn matches_scene_with_hypothetical(
+diff --git a/core/src/cpu/survival/reactive_execution.rs b/core/src/cpu/survival/reactive_execution.rs
+index b05ba049..b9b3065a 100644
+--- a/core/src/cpu/survival/reactive_execution.rs
++++ b/core/src/cpu/survival/reactive_execution.rs
+@@ -59,17 +59,48 @@ impl CommittedRoute {
+         }
+         let route = plant.route().clone();
+         let mut work = WorkBudget::new(super::reactive_plant::REACTIVE_GUARD_ALLOWANCE);
+-        if !assumptions.matches(current, &mut work)
+-            || plant.reactive_scene_candidate(&basis, current, PlantPresence::Awaiting, &mut work)
+-                != Some(PlantPresence::Awaiting)
+-            || !plant_actor_compatible_charged(
+-                &basis,
+-                current,
+-                &plant,
+-                PlantPresence::Awaiting,
+-                &mut work,
+-            )
+-        {
++        let trace_map11 =
++            basis.parts().recipient == crate::game::SeatId::Two && basis.parts().tick == Tick(300);
++        let assumptions_match = assumptions.matches(current, &mut work);
++        if trace_map11 {
++            eprintln!(
++                "MAP11_REACTIVE assumptions={assumptions_match} current={:?} work={} basis_bombs={:?} current_bombs={:?}",
++                current.parts().tick,
++                work.spent(),
++                basis.parts().bombs,
++                current.parts().bombs,
++            );
++        }
++        if !assumptions_match {
++            return Err(PolicyError::InvalidObservation);
++        }
++        let scene =
++            plant.reactive_scene_candidate(&basis, current, PlantPresence::Awaiting, &mut work);
++        if trace_map11 {
++            eprintln!(
++                "MAP11_REACTIVE scene={scene:?} current={:?} work={}",
++                current.parts().tick,
++                work.spent(),
++            );
++        }
++        if scene != Some(PlantPresence::Awaiting) {
++            return Err(PolicyError::InvalidObservation);
++        }
++        let actor_compatible = plant_actor_compatible_charged(
++            &basis,
++            current,
++            &plant,
++            PlantPresence::Awaiting,
++            &mut work,
++        );
++        if trace_map11 {
++            eprintln!(
++                "MAP11_REACTIVE actor={actor_compatible} current={:?} work={}",
++                current.parts().tick,
++                work.spent(),
++            );
++        }
++        if !actor_compatible {
+             return Err(PolicyError::InvalidObservation);
+         }
+         let mut admitted = Self::admit_inner(
+diff --git a/server/src/game/rooms/cpu/controller_admission.rs b/server/src/game/rooms/cpu/controller_admission.rs
+index 6eb8d128..9df85293 100644
+--- a/server/src/game/rooms/cpu/controller_admission.rs
++++ b/server/src/game/rooms/cpu/controller_admission.rs
+@@ -127,9 +127,24 @@ impl CpuController {
+             .and_then(ExecutionCertificate::manual_execution_tick)
+             .and_then(|execution| execution.0.checked_sub(1))
+             .map(Tick);
++        if self.cpu_seat == grenadiers_core::game::SeatId::Two
++            && (300..=310).contains(&current_tick.0)
++        {
++            eprintln!(
++                "MAP11_POLL current={current_tick:?} manual_admission={manual_admission:?} age={age} plan={:?}",
++                plan.control.intent,
++            );
++        }
+         if let Some(admission) = manual_admission {
+             match current_tick.cmp(&admission) {
+-                std::cmp::Ordering::Less => return None,
++                std::cmp::Ordering::Less => {
++                    if self.cpu_seat == grenadiers_core::game::SeatId::Two {
++                        eprintln!(
++                            "MAP11_POLL deferred current={current_tick:?} admission={admission:?}"
++                        );
++                    }
++                    return None;
++                }
+                 std::cmp::Ordering::Greater => {
+                     self.cancel();
+                     return self.reject(AdmissionRejection::MissedManualTick);
+@@ -153,7 +168,17 @@ impl CpuController {
+         if defer_rules_ten_pulse {
+             return None;
+         }
+-        self.admit_completed(current_tick, command_epoch)
++        let accepted = self.admit_completed(current_tick, command_epoch);
++        if self.cpu_seat == grenadiers_core::game::SeatId::Two
++            && (300..=310).contains(&current_tick.0)
++        {
++            eprintln!(
++                "MAP11_POLL completed current={current_tick:?} accepted={} trace={:?}",
++                accepted.is_some(),
++                self.admission_trace,
++            );
++        }
++        accepted
+     }
+
+     fn admit_completed(&mut self, current_tick: Tick, command_epoch: u64) -> Option<AcceptedPlan> {
+@@ -317,7 +342,16 @@ impl CpuController {
+                 )
+             } {
+                 Ok(route) => Some(route),
+-                Err(_) => return self.reject(AdmissionRejection::Route),
++                Err(error) => {
++                    if self.cpu_seat == grenadiers_core::game::SeatId::Two
++                        && (300..=310).contains(&current_tick.0)
++                    {
++                        eprintln!(
++                            "MAP11_ROUTE_REJECT current={current_tick:?} reactive={reactive_plant} error={error:?}"
++                        );
++                    }
++                    return self.reject(AdmissionRejection::Route);
++                }
+             },
+             None => None,
+         };
+diff --git a/server/src/game/rooms/roster_owner/driver/cpu.rs b/server/src/game/rooms/roster_owner/driver/cpu.rs
+index 8a79ed02..5d60e902 100644
+--- a/server/src/game/rooms/roster_owner/driver/cpu.rs
++++ b/server/src/game/rooms/roster_owner/driver/cpu.rs
+@@ -225,15 +225,29 @@ impl Driver {
+             return Ok(None);
+         };
+         let seat = self.cpus[index].seat();
+-        let Some(id) = self.next_cpu_service_manual_action(seat) else {
++        let next = self.next_cpu_service_manual_action(seat);
++        if seat == SeatId::Two && (300..=310).contains(&self.runtime.lifecycle().tick().0) {
++            eprintln!(
++                "MAP11_MANUAL tick={:?} manual={manual:?} next={next:?}",
++                self.runtime.lifecycle().tick(),
++            );
++        }
++        let Some(id) = next else {
+             return Ok(None);
+         };
+         let action = match manual {
+             ManualIntent::Bomb => RosterAction::Bomb(id),
+             ManualIntent::Equipment => RosterAction::Equipment(id),
+         };
+-        match self.submit_cpu_service_output(seat, self.runtime.lifecycle().round_attempt(), action)
+-        {
++        let result =
++            self.submit_cpu_service_output(seat, self.runtime.lifecycle().round_attempt(), action);
++        if seat == SeatId::Two && (300..=310).contains(&self.runtime.lifecycle().tick().0) {
++            eprintln!(
++                "MAP11_MANUAL_RESULT tick={:?} result={result:?}",
++                self.runtime.lifecycle().tick(),
++            );
++        }
++        match result {
+             Ok(_) => Ok(Some(manual)),
+             Err(error) if fatal(error) => Err(error),
+             Err(_) => Ok(None),
+diff --git a/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs b/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
+new file mode 100644
+index 00000000..18e5166b
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
+@@ -0,0 +1,232 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{ManualIntent, ObservedActor, policy::StrategicIntent},
++    game::{SeatId, Tick},
++    room::BoardSize,
++};
++
++use super::{
++    super::{
++        cpu::{CpuPlanner, PlannedResultWitness, PumpReport},
++        roster_runtime::{EvaluationOperation, RosterAction},
++    },
++    hard72_stopped_corridor_tests::{assert_round, capture, case},
++    live_cpu_evaluation::{FULL_ROUND_CAP, run_v74_for_board},
++    live_cpu_evaluation_types::{EpisodeEvidence, ReferenceScript},
++};
++
++const MARKER: &str = "GRENADIERS_HARD74_MAP11_OPENING=";
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Arm {
++    FixedIdle,
++    BombRetreat,
++}
++
++#[allow(dead_code)]
++#[derive(Debug)]
++struct BasisEvidence {
++    class: &'static str,
++    tick: Tick,
++    settled_stop_tick: Tick,
++    actor: String,
++    opponents: String,
++    bombs: String,
++    incoming: Option<StrategicIntent>,
++    outgoing: Option<StrategicIntent>,
++    actual_plan: String,
++    actual_has_contact: bool,
++    actual_work: u32,
++}
++
++#[derive(Debug)]
++struct Active {
++    arm: Arm,
++    opening: Option<BasisEvidence>,
++    actual_plant: Option<BasisEvidence>,
++    early: Vec<String>,
++}
++
++thread_local! {
++    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
++}
++
++pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
++    if ACTIVE.with(|active| active.borrow().is_some()) {
++        planner.pump_for_test_witnessing(usize::MAX, observe_plan)
++    } else {
++        planner.pump_for_test(usize::MAX)
++    }
++}
++
++fn observe_plan(witness: PlannedResultWitness<'_>) {
++    let parts = witness.basis.observation.parts();
++    if parts.recipient != SeatId::Two || witness.plan.is_none() {
++        return;
++    }
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let state = active.as_mut().expect("active Map 11 audit");
++        if state.opening.is_none() {
++            state.opening = Some(snapshot("first-worker-basis", &witness));
++        }
++        let plan = witness.plan.expect("checked plan");
++        if parts.tick.0 <= 240 {
++            state.early.push(format!(
++                "tick={:?} settled={:?} intent={:?} hold={} work={} contact={} outgoing={:?} bombs={:?}",
++                parts.tick,
++                witness.basis.settled_stop_tick,
++                plan.control.intent,
++                plan.control.hold_ticks,
++                witness.work_spent,
++                witness.has_contact,
++                plan.control.next_memory.strategic_intent(),
++                parts.bombs,
++            ));
++        }
++        if state.actual_plant.is_none()
++            && plan.execution.as_ref().is_some_and(|execution| {
++                execution.manual_intent() == Some(ManualIntent::Bomb)
++            })
++        {
++            state.actual_plant = Some(snapshot("actual-plant", &witness));
++        }
++        let _ = state.arm;
++    });
++}
++
++fn snapshot(class: &'static str, witness: &PlannedResultWitness<'_>) -> BasisEvidence {
++    let observation = witness.basis.observation;
++    let parts = observation.parts();
++    let actor = parts
++        .actors
++        .iter()
++        .find(|actor| matches!(actor, ObservedActor::Visible(actor) if actor.seat == SeatId::Two));
++    let opponents = parts
++        .actors
++        .iter()
++        .filter(
++            |actor| !matches!(actor, ObservedActor::Visible(actor) if actor.seat == SeatId::Two),
++        )
++        .collect::<Vec<_>>();
++    let plan = witness.plan.expect("checked plan");
++    let execution = plan.execution.as_ref();
++    BasisEvidence {
++        class,
++        tick: parts.tick,
++        settled_stop_tick: witness.basis.settled_stop_tick,
++        actor: format!("{actor:?}"),
++        opponents: format!("{opponents:?}"),
++        bombs: format!("{:?}", parts.bombs),
++        incoming: witness.basis.memory.strategic_intent(),
++        outgoing: witness
++            .plan
++            .and_then(|plan| plan.control.next_memory.strategic_intent()),
++        actual_plan: format!(
++            "intent={:?} hold={} reactive={} execution_tick={:?} placement={:?}",
++            plan.control.intent,
++            plan.control.hold_ticks,
++            execution.is_some_and(|execution| execution.requires_reactive_support()),
++            execution.and_then(|execution| execution.manual_execution_tick()),
++            execution
++                .and_then(|execution| execution.plant())
++                .map(|plant| plant.placement()),
++        ),
++        actual_has_contact: witness.has_contact,
++        actual_work: witness.work_spent,
++    }
++}
++
++fn run_arm(
++    script: ReferenceScript,
++    arm: Arm,
++) -> (EpisodeEvidence, Vec<(Tick, EvaluationOperation)>, Active) {
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    arm,
++                    opening: None,
++                    actual_plant: None,
++                    early: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    let case = case(11, 113, 71, script);
++    let (evidence, operations) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 observed")
++    });
++    let audit = ACTIVE.with(|active| active.borrow_mut().take().expect("active Map 11 audit"));
++    (evidence, operations, audit)
++}
++
++fn assert_exact(control: &EpisodeEvidence, observed: &EpisodeEvidence) {
++    assert_eq!(
++        control.measurement.deterministic,
++        observed.measurement.deterministic
++    );
++    assert_eq!(
++        control.final_inspection.simulation,
++        observed.final_inspection.simulation
++    );
++    assert_eq!(
++        control.final_inspection.reports,
++        observed.final_inspection.reports
++    );
++}
++
++#[test]
++fn hard74_map11_opening_bomb_divergence_is_reporting_only() {
++    let fixed_case = case(11, 113, 71, ReferenceScript::FixedIdle);
++    let retreat_case = case(11, 113, 71, ReferenceScript::BombRetreat);
++    let (fixed_control, fixed_expected) = capture(|| {
++        run_v74_for_board(fixed_case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 fixed control")
++    });
++    let (retreat_control, retreat_expected) = capture(|| {
++        run_v74_for_board(retreat_case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 retreat control")
++    });
++    let (fixed, fixed_actual, fixed_audit) = run_arm(ReferenceScript::FixedIdle, Arm::FixedIdle);
++    let (retreat, retreat_actual, retreat_audit) =
++        run_arm(ReferenceScript::BombRetreat, Arm::BombRetreat);
++
++    assert_round(&fixed, 74);
++    assert_round(&retreat, 74);
++    assert_eq!(fixed_expected, fixed_actual);
++    assert_eq!(retreat_expected, retreat_actual);
++    assert_exact(&fixed_control, &fixed);
++    assert_exact(&retreat_control, &retreat);
++    assert!(fixed_actual.iter().any(|(tick, operation)| matches!(operation,
++        EvaluationOperation::CpuAction { seat: SeatId::Two, action: RosterAction::Bomb(_), .. }
++        if *tick == Tick(204)
++    )));
++    assert!(!retreat_actual.iter().any(|(_, operation)| matches!(
++        operation,
++        EvaluationOperation::CpuAction {
++            seat: SeatId::Two,
++            action: RosterAction::Bomb(_),
++            ..
++        }
++    )));
++    assert_eq!(
++        fixed.measurement.deterministic.events.bomb_placed[SeatId::Two.index()],
++        2
++    );
++    assert_eq!(
++        retreat.measurement.deterministic.events.bomb_placed[SeatId::Two.index()],
++        0
++    );
++    assert!(fixed_audit.opening.is_some());
++    assert!(fixed_audit.actual_plant.is_some());
++    assert!(retreat_audit.actual_plant.is_some());
++    assert!(retreat_audit.opening.is_some());
++    eprintln!(
++        "{MARKER}FIXED={fixed_audit:#?}\nRETREAT={retreat_audit:#?}\nFIXED_NATIVE={:#?}\nRETREAT_NATIVE={:#?}",
++        fixed.measurement.deterministic, retreat.measurement.deterministic,
++    );
++}
+diff --git a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+index 21f6a079..8dcb8411 100644
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -225,12 +225,41 @@ fn run_with_recording(
+         {
+             break;
+         }
++        let trace_map11 = case.arena_seed == 11
++            && case.simulation_root_seed == 113
++            && case.cpu_seed_set == 71
++            && case.script == ReferenceScript::BombRetreat
++            && (295..=312).contains(&driver.runtime.lifecycle().tick().0);
++        if trace_map11 {
++            eprintln!(
++                "MAP11_OWNER before tick={:?} {}",
++                driver.runtime.lifecycle().tick(),
++                driver.cpus[0].controller_state_for_test(),
++            );
++        }
+         script.apply(case.script, &mut driver.runtime)?;
+         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
+-        merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
++        merge_planning(
++            &mut planning,
++            super::hard74_map11_opening_tests::pump(&planner),
++        );
++        if trace_map11 {
++            eprintln!(
++                "MAP11_OWNER pumped tick={:?} {}",
++                driver.runtime.lifecycle().tick(),
++                driver.cpus[0].controller_state_for_test(),
++            );
++        }
+         driver
+             .tick(Instant::now())
+             .map_err(|error| format!("evaluation driver tick: {error:?}"))?;
++        if trace_map11 {
++            eprintln!(
++                "MAP11_OWNER after tick={:?} {}",
++                driver.runtime.lifecycle().tick(),
++                driver.cpus[0].controller_state_for_test(),
++            );
++        }
+         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
+         let state = driver.runtime.state_for_test().unwrap();
+         let (_, report) = driver.runtime.last_step_trace_for_test().unwrap();
+@@ -248,8 +277,11 @@ fn run_with_recording(
+     for cpu in &mut driver.cpus {
+         cpu.cancel();
+     }
+-    merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
+-    let final_drain = planner.pump_for_test(usize::MAX);
++    merge_planning(
++        &mut planning,
++        super::hard74_map11_opening_tests::pump(&planner),
++    );
++    let final_drain = super::hard74_map11_opening_tests::pump(&planner);
+     if final_drain.dequeued != 0 {
+         return Err("planner queue remained non-empty after complete final drain".to_owned());
+     }
+diff --git a/server/src/game/rooms/roster_owner/mod.rs b/server/src/game/rooms/roster_owner/mod.rs
+index 158b34d1..8b49e7b4 100644
+--- a/server/src/game/rooms/roster_owner/mod.rs
++++ b/server/src/game/rooms/roster_owner/mod.rs
+@@ -275,6 +275,8 @@ mod hard73_retained_pursuit_tests;
+ #[cfg(test)]
+ mod hard74_junction_sightline_tests;
+ #[cfg(test)]
++mod hard74_map11_opening_tests;
++#[cfg(test)]
+ mod hard_approach_diagnostic_tests;
+ #[cfg(test)]
+ mod hard_opening_owner_support;

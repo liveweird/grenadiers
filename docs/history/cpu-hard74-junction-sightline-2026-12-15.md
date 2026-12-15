@@ -47,8 +47,9 @@ Hard73 tapes also match v1.3.85 exactly. Private Replay47 binds the
 new planner to the same arena, navigation and reward rules.
 
 The [Map 67 plant audit](cpu-hard74-map67-pressure-2026-12-15.md)
-records a separate Hard74 control with one accepted bomb and the
-ordinary checks at two other decisions.
+records current blast alignment across a full round with one accepted
+bomb. The [Map 11 admission audit](cpu-hard74-map11-stale-plant-2026-12-15.md)
+records a useful farm plant whose forecast became stale before admission.
 
 | Local evidence | SHA-256 |
 | --- | --- |

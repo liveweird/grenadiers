@@ -17,6 +17,7 @@ pub(super) fn plan(
             | CpuPolicy::UtilityV70
             | CpuPolicy::UtilityV71
             | CpuPolicy::UtilityV72
+            | CpuPolicy::UtilityV73
     ) || job.escape_origin.is_some()
     {
         return Some(Ok(WorkerPlan::NoReplacement));
@@ -25,7 +26,10 @@ pub(super) fn plan(
         CpuPolicy::UtilityV67 => {
             grenadiers_core::cpu::survival::plan_hard_combination_v67_with_handoff
         }
-        CpuPolicy::UtilityV70 | CpuPolicy::UtilityV71 | CpuPolicy::UtilityV72 => {
+        CpuPolicy::UtilityV70
+        | CpuPolicy::UtilityV71
+        | CpuPolicy::UtilityV72
+        | CpuPolicy::UtilityV73 => {
             grenadiers_core::cpu::survival::plan_hard_combination_v70_with_handoff
         }
         CpuPolicy::UtilityV69 => {

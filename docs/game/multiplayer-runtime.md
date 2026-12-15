@@ -39,7 +39,7 @@ Round construction uses rules10, `SightEscapeV7` (navigation7), `BasicUpgradeV1`
 physical-round assignment. A typed construction profile pairs weighted generator7 with pit-layout2
 on all supported boards and persists through settings changes, rounds and rematches.
 The configured roster remains intact, with departed participants initially inactive. Live rooms
-use Easy68, Standard62 and Hard72. Published generator6 construction remains pinned
+use Easy68, Standard62 and Hard73. Published generator6 construction remains pinned
 to CPU60/61 for replay compatibility. The exact profile table is in
 [CPU boundaries](multiplayer-cpu.md#policies-and-controller-ownership).
 

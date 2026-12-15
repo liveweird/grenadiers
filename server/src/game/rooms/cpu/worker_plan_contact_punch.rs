@@ -7,7 +7,8 @@ use grenadiers_core::{
             plan_hard_contact_punch_v61_with_origin, plan_hard_demolition_v64_with_origin,
             plan_hard_mob_egress_v71_with_origin, plan_hard_opportunity_v70_with_origin,
             plan_hard_pickup_v66_with_origin, plan_hard_progress_v69_with_origin,
-            plan_hard_reactive_v65_with_origin, plan_hard_stopped_corridor_v72_with_origin,
+            plan_hard_reactive_v65_with_origin, plan_hard_retained_pursuit_v73_with_origin,
+            plan_hard_stopped_corridor_v72_with_origin,
         },
     },
     room::CpuPolicy,
@@ -31,6 +32,7 @@ pub(super) const fn supports(policy: CpuPolicy) -> bool {
             | CpuPolicy::UtilityV70
             | CpuPolicy::UtilityV71
             | CpuPolicy::UtilityV72
+            | CpuPolicy::UtilityV73
     )
 }
 
@@ -49,8 +51,9 @@ pub(super) fn plan(
         CpuPolicy::UtilityV70 => plan_hard_opportunity_v70_with_origin,
         CpuPolicy::UtilityV71 => plan_hard_mob_egress_v71_with_origin,
         CpuPolicy::UtilityV72 => plan_hard_stopped_corridor_v72_with_origin,
+        CpuPolicy::UtilityV73 => plan_hard_retained_pursuit_v73_with_origin,
         CpuPolicy::UtilityV69 => plan_hard_progress_v69_with_origin,
-        _ => unreachable!("contact-punch dispatch is closed to policies 60-72"),
+        _ => unreachable!("contact-punch dispatch is closed to policies 60-73"),
     };
     planner(
         &job.observation,

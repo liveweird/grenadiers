@@ -183,7 +183,7 @@ impl GameRooms {
         let difficulty = base.cpu_difficulty();
         let create_runtime = match difficulty {
             Some(CpuDifficulty::Hard) => {
-                RosterRuntime::new_spike_v21_one_turn_corridor_with_navigation
+                RosterRuntime::new_spike_v21_retained_pursuit_with_navigation
             }
             _ => RosterRuntime::new_spike_v21_rewards_with_navigation,
         };
@@ -205,7 +205,7 @@ impl GameRooms {
         let profile = match difficulty {
             Some(CpuDifficulty::Easy) => CpuProfile::CERTIFIED_CADENCE_V68_EASY,
             Some(CpuDifficulty::Standard) => CpuProfile::RECOVERY_V62_STANDARD,
-            Some(CpuDifficulty::Hard) => CpuProfile::HARD_V72,
+            Some(CpuDifficulty::Hard) => CpuProfile::HARD_V73,
             None => CpuProfile::RECOVERY_V62_STANDARD,
         };
         let mut cpus = Vec::new();

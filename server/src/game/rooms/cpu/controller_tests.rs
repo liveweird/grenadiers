@@ -11,7 +11,7 @@ use grenadiers_core::cpu::{
         ControlPlan, StrategicIntent, StrategicObjectiveKind, StrategicPhase,
         StrategicSwitchReason, StrategicTarget, UtilityMemory, plan,
     },
-    routing::{PulseRequest, RouteMode, certify_pulse},
+    routing::{PulseRequest, RouteMode, certify_lair_pulse, certify_pulse},
     survival::{PulseStatus, SurvivalPlan},
 };
 use grenadiers_core::game::{CellId, Direction, Position, SeatId, Tick};
@@ -83,12 +83,23 @@ fn inject_plan(
     basis: grenadiers_core::cpu::Observation,
     rng: CpuRng,
 ) {
+    inject_plan_with_contact(controller, decision, plan, basis, rng, None);
+}
+
+fn inject_plan_with_contact(
+    controller: &mut CpuController,
+    decision: grenadiers_core::cpu::DecisionId,
+    plan: SurvivalPlan,
+    basis: grenadiers_core::cpu::Observation,
+    rng: CpuRng,
+    contact: Option<grenadiers_core::cpu::MobContactLease>,
+) {
     let (sender, receiver) = sync_channel(1);
     sender
         .send(PlanResult {
             outcome: super::super::worker::WorkerPlan::Ordinary {
                 plan: Box::new(plan),
-                contact: None,
+                contact,
             },
             basis,
             rng,

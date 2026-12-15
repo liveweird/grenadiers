@@ -23,6 +23,60 @@ pub struct CommittedPulse {
 }
 
 impl CommittedPulse {
+    /// Confirms that a completed moving pulse may retain only its public graph
+    /// waypoint for fresh validation. No route or movement proof is retained.
+    #[must_use]
+    pub fn terminal_graph_guidance_matches(
+        &self,
+        current: &Observation,
+        current_tick: Tick,
+        settled_stop_tick: Option<Tick>,
+    ) -> bool {
+        let basis = self.basis.parts();
+        let now = current.parts();
+        let (Some(before), Some(after)) = (
+            super::compatibility::actor(&self.basis),
+            super::compatibility::actor(current),
+        ) else {
+            return false;
+        };
+        let Some(stop_update) = self
+            .first_execution
+            .0
+            .checked_add(u64::from(self.lease.hold_ticks()))
+            .map(Tick)
+        else {
+            return false;
+        };
+        self.lease.movement() != MovementIntent::Stop
+            && now.tick == current_tick
+            && now.tick >= stop_update
+            && settled_stop_tick
+                .is_some_and(|settled| settled >= stop_update && settled <= now.tick)
+            && self.lease.key()
+                == (MemoryKey {
+                    world: now.world,
+                    cpu_seat: now.recipient,
+                })
+            && basis.world == now.world
+            && basis.recipient == now.recipient
+            && basis.rules.version == now.rules.version
+            && basis.rules.punch_activation_policy == now.rules.punch_activation_policy
+            && basis.rules.tick_rate == now.rules.tick_rate
+            && basis.rules.settings == now.rules.settings
+            && basis.arena.width == now.arena.width
+            && basis.arena.height == now.arena.height
+            && basis.arena.terrain == now.arena.terrain
+            && before.id == after.id
+            && before.last_teleport_tick == after.last_teleport_tick
+            && after.alive
+            && !after.voluntary_actions_frozen
+            && self
+                .lease
+                .pose_after(self.lease.hold_ticks())
+                .contains(after.position, after.heading)
+    }
+
     #[cfg(feature = "cpu-experiments")]
     #[must_use]
     pub fn terminal_stop_authority(

@@ -43,6 +43,8 @@ If the bot is stopped and a visible mob is approaching an open intersection one 
 it, Hard can move forward and follow the escape through the next junction while the steps
 remain safe.
 A short departure that stays in the same tile must also pass an extra stopped-safety check.
+After finishing a movement and stopping, Hard can recheck the same escape waypoint if the
+arena changes. Any further move requires a fresh safety check.
 
 ## Settings, start and rematch
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.85 — 2026-12-15
+
+- Let Hard CPU opponents recheck an escape waypoint after they have stopped and the arena changes. Try a shorter move when the usual one fails its safety checks.
+
 ## 1.3.84 — 2026-12-15
 
 - Help stopped Hard CPU players escape sooner when a visible mob is approaching an open turn behind them. Keep moving toward the next junction while each step stays safe.

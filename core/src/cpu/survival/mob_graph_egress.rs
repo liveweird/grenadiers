@@ -1,22 +1,19 @@
-use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
+use crate::cpu::MovementIntent;
+use crate::cpu::forecast::ObservedHazardMemory;
 use crate::cpu::policy::{
     MobGraphIntent, MobGraphPhase, STRATEGIC_COMMITMENT_TICKS, UtilityMemory,
 };
-use crate::cpu::routing::{
-    CERTIFIED_MOVE_UPDATES, PoseBounds, PulseLease, PulseRequest, RouteMode, certify_lair_pulse,
-    pit_clear,
-};
-use crate::cpu::{MobContactLease, MovementIntent, Observation, VisibleActor, WorkBudget};
-use crate::game::types::TICKS_PER_SECOND;
-use crate::game::{Direction, Position, Tick};
+use crate::cpu::{Observation, VisibleActor, WorkBudget};
+use crate::game::{Position, Tick};
 
+use super::mob_graph_egress_proof::certify_graph_egress;
 use super::mob_graph_geometry::{
     GraphWaypoint, bend_graph_egress, initial_graph_egress, waypoint_is_walkable,
 };
 use super::mob_graph_stopped_corridor::{
     perpendicular_graph_egress, stopped_corridor_graph_egress,
 };
-use super::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin, compatibility};
+use super::{LairSurvivalPlan, PlantEscapeOrigin, compatibility};
 
 const MAX_EXTRA_WORK: u32 = 16_384;
 
@@ -64,10 +61,46 @@ pub(super) fn prefer_stopped_corridor_egress(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prefer_retained_stopped_corridor_egress(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    plan: LairSurvivalPlan,
+    work: &mut WorkBudget,
+) -> LairSurvivalPlan {
+    prefer_graph_egress_with_selector(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        plan,
+        work,
+        GraphEgressSelector::RetainedStoppedOneTurn,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GraphEgressSelector {
     MovingBranch,
     MovingBranchAndStoppedOneTurn,
+    RetainedStoppedOneTurn,
+}
+
+impl GraphEgressSelector {
+    const fn permits_stopped_one_turn(self) -> bool {
+        matches!(
+            self,
+            Self::MovingBranchAndStoppedOneTurn | Self::RetainedStoppedOneTurn
+        )
+    }
+
+    const fn retries_retained_guidance(self, intent: MobGraphIntent) -> bool {
+        matches!(self, Self::RetainedStoppedOneTurn) && intent.retry_shorter_after_invalidation
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -126,12 +159,14 @@ fn prefer_graph_egress_with_selector(
             .with_mob_graph_intent(Some(next));
         return plan;
     }
-    let selected = proof(
+    let retry_shorter = selector.retries_retained_guidance(next);
+    let selected = certify_graph_egress(
         observation,
         history,
         actor,
         settled_stop_tick,
         next,
+        retry_shorter,
         &mut extra,
     );
     if work.try_take(extra.spent()).is_err() {
@@ -139,6 +174,10 @@ fn prefer_graph_egress_with_selector(
     }
     let Some((lease, contact)) = selected else {
         return plan;
+    };
+    let next = MobGraphIntent {
+        retry_shorter_after_invalidation: false,
+        ..next
     };
     plan.survival.control.intent.movement = MovementIntent::Direction(next.direction);
     plan.survival.control.hold_ticks = lease.hold_ticks();
@@ -178,6 +217,12 @@ fn waypoint(
         if active.expires <= tick {
             return None;
         }
+        if selector == GraphEgressSelector::RetainedStoppedOneTurn
+            && active.retry_shorter_after_invalidation
+            && !retained_mob_remains(observation, &active, work)
+        {
+            return None;
+        }
         let target = Position::center(active.waypoint);
         let tolerance = observation
             .parts()
@@ -211,6 +256,7 @@ fn waypoint(
                 waypoint: bend.cell,
                 direction: bend.direction,
                 last_position: actor.position,
+                retry_shorter_after_invalidation: false,
                 ..active
             });
         }
@@ -226,9 +272,7 @@ fn waypoint(
             ..active
         });
     }
-    if baseline == MovementIntent::Stop
-        && selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn
-    {
+    if baseline == MovementIntent::Stop && selector.permits_stopped_one_turn() {
         let first = stopped_corridor_graph_egress(observation, actor, work)?;
         if completed.is_some_and(|intent| completed_rejects_stopped(intent, cell, first)) {
             return None;
@@ -242,6 +286,7 @@ fn waypoint(
             mob: first.mob,
             expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
             last_position: actor.position,
+            retry_shorter_after_invalidation: false,
         });
     }
     let MovementIntent::Direction(baseline) = baseline else {
@@ -262,6 +307,7 @@ fn waypoint(
         mob: first.mob,
         expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
         last_position: actor.position,
+        retry_shorter_after_invalidation: false,
     })
 }
 
@@ -284,73 +330,21 @@ fn mob_remains(observation: &Observation, intent: &MobGraphIntent, work: &mut Wo
     })
 }
 
-fn proof(
+fn retained_mob_remains(
     observation: &Observation,
-    history: &ObservedHazardMemory,
-    actor: &VisibleActor,
-    settled_stop_tick: Tick,
-    next: MobGraphIntent,
+    intent: &MobGraphIntent,
     work: &mut WorkBudget,
-) -> Option<(PulseLease, MobContactLease)> {
-    let parts = observation.parts();
-    let target = Position::center(next.waypoint);
-    let tolerance = parts.rules.settings.turn_assist_units().cast_unsigned();
-    let along = match next.direction {
-        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
-        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
+) -> bool {
+    let Some(lairs) = observation.respawn_lairs() else {
+        return false;
     };
-    let maximum_step =
-        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
-    let hold = u8::try_from(
-        (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
-    )
-    .ok()?;
-    let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
-    let until = end.checked_add(u64::from(hold) + 9)?;
-    let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
-    let request = PulseRequest {
-        movement: MovementIntent::Direction(next.direction),
-        hold_ticks: hold,
-        start_window: TickWindow {
-            start: Tick(parts.tick.0.checked_add(1)?),
-            end: Tick(end),
-        },
-        stopped_safe_until: Tick(until),
-        mode: RouteMode::CertifiedOnly,
-        settled_stop_tick,
+    let Some(count) = u32::try_from(lairs.mobs().len()).ok() else {
+        return false;
     };
-    let (lease, contact) = certify_lair_pulse(observation, &hazards, request, work).ok()?;
-    let endpoint = lease.pose_after(hold);
-    if leaving_entry_phase(next.phase) && bounds_overlap_cell(endpoint, next.entry_cell) {
-        let extended_until = Tick(
-            request
-                .stopped_safe_until
-                .0
-                .checked_add(crate::cpu::routing::STOPPED_PUBLICATION_TICKS)?,
-        );
-        certify_lair_pulse(
-            observation,
-            &hazards,
-            PulseRequest {
-                stopped_safe_until: extended_until,
-                ..request
-            },
-            work,
-        )
-        .ok()?;
-    }
-    // Both pose bounds can need the two possible axis orderings of a turn.
-    work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
-        .ok()?;
-    if !pit_clear(observation, &lease, work).ok()?
-        || !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
-        || !bounds_advance(endpoint, actor.position, target)
-    {
-        return None;
-    }
-    Some((lease, contact))
+    work.try_take(count).is_ok() && lairs.mobs().iter().any(|mob| mob.id == intent.mob)
 }
 
+#[cfg(test)]
 fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
     matches!(
         phase,
@@ -358,10 +352,7 @@ fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
     )
 }
 
-fn bounds_overlap_cell(bounds: PoseBounds, cell: crate::game::CellId) -> bool {
-    rectangle_overlaps_cell(bounds.min(), bounds.max(), cell)
-}
-
+#[cfg(test)]
 fn rectangle_overlaps_cell(min: Position, max: Position, cell: crate::game::CellId) -> bool {
     let units = crate::game::types::UNITS_PER_CELL;
     let left = i32::from(cell.column) * units;
@@ -369,20 +360,6 @@ fn rectangle_overlaps_cell(min: Position, max: Position, cell: crate::game::Cell
     let right = left + units - 1;
     let bottom = top + units - 1;
     min.x <= right && max.x >= left && min.y <= bottom && max.y >= top
-}
-
-fn bounds_advance(endpoint: PoseBounds, previous: Position, target: Position) -> bool {
-    let min = endpoint.min();
-    let max = endpoint.max();
-    let prior_distance = distance(previous, target);
-    [
-        min,
-        max,
-        Position { x: min.x, y: max.y },
-        Position { x: max.x, y: min.y },
-    ]
-    .into_iter()
-    .all(|position| distance(position, target) < prior_distance)
 }
 
 fn at_waypoint(position: Position, target: Position, tolerance: u32) -> bool {

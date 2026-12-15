@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::Direction;
 
 #[test]
 fn same_tile_bounds_require_margin_but_exited_bounds_do_not() {
@@ -35,6 +36,7 @@ fn completed_stopped_escape_suppresses_only_the_same_entry_mob_and_direction() {
         mob: crate::game::EntityId(9),
         expires: Tick(100),
         last_position: Position::center(entry),
+        retry_shorter_after_invalidation: false,
     };
     let first = super::super::mob_graph_geometry::GraphPursuit {
         waypoint: GraphWaypoint {
@@ -60,4 +62,30 @@ fn completed_stopped_escape_suppresses_only_the_same_entry_mob_and_direction() {
             ..first
         },
     ));
+}
+
+#[test]
+fn only_retained_v73_guidance_enables_shorter_retries() {
+    let intent = MobGraphIntent {
+        phase: MobGraphPhase::ReachStoppedShelter,
+        waypoint: crate::game::CellId::new(5, 5),
+        direction: Direction::West,
+        entry_cell: crate::game::CellId::new(7, 5),
+        rejected_direction: Direction::South,
+        mob: crate::game::EntityId(9),
+        expires: Tick(100),
+        last_position: Position::center(crate::game::CellId::new(6, 5)),
+        retry_shorter_after_invalidation: true,
+    };
+    assert!(!GraphEgressSelector::MovingBranch.retries_retained_guidance(intent));
+    assert!(GraphEgressSelector::RetainedStoppedOneTurn.retries_retained_guidance(intent));
+    assert!(
+        !GraphEgressSelector::RetainedStoppedOneTurn.retries_retained_guidance(MobGraphIntent {
+            retry_shorter_after_invalidation: false,
+            ..intent
+        })
+    );
+    assert!(!GraphEgressSelector::MovingBranch.permits_stopped_one_turn());
+    assert!(GraphEgressSelector::MovingBranchAndStoppedOneTurn.permits_stopped_one_turn());
+    assert!(GraphEgressSelector::RetainedStoppedOneTurn.permits_stopped_one_turn());
 }

@@ -8,7 +8,7 @@ use crate::cpu::{
     CpuRng, Intent, MovementIntent, Observation, ObservedActor, ObservedEffect, ObservedFlame,
     WorkBudget,
 };
-use crate::game::{CellId, Direction, EffectKind, Position, Tick};
+use crate::game::{CellId, Direction, EffectKind, Position, Terrain, Tick};
 
 use super::*;
 
@@ -133,6 +133,67 @@ fn fresh_hazards_displacement_and_wrong_identity_invalidate_the_lease() {
     other.world.physical_round += 1;
     let other = Observation::new(other).unwrap();
     assert!(CommittedPulse::admit(lease, other.clone(), &other, Tick(10)).is_err());
+}
+
+#[test]
+fn terminal_graph_guidance_requires_a_confirmed_matching_stop() {
+    let basis = observation(CellId::new(7, 7));
+    let lease = lease(&basis, MovementIntent::Direction(Direction::East), 12);
+    let committed = CommittedPulse::admit(lease.clone(), basis.clone(), &basis, Tick(10)).unwrap();
+    let stopped = later(&basis, 23, lease.pose_after(12).min(), Direction::East);
+    assert!(committed.terminal_graph_guidance_matches(&stopped, Tick(23), Some(Tick(23))));
+
+    let mut changed_blocks = stopped.clone().into_parts();
+    changed_blocks.arena.blocks.push(CellId::new(8, 8));
+    assert!(committed.terminal_graph_guidance_matches(
+        &Observation::new(changed_blocks).unwrap(),
+        Tick(23),
+        Some(Tick(23))
+    ));
+    assert!(!committed.terminal_graph_guidance_matches(&stopped, Tick(23), None));
+    assert!(!committed.terminal_graph_guidance_matches(&stopped, Tick(23), Some(Tick(22))));
+
+    let displaced = later(
+        &basis,
+        23,
+        Position::center(CellId::new(6, 7)),
+        Direction::East,
+    );
+    assert!(!committed.terminal_graph_guidance_matches(&displaced, Tick(23), Some(Tick(23))));
+    let mut teleported = stopped.clone().into_parts();
+    let ObservedActor::Visible(actor) = &mut teleported.actors[1] else {
+        unreachable!()
+    };
+    actor.last_teleport_tick = Some(Tick(23));
+    assert!(!committed.terminal_graph_guidance_matches(
+        &Observation::new(teleported).unwrap(),
+        Tick(23),
+        Some(Tick(23))
+    ));
+    let mut frozen = stopped.clone().into_parts();
+    let ObservedActor::Visible(actor) = &mut frozen.actors[1] else {
+        unreachable!()
+    };
+    actor.voluntary_actions_frozen = true;
+    assert!(!committed.terminal_graph_guidance_matches(
+        &Observation::new(frozen).unwrap(),
+        Tick(23),
+        Some(Tick(23))
+    ));
+    let mut changed_terrain = stopped.clone().into_parts();
+    changed_terrain.arena.terrain[0] = Terrain::Floor;
+    assert!(!committed.terminal_graph_guidance_matches(
+        &Observation::new(changed_terrain).unwrap(),
+        Tick(23),
+        Some(Tick(23))
+    ));
+    let mut wrong_world = stopped.into_parts();
+    wrong_world.world.physical_round += 1;
+    assert!(!committed.terminal_graph_guidance_matches(
+        &Observation::new(wrong_world).unwrap(),
+        Tick(23),
+        Some(Tick(23))
+    ));
 }
 
 #[test]

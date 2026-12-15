@@ -20,6 +20,7 @@ pub(crate) struct MobGraphIntent {
     pub(crate) mob: EntityId,
     pub(crate) expires: Tick,
     pub(crate) last_position: Position,
+    pub(crate) retry_shorter_after_invalidation: bool,
 }
 
 impl UtilityMemory {
@@ -30,6 +31,28 @@ impl UtilityMemory {
     pub(crate) const fn with_mob_graph_intent(mut self, next: Option<MobGraphIntent>) -> Self {
         self.mob_graph_intent = next;
         self
+    }
+
+    /// Revokes executable state while retaining only an active public pursuit
+    /// waypoint for fresh validation and proof by the Hard73 planner.
+    #[must_use]
+    pub fn without_execution_authority_retaining_mob_graph(self) -> Self {
+        let retained = self.mob_graph_intent.and_then(|intent| {
+            (intent.phase != MobGraphPhase::Completed).then_some(MobGraphIntent {
+                retry_shorter_after_invalidation: true,
+                ..intent
+            })
+        });
+        Self {
+            strategic_intent: self.strategic_intent,
+            failed_target: self.failed_target,
+            failed_farm_approach: self.failed_farm_approach,
+            mob_graph_intent: retained.or_else(|| {
+                self.mob_graph_intent
+                    .filter(|intent| intent.phase == MobGraphPhase::Completed)
+            }),
+            ..Self::new(self.key)
+        }
     }
 }
 
@@ -57,6 +80,7 @@ mod tests {
             mob: EntityId(5),
             expires: Tick(100),
             last_position: Position::center(CellId::new(6, 3)),
+            retry_shorter_after_invalidation: false,
         };
         assert_eq!(
             memory
@@ -75,6 +99,44 @@ mod tests {
                 .without_execution_authority()
                 .mob_graph_intent(),
             Some(completed)
+        );
+    }
+
+    #[test]
+    fn retained_pursuit_reset_marks_only_active_guidance_for_fresh_proof() {
+        let memory = UtilityMemory::new(MemoryKey {
+            world: WorldId {
+                room_instance: 1,
+                physical_round: 1,
+            },
+            cpu_seat: SeatId::Two,
+        });
+        let active = MobGraphIntent {
+            phase: MobGraphPhase::ReachStoppedShelter,
+            waypoint: CellId::new(5, 5),
+            direction: Direction::West,
+            entry_cell: CellId::new(7, 5),
+            rejected_direction: Direction::South,
+            mob: EntityId(9),
+            expires: Tick(100),
+            last_position: Position::center(CellId::new(6, 5)),
+            retry_shorter_after_invalidation: false,
+        };
+        assert_eq!(
+            memory
+                .with_mob_graph_intent(Some(active))
+                .without_execution_authority_retaining_mob_graph()
+                .mob_graph_intent(),
+            Some(MobGraphIntent {
+                retry_shorter_after_invalidation: true,
+                ..active
+            })
+        );
+        assert_eq!(
+            memory
+                .without_execution_authority_retaining_mob_graph()
+                .mob_graph_intent(),
+            None
         );
     }
 }

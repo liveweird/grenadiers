@@ -105,6 +105,59 @@ pub fn plan_hard_mob_egress_v71_with_origin(
     rng: &mut CpuRng,
     work: &mut WorkBudget,
 ) -> Result<LairSurvivalPlan, PolicyError> {
+    plan_hard_graph_egress_with_origin(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        rng,
+        work,
+        GraphEgressMode::MovingBranch,
+    )
+}
+
+/// Hard71 plus a bounded stopped-corridor departure when a visible mob is
+/// approaching through one clear perpendicular intersection behind the actor.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_hard_stopped_corridor_v72_with_origin(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+) -> Result<LairSurvivalPlan, PolicyError> {
+    plan_hard_graph_egress_with_origin(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        rng,
+        work,
+        GraphEgressMode::MovingBranchAndStoppedOneTurn,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum GraphEgressMode {
+    MovingBranch,
+    MovingBranchAndStoppedOneTurn,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_hard_graph_egress_with_origin(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+    mode: GraphEgressMode,
+) -> Result<LairSurvivalPlan, PolicyError> {
     plan_hard_opportunity_v70_with_origin(
         observation,
         memory,
@@ -114,8 +167,8 @@ pub fn plan_hard_mob_egress_v71_with_origin(
         rng,
         work,
     )
-    .map(|plan| {
-        super::mob_graph_egress::prefer_graph_egress(
+    .map(|plan| match mode {
+        GraphEgressMode::MovingBranch => super::mob_graph_egress::prefer_graph_egress(
             observation,
             memory,
             history,
@@ -123,6 +176,17 @@ pub fn plan_hard_mob_egress_v71_with_origin(
             origin,
             plan,
             work,
-        )
+        ),
+        GraphEgressMode::MovingBranchAndStoppedOneTurn => {
+            super::mob_graph_egress::prefer_stopped_corridor_egress(
+                observation,
+                memory,
+                history,
+                settled_stop_tick,
+                origin,
+                plan,
+                work,
+            )
+        }
     })
 }

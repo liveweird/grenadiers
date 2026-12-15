@@ -5,6 +5,9 @@ mod identity;
 #[path = "live_cpu_evaluation_v71.rs"]
 mod v71;
 pub(super) use v71::{run_v71, run_v71_for_board};
+#[path = "live_cpu_evaluation_v72.rs"]
+mod v72;
+pub(super) use v72::{run_v72, run_v72_for_board};
 
 use grenadiers_core::{
     game::{

@@ -39,6 +39,9 @@ escape capability and does not guarantee a win against a person.
 
 When a mob approaches and the usual move would enter a dead end, Hard can choose a clear
 corridor with an onward turn. Every move is checked against the current board and hazards.
+If the bot is stopped and a visible mob is approaching an open intersection one turn behind
+it, Hard can move forward and follow the escape through the next junction while the steps
+remain safe.
 A short departure that stays in the same tile must also pass an extra stopped-safety check.
 
 ## Settings, start and rematch

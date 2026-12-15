@@ -129,10 +129,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Continuing East instead of reversing at 825 delays elimination by 80
     updates. The [stopped-corridor screen](docs/history/cpu-hard71-stopped-corridor-2026-12-15.md)
     finds a clear cardinal ray too late. The one-turn public approach rule
-    reproduces the early South move and chooses West at the junction.
-    It preserves the quiet and Map 67 control trajectories in the focused
-    screen. Compare it with released Hard71 on the development maps and
-    boards before any promotion.
+    reproduces the early South move and chooses West at the junction. The
+    [Hard72 comparison](docs/history/cpu-hard72-corridor-2026-12-15.md)
+    preserves the full trajectory in 70 of 72 pairs across all supported
+    boards. Only the two Map 41 Bomb Retreat runs change, lasting 200 updates
+    longer with the same winner. Investigate later pursuit losses and keep
+    the same-board and smaller-board comparisons for further candidates.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
@@ -141,6 +143,8 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [lower junction trials](docs/history/cpu-current-mob-map23-continuation-2026-12-14.md)
     delay Seat Four's elimination by up to 167 updates through ordinary East,
     South and East admissions. The bot still dies to the pursuer in every trial.
+    Locate the first point after that junction where ordinary steering gives
+    up a sustainable lead before attempting a new selector.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

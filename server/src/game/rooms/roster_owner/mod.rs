@@ -269,6 +269,8 @@ mod easy68_cadence_owner_support;
 #[cfg(test)]
 mod easy68_cadence_owner_tests;
 #[cfg(test)]
+mod hard72_stopped_corridor_tests;
+#[cfg(test)]
 mod hard_approach_diagnostic_tests;
 #[cfg(test)]
 mod hard_opening_owner_support;

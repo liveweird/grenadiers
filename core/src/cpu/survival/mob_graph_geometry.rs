@@ -149,16 +149,16 @@ pub(super) fn waypoint_is_walkable(
     }
 }
 
-struct PublicGraph {
-    width: u16,
-    height: u16,
-    open: Vec<bool>,
-    core: Vec<bool>,
-    exposed: Vec<bool>,
+pub(super) struct PublicGraph {
+    pub(super) width: u16,
+    pub(super) height: u16,
+    pub(super) open: Vec<bool>,
+    pub(super) core: Vec<bool>,
+    pub(super) exposed: Vec<bool>,
 }
 
 impl PublicGraph {
-    fn new(observation: &Observation, work: &mut WorkBudget) -> Option<Self> {
+    pub(super) fn new(observation: &Observation, work: &mut WorkBudget) -> Option<Self> {
         let parts = observation.parts();
         let BombKnowledge::Visible(bombs) = &parts.bombs else {
             return None;
@@ -226,7 +226,7 @@ impl PublicGraph {
             .then(|| usize::from(cell.row) * usize::from(self.width) + usize::from(cell.column))
     }
 
-    fn is_open(&self, cell: CellId) -> bool {
+    pub(super) fn is_open(&self, cell: CellId) -> bool {
         self.index(cell).is_some_and(|index| self.open[index])
     }
 
@@ -238,7 +238,7 @@ impl PublicGraph {
         self.index(cell).is_some_and(|index| self.exposed[index])
     }
 
-    fn is_junction(&self, cell: CellId) -> bool {
+    pub(super) fn is_junction(&self, cell: CellId) -> bool {
         self.in_core(cell)
             && DIRECTIONS
                 .into_iter()
@@ -248,7 +248,7 @@ impl PublicGraph {
                 >= 3
     }
 
-    fn first_straight_junction(
+    pub(super) fn first_straight_junction(
         &self,
         origin: CellId,
         direction: Direction,
@@ -263,7 +263,7 @@ impl PublicGraph {
         None
     }
 
-    fn component_size(&self, first: CellId, removed: CellId) -> usize {
+    pub(super) fn component_size(&self, first: CellId, removed: CellId) -> usize {
         if !self.is_open(first) || self.exposed(first) {
             return 0;
         }
@@ -304,7 +304,7 @@ impl PublicGraph {
             .map(|(_, id)| id)
     }
 
-    fn ray_clear(&self, from: Position, to: Position, heading: Direction) -> bool {
+    pub(super) fn ray_clear(&self, from: Position, to: Position, heading: Direction) -> bool {
         let Some(mut cell) = from.cell() else {
             return false;
         };

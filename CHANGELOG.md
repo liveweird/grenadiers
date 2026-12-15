@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.84 — 2026-12-15
+
+- Help stopped Hard CPU players escape sooner when a visible mob is approaching an open turn behind them. Keep moving toward the next junction while each step stays safe.
+
 ## 1.3.83 — 2026-12-14
 
 - Help Hard CPU players escape approaching mobs by choosing open routes with onward turns. Keep their usual movement when a short detour cannot clear the pursuit safely.

@@ -5,6 +5,8 @@ use crate::game::{CellId, Direction, EntityId, Position, Tick};
 pub(crate) enum MobGraphPhase {
     LeaveBranch,
     ReachShelter,
+    LeaveStoppedCorridor,
+    ReachStoppedShelter,
     Completed,
 }
 

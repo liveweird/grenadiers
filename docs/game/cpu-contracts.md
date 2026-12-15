@@ -9,8 +9,9 @@ These Rust contracts support the [solo opponent](single-player.md) and the broad
 `core::room::RoomMode` derives controller kinds independently of occupancy and socket state.
 Human duels have two human controllers. Solo fixes the human at seat One and the CPU at seat
 Two. Live selection uses `CERTIFIED_CADENCE_V68_EASY`, `RECOVERY_V62_STANDARD` and
-`HARD_V71`. Private Replay44 binds Hard71 to generator7, pit-layout2, ContactV2,
-`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay43 retains
+`HARD_V72`. Private Replay45 binds Hard72 to generator7, pit-layout2, ContactV2,
+`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay44 retains
+Hard71 with those same physics identities. Replay43 retains
 the Hard70 family and these physics identities. Archived replay42 retains navigation6/rewards1; replay41 retains navigation5
 with rewards disabled; replay40 retains navigation4; replay39 retains the same CPU profiles with navigation3.
 Archived generator7/replay38 retains Easy68, Standard62 and Hard69.
@@ -331,7 +332,7 @@ retains its exact block. Hidden contents do not establish usefulness or safety.
 
 Planning consumes the existing allowance and draws no RNG. Decline, late/canceled work, queue
 pressure and rejected manual submission preserve the installed route and live memory/RNG.
-Only a canonical Hard67, Hard69, Hard70 or Hard71 controller with the still-installed handoff can admit the sealed
+Only a canonical Hard67, Hard69, Hard70, Hard71 or Hard72 controller with the still-installed handoff can admit the sealed
 combination; polling and command commit enforce the profile again. Generic reactive authority
 and copied certificates/routes under Hard65/66 cannot grant this capability.
 
@@ -765,8 +766,9 @@ CPU62 on Easy/Standard and selects Hard65. The pickup family retains CPU62 and s
 The combination family retains CPU62 and selects Hard67. The certified-cadence family
 selects Easy68, Standard62 and Hard67 without changing arena construction. The actor-progress
 family retains Easy68/Standard62 and selects Hard69. The opportunity family retains those
-Easy/Standard profiles and selects Hard70. The graph egress family selects Hard71 for Hard
-rooms and preserves the same observation, generation and hazard contracts.
+Easy/Standard profiles and selects Hard70. The graph egress family selects Hard71 for Hard.
+The one-turn corridor family selects Hard72 and preserves the observation, generation and
+hazard contracts.
 Published weighted generator6 retains CPU60/61.
 Settings changes, rounds and rematches retain both construction and planner families.
 ContactV2 or gameplay21 alone cannot select a family. A forged policy or difficulty is rejected
@@ -775,6 +777,7 @@ replay35 closes the pickup family; replay36 closes the combination family; repla
 the certified-cadence family; replay38 closes the actor-progress family; replay39 closes the opportunity family
 with navigation3. Replay40 retains the opportunity family and binds navigation4. Replay41 retains that family
 and binds sight-limited navigation5. Replay44 binds the graph egress family with navigation7 and rewards1.
+Replay45 binds the one-turn corridor family with the same environment.
 CPU contact forecasts remain conservative travel envelopes,
 not simulations of the mob pursuit algorithm.
 

@@ -13,6 +13,9 @@ use crate::game::{Direction, Position, Tick};
 use super::mob_graph_geometry::{
     GraphWaypoint, bend_graph_egress, initial_graph_egress, waypoint_is_walkable,
 };
+use super::mob_graph_stopped_corridor::{
+    perpendicular_graph_egress, stopped_corridor_graph_egress,
+};
 use super::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin, compatibility};
 
 const MAX_EXTRA_WORK: u32 = 16_384;
@@ -24,8 +27,59 @@ pub(super) fn prefer_graph_egress(
     history: &ObservedHazardMemory,
     settled_stop_tick: Tick,
     origin: Option<&PlantEscapeOrigin>,
+    plan: LairSurvivalPlan,
+    work: &mut WorkBudget,
+) -> LairSurvivalPlan {
+    prefer_graph_egress_with_selector(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        plan,
+        work,
+        GraphEgressSelector::MovingBranch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prefer_stopped_corridor_egress(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    plan: LairSurvivalPlan,
+    work: &mut WorkBudget,
+) -> LairSurvivalPlan {
+    prefer_graph_egress_with_selector(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        plan,
+        work,
+        GraphEgressSelector::MovingBranchAndStoppedOneTurn,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GraphEgressSelector {
+    MovingBranch,
+    MovingBranchAndStoppedOneTurn,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prefer_graph_egress_with_selector(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
     mut plan: LairSurvivalPlan,
     work: &mut WorkBudget,
+    selector: GraphEgressSelector,
 ) -> LairSurvivalPlan {
     if observation.parts().rules.version != 10 {
         return plan;
@@ -57,6 +111,7 @@ pub(super) fn prefer_graph_egress(
         completed,
         plan.survival.control.intent.movement,
         &mut extra,
+        selector,
     );
     let Some(next) = next else {
         let _ = work.try_take(extra.spent());
@@ -104,6 +159,7 @@ fn waypoint(
     completed: Option<MobGraphIntent>,
     baseline: MovementIntent,
     work: &mut WorkBudget,
+    selector: GraphEgressSelector,
 ) -> Option<MobGraphIntent> {
     let tick = observation.parts().tick;
     let cell = actor.position.cell()?;
@@ -111,6 +167,14 @@ fn waypoint(
         .mob_graph_intent()
         .filter(|intent| intent.phase != MobGraphPhase::Completed)
     {
+        if selector == GraphEgressSelector::MovingBranch
+            && matches!(
+                active.phase,
+                MobGraphPhase::LeaveStoppedCorridor | MobGraphPhase::ReachStoppedShelter
+            )
+        {
+            return None;
+        }
         if active.expires <= tick {
             return None;
         }
@@ -122,15 +186,28 @@ fn waypoint(
             .turn_assist_units()
             .cast_unsigned();
         if at_waypoint(actor.position, target, tolerance) {
-            if active.phase == MobGraphPhase::ReachShelter {
+            if matches!(
+                active.phase,
+                MobGraphPhase::ReachShelter | MobGraphPhase::ReachStoppedShelter
+            ) {
                 return Some(MobGraphIntent {
                     phase: MobGraphPhase::Completed,
                     ..active
                 });
             }
-            let bend = bend_graph_egress(observation, cell, active.direction, work)?;
+            let (phase, bend) = if active.phase == MobGraphPhase::LeaveStoppedCorridor {
+                (
+                    MobGraphPhase::ReachStoppedShelter,
+                    perpendicular_graph_egress(observation, cell, active.direction, work)?,
+                )
+            } else {
+                (
+                    MobGraphPhase::ReachShelter,
+                    bend_graph_egress(observation, cell, active.direction, work)?,
+                )
+            };
             return Some(MobGraphIntent {
-                phase: MobGraphPhase::ReachShelter,
+                phase,
                 waypoint: bend.cell,
                 direction: bend.direction,
                 last_position: actor.position,
@@ -147,6 +224,24 @@ fn waypoint(
         return waypoint_is_walkable(observation, cell, leg, work).then_some(MobGraphIntent {
             last_position: actor.position,
             ..active
+        });
+    }
+    if baseline == MovementIntent::Stop
+        && selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn
+    {
+        let first = stopped_corridor_graph_egress(observation, actor, work)?;
+        if completed.is_some_and(|intent| completed_rejects_stopped(intent, cell, first)) {
+            return None;
+        }
+        return Some(MobGraphIntent {
+            phase: MobGraphPhase::LeaveStoppedCorridor,
+            waypoint: first.waypoint.cell,
+            direction: first.waypoint.direction,
+            entry_cell: cell,
+            rejected_direction: first.waypoint.direction,
+            mob: first.mob,
+            expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
+            last_position: actor.position,
         });
     }
     let MovementIntent::Direction(baseline) = baseline else {
@@ -168,6 +263,16 @@ fn waypoint(
         expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
         last_position: actor.position,
     })
+}
+
+fn completed_rejects_stopped(
+    completed: MobGraphIntent,
+    entry: crate::game::CellId,
+    first: super::mob_graph_geometry::GraphPursuit,
+) -> bool {
+    completed.entry_cell == entry
+        && completed.mob == first.mob
+        && completed.rejected_direction == first.waypoint.direction
 }
 
 fn mob_remains(observation: &Observation, intent: &MobGraphIntent, work: &mut WorkBudget) -> bool {
@@ -216,7 +321,7 @@ fn proof(
     };
     let (lease, contact) = certify_lair_pulse(observation, &hazards, request, work).ok()?;
     let endpoint = lease.pose_after(hold);
-    if next.phase == MobGraphPhase::LeaveBranch && bounds_overlap_cell(endpoint, next.entry_cell) {
+    if leaving_entry_phase(next.phase) && bounds_overlap_cell(endpoint, next.entry_cell) {
         let extended_until = Tick(
             request
                 .stopped_safe_until
@@ -244,6 +349,13 @@ fn proof(
         return None;
     }
     Some((lease, contact))
+}
+
+fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
+    matches!(
+        phase,
+        MobGraphPhase::LeaveBranch | MobGraphPhase::LeaveStoppedCorridor
+    )
 }
 
 fn bounds_overlap_cell(bounds: PoseBounds, cell: crate::game::CellId) -> bool {
@@ -284,21 +396,5 @@ fn distance(left: Position, right: Position) -> u32 {
 }
 
 #[cfg(test)]
-mod margin_tests {
-    use super::*;
-
-    #[test]
-    fn same_tile_bounds_require_margin_but_exited_bounds_do_not() {
-        let entry = crate::game::CellId::new(5, 5);
-        assert!(rectangle_overlaps_cell(
-            Position { x: 5_610, y: 5_632 },
-            Position { x: 5_917, y: 5_632 },
-            entry,
-        ));
-        assert!(!rectangle_overlaps_cell(
-            Position { x: 5_610, y: 6_234 },
-            Position { x: 5_917, y: 6_234 },
-            entry,
-        ));
-    }
-}
+#[path = "mob_graph_egress_tests.rs"]
+mod tests;

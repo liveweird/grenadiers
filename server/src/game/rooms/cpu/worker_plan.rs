@@ -87,6 +87,7 @@ pub(super) fn plan(job: &mut PlanJob, work: &mut WorkBudget) -> Result<WorkerPla
                 | CpuPolicy::UtilityV69
                 | CpuPolicy::UtilityV70
                 | CpuPolicy::UtilityV71
+                | CpuPolicy::UtilityV72
         )
     {
         let plan = if contact_punch::supports(job.policy) {

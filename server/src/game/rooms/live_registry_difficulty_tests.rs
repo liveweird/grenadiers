@@ -17,8 +17,8 @@ fn live_registry_selects_matching_runtime_and_controller_cpu_profiles() {
         ),
         (
             CpuDifficulty::Hard,
-            CpuProfile::HARD_V71,
-            CpuProfile::HARD_V71,
+            CpuProfile::HARD_V72,
+            CpuProfile::HARD_V72,
         ),
     ] {
         let configuration = configuration(

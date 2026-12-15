@@ -43,8 +43,9 @@ controller summary and may persist after elimination; they are not active-goal d
 The [dated comparison](../history/cpu-live-evaluation-2026-11-05.md) records the observed seed
 coverage and current Easy/Standard equivalence.
 
-Use the `hard71_graph_` Rust tests for the active Hard policy. They compare the same
-queued owner inputs against Hard70 and verify Hard71 through private Replay44.
+Use the `hard72_stopped_corridor_` Rust tests for the active Hard policy. They compare
+queued owner inputs against Hard71 and verify Hard72 through private Replay45.
+The `hard71_graph_` tests retain the earlier Hard70 comparison and Replay44 verification.
 
 ## Offline challenger reference runner
 

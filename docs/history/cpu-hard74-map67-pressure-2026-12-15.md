@@ -37,18 +37,21 @@ establish that the bot has a safe escape.
   Seat Three. A rival bomb has 16 updates left. The equivalent ordinary
   diagnostic reproduces West and the exact 3,716 work units. Its plant
   candidates fail `TeleporterSupport(VisibleBombs)`.
-- At 588, a blast reaches the selected rival and a block. That rival
-  planted a bomb five updates earlier. Live planning interrupts the
-  approach and accepts North. The other two selected-rival overlaps were
-  counted without recording their decisions.
+- At 588 and 594, the blast reaches selected rival Seat Three. Seat Three
+  planted a bomb at 583 in `(5,7)`. The bot interrupts its attack approach
+  and takes two certified three-update North moves while evading.
+- At 1,149, the blast reaches Seat Three and no bombs remain visible.
+  Two mobs share the actor's row. The bot keeps its attack approach and
+  takes a certified 12-update South move with 65,535 work units spent.
 - At 666, the blast reaches Seat Two while the selected rival remains
   Seat Three. Live planning resumes the approach with North.
 
 At 588 and 666 the older diagnostic chooses Stop while live Hard74
 chooses North, so its refusal does not establish a cause for the live
-decisions. Use this case to distinguish reaching a firing position from
-deciding to plant there. The census alone does not establish a missed
-safe attack.
+decisions. The bot has room to plant at all three selected-rival overlaps
+and takes a certified move at each. The census finds no stationary
+selected-rival firing window in this round. Whether a safe plant could
+replace one of those moves remains untested.
 
 ## Reproduction
 
@@ -77,5 +80,5 @@ zero failed, dropped or outstanding jobs.
 | --- | --- |
 | `cpu-hard74-map67-pressure/native-map67-pressure-audit.log` | `e7fede185b12308901cec764ecff029b74e8ad6a71fb27d6613d36009280da9d` |
 | `cpu-hard74-map67-pressure/map67-pressure-audit.patch` | `357c0e14bb08a489f1afef3217c80499e8281da374e72a6758959cd56a9754de` |
-| `cpu-hard74-map67-pressure-census/native-map67-pressure-census.log` | `06fdf891aa56f05c4168b16f22d1f510c8f4a678514298a5f90f5d9190d5f5fb` |
-| [Archived census fixture](fixtures/cpu-hard74-map67-pressure-census.patch) | `d6f5ffdcd736ef91e9bb738be79020c80da00deb094c815676cdf2a9f2fd4129` |
+| `cpu-hard74-map67-pressure-census/native-map67-pressure-census.log` | `a99de45a2d7a7944e80d106592e5a66eb4298588dc1145bfe529db0accec1d51` |
+| [Archived census fixture](fixtures/cpu-hard74-map67-pressure-census.patch) | `9e636d39e3abe6f843236e6e1b77a8f9439a78c60cc49df58d58c1aff46175d7` |

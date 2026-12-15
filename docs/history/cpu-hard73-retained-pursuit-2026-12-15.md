@@ -24,6 +24,7 @@ outstanding worker jobs.
 
 The integrated Hard73 runtime matches all 72 experimental tapes. Private
 Replay46 binds Hard73 to the same arena, navigation and reward rules.
+All 72 Hard72 comparison tapes also match the v1.3.84 release exactly.
 The focused controller test confirms that only Hard73 can retain guidance
 after a confirmed terminal Stop while revoking pulse and contact authority.
 

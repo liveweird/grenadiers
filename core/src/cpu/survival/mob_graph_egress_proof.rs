@@ -49,10 +49,7 @@ pub(super) fn certify_graph_egress(
         ) {
             return Some(selected);
         }
-        let Some(shorter) = next_shorter_hold(candidate, retry_shorter) else {
-            return None;
-        };
-        candidate = shorter;
+        candidate = next_shorter_hold(candidate, retry_shorter)?;
     }
 }
 
@@ -61,25 +58,6 @@ const fn next_shorter_hold(current: u8, retry_shorter: bool) -> Option<u8> {
         Some(current - 1)
     } else {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::next_shorter_hold;
-
-    #[test]
-    fn shorter_retry_is_descending_bounded_and_opt_in() {
-        assert_eq!(next_shorter_hold(12, false), None);
-        let mut holds = Vec::new();
-        let mut candidate = 12;
-        holds.push(candidate);
-        while let Some(shorter) = next_shorter_hold(candidate, true) {
-            holds.push(shorter);
-            candidate = shorter;
-        }
-        assert_eq!(holds, (1..=12).rev().collect::<Vec<_>>());
-        assert_eq!(next_shorter_hold(1, true), None);
     }
 }
 
@@ -171,4 +149,23 @@ fn distance(left: Position, right: Position) -> u32 {
     left.x
         .abs_diff(right.x)
         .saturating_add(left.y.abs_diff(right.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_shorter_hold;
+
+    #[test]
+    fn shorter_retry_is_descending_bounded_and_opt_in() {
+        assert_eq!(next_shorter_hold(12, false), None);
+        let mut holds = Vec::new();
+        let mut candidate = 12;
+        holds.push(candidate);
+        while let Some(shorter) = next_shorter_hold(candidate, true) {
+            holds.push(shorter);
+            candidate = shorter;
+        }
+        assert_eq!(holds, (1..=12).rev().collect::<Vec<_>>());
+        assert_eq!(next_shorter_hold(1, true), None);
+    }
 }

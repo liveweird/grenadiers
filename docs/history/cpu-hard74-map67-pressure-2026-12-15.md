@@ -21,6 +21,35 @@ attack. The positive control confirms that the bot plants when a useful
 target and a certified escape coincide. The sampled refusal totals
 reproduce the worker's actual charged work.
 
+## Full-round census
+
+The reporting-only census recorded all 170 paid worker observations for
+the living bot. It had available bomb capacity at 152 and visible rivals
+at all 170. Of 111 opponent-target observations, only three overlap the
+selected rival with a blast from the current origin. A blast from that
+origin overlaps any rival at 54 observations and a soft block at 36.
+Those groups overlap. Of the 87 observations with either kind of overlap,
+86 had no plant and 32 of those chose Stop. Overlap uses current public
+geometry. It does not predict where a rival will be at detonation or
+establish that the bot has a safe escape.
+
+- At 462, the blast reaches soft block `(9,8)` while the bot targets
+  Seat Three. A rival bomb has 16 updates left. The equivalent ordinary
+  diagnostic reproduces West and the exact 3,716 work units. Its plant
+  candidates fail `TeleporterSupport(VisibleBombs)`.
+- At 588, a blast reaches the selected rival and a block. That rival
+  planted a bomb five updates earlier. Live planning interrupts the
+  approach and accepts North. The other two selected-rival overlaps were
+  counted without recording their decisions.
+- At 666, the blast reaches Seat Two while the selected rival remains
+  Seat Three. Live planning resumes the approach with North.
+
+At 588 and 666 the older diagnostic chooses Stop while live Hard74
+chooses North, so its refusal does not establish a cause for the live
+decisions. Use this case to distinguish reaching a firing position from
+deciding to plant there. The census alone does not establish a missed
+safe attack.
+
 ## Reproduction
 
 Apply the [reporting-only fixture](fixtures/cpu-hard74-map67-pressure.patch)
@@ -37,7 +66,16 @@ cargo +1.100.1 test --release --locked -p grenadiers-server --lib \
 The Replay47 case uses arena seed 67, simulation root 113, CPU seed
 label 71 and the Bomb Retreat human script.
 
+For the full census, apply the [follow-up fixture](fixtures/cpu-hard74-map67-pressure-census.patch)
+after the reporting fixture, then run the exact test
+`game::rooms::roster_owner::hard74_map67_pressure_tests::hard74_map67_seat_four_pressure_census_is_reporting_only`
+with the same Cargo arguments. The instrumented round again matches the
+control inputs, final simulation and reports exactly and finishes with
+zero failed, dropped or outstanding jobs.
+
 | Local evidence | SHA-256 |
 | --- | --- |
 | `cpu-hard74-map67-pressure/native-map67-pressure-audit.log` | `e7fede185b12308901cec764ecff029b74e8ad6a71fb27d6613d36009280da9d` |
 | `cpu-hard74-map67-pressure/map67-pressure-audit.patch` | `357c0e14bb08a489f1afef3217c80499e8281da374e72a6758959cd56a9754de` |
+| `cpu-hard74-map67-pressure-census/native-map67-pressure-census.log` | `06fdf891aa56f05c4168b16f22d1f510c8f4a678514298a5f90f5d9190d5f5fb` |
+| [Archived census fixture](fixtures/cpu-hard74-map67-pressure-census.patch) | `d6f5ffdcd736ef91e9bb738be79020c80da00deb094c815676cdf2a9f2fd4129` |

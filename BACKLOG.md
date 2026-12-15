@@ -103,8 +103,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     motion at update 1763 still exposes the bot to contact along the open
     corridor. Shortening the East hold before turning South admits two
     native routes with a single possible start and delays elimination by
-    up to 139 updates. Wider windows still fail. Keep the route experimental
-    and prioritize earlier defensive opportunities. The [Hard71 plant feasibility screen](docs/history/cpu-hard71-mob-plant-feasibility-2026-12-14.md)
+    up to 139 updates. Wider windows still fail for that departure. The
+    [Map 29 junction continuation](docs/history/cpu-hard70-map29-junction-exit-2026-12-15.md)
+    certifies a later East exit and a short North route before a possible
+    Teleporter reveal. The shorter North route admits seven start ticks
+    and delays elimination by 725 updates relative to the aligned control.
+    Keep the sequence experimental while the earlier legs still require
+    single starts. The [Hard71 plant feasibility screen](docs/history/cpu-hard71-mob-plant-feasibility-2026-12-14.md)
     finds ordinary escape certificates for all 40 trials across three maps.
     All fail contact authorization. The current reach bound covers every
     terminal refuge at all six bases with a mob in the current blast.

@@ -1,0 +1,73 @@
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -153,0 +154 @@
++        (0, 1) => -1,
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -155,2 +155,2 @@
+-        matches!(north_legs, 0 | 2 | 3),
+-        "junction exit uses zero, two, or three north legs"
++        matches!(north_legs, 0 | 1 | 2 | 3),
++        "junction exit uses zero through three north legs"
+@@ -175 +175 @@
+-                north_tail_updates: 1,
++                north_tail_updates: 10,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -188 +188 @@
+-        3,
++        1,
+@@ -200,2 +200,2 @@
+-    assert_eq!(route.attempts[2].north_legs, 3);
+-    assert_eq!(route.attempts[2].north_tail_updates, 1);
++    assert_eq!(route.attempts[2].north_legs, 1);
++    assert_eq!(route.attempts[2].north_tail_updates, 10);
+@@ -204,8 +204,6 @@
+-        Some(grenadiers_core::game::CellId::new(13, 9))
+-    );
+-    assert!(matches!(
+-        route.attempts[2].failure,
+-        Some(Hard70ProtectedRouteWitnessFailure::Certification(failure))
+-            if failure.stage == FiniteRouteStage::Teleporter
+-    ));
+-    assert_eq!(eliminated_at(&trial), Some(1_908));
++        Some(grenadiers_core::game::CellId::new(13, 10))
++    );
++    assert!(route.attempts[2].selected);
++    assert_eq!(route.attempts[2].survive_until, Some(Tick(1_905)));
++    assert_eq!(route.attempts[2].work, 1_136);
++    assert_eq!(eliminated_at(&trial), Some(2_608));
+@@ -237 +235 @@
+-    let first_ordinary = route.attempts[1]
++    let first_ordinary = route.attempts[2]
+@@ -263,4 +261,9 @@
+-        assert_eq!(
+-            first_ordinary.as_ref().unwrap()["action"],
+-            "Movement(Some(West))"
+-        );
++        let north_ticks = junction_actions
++            .iter()
++            .filter_map(|action| {
++                let tick = action["preOperationLifecycleTick"].as_u64()?;
++                (tick <= 1_905 && action["action"] == "Movement(Some(North))").then_some(tick)
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(north_ticks, [1_869, 1_884]);
++        assert_eq!(first_ordinary.as_ref().unwrap()["action"], "Movement(None)");
+@@ -269 +272 @@
+-            1_869
++            1_908
+@@ -271,5 +274,8 @@
+-        assert!(
+-            !junction_actions
+-                .iter()
+-                .any(|action| action["action"] == "Movement(Some(North))")
+-        );
++        let settled = trial
++            .steps
++            .iter()
++            .find(|step| step["tick"] == 1_905)
++            .unwrap();
++        assert_eq!(settled["focal"]["position"]["x"], 13_824);
++        assert_eq!(settled["focal"]["position"]["y"], 10_737);
++        assert_eq!(settled["focal"]["position"]["cell"], json!([13, 10]));

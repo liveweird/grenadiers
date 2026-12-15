@@ -15,27 +15,30 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The v1.3.84 tag points to `4538473e49234a5546c80efb430075431e0333ad`.
-Its Git tree matches the tested candidate `4056a66eac5aa11a6163c30f048627c53dde85d2`.
-The promoted local Linux arm64 image is `grenadiers-app:v1.3.84` with image ID
-`sha256:f380e47fb6d16e732701a6d9af2d64a61af3fa8b2531a75525012cb7b942b8c7`.
-[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.84)
+The v1.3.85 tag points to `321e01eb5e036d37114f15345f4ce59065e14766`.
+Its Git tree matches the tested candidate `9250ef2ba926bbb2acff40989433f20645b063eb`.
+The promoted local Linux arm64 image is `grenadiers-app:v1.3.85` with image ID
+`sha256:cb4e2fdffd46ed7aa2472fdfba130de99d1b9241cc2f4ef328adc186e883a234`.
+[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.85)
 
 - `scripts/gates.sh server-parallel` passed the 4,194,304 item configurations
   in 32 partitions per profile in debug, release and instrumented coverage.
-  Line coverage was 93.06% against the 90% floor. The separate Linux job
-  passed its debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49431770954/job/152158459434)
-- The repository, web, static E2E, dependency security and strict Kubernetes schema
-  checks passed. The image passed the configured Trivy gate with zero fixable
-  HIGH or CRITICAL findings.
+  Line coverage was 93.07% against the 90% floor. The separate Linux job
+  passed its debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49441282326/job/152191061520)
+- The repository check passed. The web, static E2E, dependency audit and strict
+  Kubernetes schema checks reuse verified v1.3.84 inputs. Cargo lockfile changes
+  only update the two workspace package versions. The new image passed the
+  configured Trivy gate with zero fixable HIGH or CRITICAL findings.
 - Isolated Compose passed all 28 real browser scenarios. Isolated OrbStack
   Kubernetes passed both browser smokes. Both ran the same tested image and
   passed health, readiness and a WebSocket upgrade.
-- The integrated Hard72 planner matched all 72 opt-in development tapes, including
-  accepted inputs, final states and reports. [Hard72 pursuit evidence](history/cpu-hard72-corridor-2026-12-15.md)
+- The integrated Hard73 planner matched all 72 opt-in development tapes. The
+  historical Hard72 planner also matched all 72 v1.3.84 tapes. Both comparisons
+  include accepted inputs, final states and reports. [Hard73 pursuit evidence](history/cpu-hard73-retained-pursuit-2026-12-15.md)
 
-The [v1.3.83 pursuit record](history/cpu-hard71-pursuit-2026-12-14.md#release-verification)
-retains the preceding release evidence. The [v1.3.82 pilot runner record](history/cpu-program12-runner-2026-12-12.md)
+The [v1.3.84 pursuit record](history/cpu-hard72-corridor-2026-12-15.md#release-verification)
+and [v1.3.83 pursuit record](history/cpu-hard71-pursuit-2026-12-14.md#release-verification)
+retain their release evidence. The [v1.3.82 pilot runner record](history/cpu-program12-runner-2026-12-12.md)
 contains fixture and preview evidence. The
 [v1.3.81 native integration record](history/cpu-native-integration-2026-12-12.md) retains the frozen
 scripted run and Linux preview acceptance. The [v1.3.80 builder refresh](history/rust-builder-refresh-2026-12-12.md)

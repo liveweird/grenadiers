@@ -138,8 +138,9 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Restoring the waypoint for fresh proof reaches a north turn and delays the
     focal elimination by 29 updates. The [automatic retention screen](docs/history/cpu-hard73-retained-pursuit-2026-12-15.md)
     reproduces that turn while preserving the other 70 of 72 trajectories.
-    The later north lane still fails the extra stopped-safety check. Look for an
-    earlier departure that can clear the entry tile while preserving that check.
+    The earlier North942 departure passes the full check but the next renewal
+    refuses all four independently tested durations. Close this north route
+    at the current margin and prioritize a different pursuit exit.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit

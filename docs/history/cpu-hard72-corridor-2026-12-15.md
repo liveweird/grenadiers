@@ -37,3 +37,24 @@ The production Hard72 runtime matched all 72 opt-in experimental tapes
 exactly, including the ordered inputs, final simulation and round
 reports. The focused release tests also exercise the Map 41 exit, both
 unchanged controls and Replay44/45 compatibility.
+
+## Release verification
+
+The v1.3.84 tag points to `4538473e49234a5546c80efb430075431e0333ad`.
+Its Git tree matches the tested candidate `4056a66eac5aa11a6163c30f048627c53dde85d2`.
+The promoted local Linux arm64 image is `grenadiers-app:v1.3.84` with image ID
+`sha256:f380e47fb6d16e732701a6d9af2d64a61af3fa8b2531a75525012cb7b942b8c7`.
+[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.84)
+
+- `scripts/gates.sh server-parallel` passed the 4,194,304 item configurations
+  in 32 partitions per profile in debug, release and instrumented coverage.
+  Line coverage was 93.06% against the 90% floor. The separate Linux job
+  passed its debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49431770954/job/152158459434)
+- The repository, web, static E2E, dependency security and strict Kubernetes schema
+  checks passed. The image passed the configured Trivy gate with zero fixable
+  HIGH or CRITICAL findings.
+- Isolated Compose passed all 28 real browser scenarios. Isolated OrbStack
+  Kubernetes passed both browser smokes. Both ran the same tested image and
+  passed health, readiness and a WebSocket upgrade.
+- The integrated Hard72 planner matched all 72 opt-in development tapes, including
+  accepted inputs, final states and reports.

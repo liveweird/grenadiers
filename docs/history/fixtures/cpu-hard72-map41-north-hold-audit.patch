@@ -1,0 +1,174 @@
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -114,7 +114,16 @@
+     else {
+         return plan;
+     };
+-    let mut extra = WorkBudget::new(work.remaining().min(MAX_EXTRA_WORK));
++    let child_limit = work.remaining().min(MAX_EXTRA_WORK);
++    if observation.parts().tick == Tick(957) {
++        eprintln!(
++            "MAP41_B957_BUDGET outer_limit={} outer_spent={} outer_remaining={} child_limit={child_limit}",
++            work.limit(),
++            work.spent(),
++            work.remaining(),
++        );
++    }
++    let mut extra = WorkBudget::new(child_limit);
+     let next = waypoint(
+         observation,
+         actor,
+@@ -371,6 +380,17 @@
+         (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
+     )
+     .ok()?;
++    if trace_early_north && parts.tick == Tick(957) {
++        diagnose_independent_north_holds(
++            observation,
++            history,
++            actor,
++            settled_stop_tick,
++            next,
++            work.limit(),
++            work.spent(),
++        );
++    }
+     let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
+     let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
+     for hold in (1..=maximum_hold).rev() {
+@@ -460,6 +480,135 @@
+     None
+ }
+ 
++#[allow(clippy::too_many_arguments)]
++fn diagnose_independent_north_holds(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    actor: &VisibleActor,
++    settled_stop_tick: Tick,
++    next: MobGraphIntent,
++    child_limit: u32,
++    prefix_spent: u32,
++) {
++    let parts = observation.parts();
++    let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
++        return;
++    };
++    let orders: [(&str, &[u8]); 5] = [
++        ("N12", &[12]),
++        ("N9", &[9]),
++        ("N6", &[6]),
++        ("N3", &[3]),
++        ("N12_N9_N6_N3", &[12, 9, 6, 3]),
++    ];
++    for (label, holds) in orders {
++        let mut arm = WorkBudget::new(child_limit);
++        if arm.try_take(prefix_spent).is_err() {
++            eprintln!(
++                "MAP41_B957_ARM label={label} stage=prefix_exhausted limit={child_limit} prefix={prefix_spent}"
++            );
++            continue;
++        }
++        let Ok(hazards) = forecast(
++            observation,
++            history,
++            None,
++            ForecastLimits::default(),
++            &mut arm,
++        ) else {
++            eprintln!(
++                "MAP41_B957_ARM label={label} stage=forecast_failed limit={child_limit} spent={}",
++                arm.spent()
++            );
++            continue;
++        };
++        let mut selected = None;
++        for hold in holds.iter().copied() {
++            let request = PulseRequest {
++                movement: MovementIntent::Direction(next.direction),
++                hold_ticks: hold,
++                start_window: TickWindow {
++                    start: Tick(parts.tick.0 + 1),
++                    end: Tick(end),
++                },
++                stopped_safe_until: Tick(end + u64::from(hold) + 9),
++                mode: RouteMode::CertifiedOnly,
++                settled_stop_tick,
++            };
++            let Ok((lease, _contact)) =
++                certify_lair_pulse(observation, &hazards, request, &mut arm)
++            else {
++                eprintln!(
++                    "MAP41_B957_ARM label={label} hold={hold} stage=pulse_failed spent={} remaining={}",
++                    arm.spent(),
++                    arm.remaining(),
++                );
++                continue;
++            };
++            let endpoint = lease.pose_after(hold);
++            if leaving_entry_phase(next.phase) && bounds_overlap_cell(endpoint, next.entry_cell) {
++                let extended = PulseRequest {
++                    stopped_safe_until: Tick(
++                        request.stopped_safe_until.0
++                            + crate::cpu::routing::STOPPED_PUBLICATION_TICKS,
++                    ),
++                    ..request
++                };
++                if certify_lair_pulse(observation, &hazards, extended, &mut arm).is_err() {
++                    eprintln!(
++                        "MAP41_B957_ARM label={label} hold={hold} stage=margin_failed endpoint={endpoint:?} spent={} remaining={}",
++                        arm.spent(),
++                        arm.remaining(),
++                    );
++                    continue;
++                }
++            }
++            let Some(actor_work) = parts
++                .actors
++                .len()
++                .checked_mul(8)
++                .and_then(|value| u32::try_from(value).ok())
++            else {
++                continue;
++            };
++            if arm.try_take(actor_work).is_err() {
++                eprintln!(
++                    "MAP41_B957_ARM label={label} hold={hold} stage=rival_budget_failed spent={} remaining={}",
++                    arm.spent(),
++                    arm.remaining(),
++                );
++                continue;
++            }
++            let Ok(pit) = pit_clear(observation, &lease, &mut arm) else {
++                eprintln!(
++                    "MAP41_B957_ARM label={label} hold={hold} stage=pit_budget_failed spent={} remaining={}",
++                    arm.spent(),
++                    arm.remaining(),
++                );
++                continue;
++            };
++            let target = Position::center(next.waypoint);
++            let rivals =
++                compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint);
++            let advances = bounds_advance(endpoint, actor.position, target);
++            eprintln!(
++                "MAP41_B957_ARM label={label} hold={hold} stage=full pit={pit} rivals={rivals} advances={advances} endpoint={endpoint:?} spent={} remaining={}",
++                arm.spent(),
++                arm.remaining(),
++            );
++            if pit && rivals && advances {
++                selected = Some(hold);
++                break;
++            }
++        }
++        eprintln!(
++            "MAP41_B957_ARM_RESULT label={label} selected={selected:?} limit={child_limit} prefix={prefix_spent} spent={} remaining={}",
++            arm.spent(),
++            arm.remaining(),
++        );
++    }
++}
++
+ fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
+     matches!(
+         phase,

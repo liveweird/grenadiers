@@ -103,12 +103,19 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.86 — 2026-12-15
+
+Hard CPU opponents can choose a junction that keeps them clear of a nearby mob's
+sightline while they are being pursued. Each move still needs a fresh safety proof.
+[Development comparison](history/cpu-hard74-junction-sightline-2026-12-15.md) ·
+[Release verification](verification.md#latest-release-verification)
+
 ## v1.3.85 — 2026-12-15
 
 After a confirmed Stop, Hard CPU opponents can recheck an escape waypoint when the arena changes.
 The next movement requires a fresh proof and may use a shorter duration.
 [Development comparison](history/cpu-hard73-retained-pursuit-2026-12-15.md) ·
-[Release verification](verification.md#latest-release-verification)
+[Release verification](history/cpu-hard73-retained-pursuit-2026-12-15.md#release-verification)
 
 ## v1.3.84 — 2026-12-15
 

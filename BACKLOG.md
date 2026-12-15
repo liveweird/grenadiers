@@ -119,6 +119,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reconstructs a wall-clear mob path within the travel bound at the first
     refusal of each of the eight ordinary East-first routes. Prioritize a
     different escape route over a wall-model refinement for those cases.
+    The [Map 41 South and East trials](docs/history/cpu-hard71-map41-south-setup-2026-12-15.md)
+    find a certified departure at 795 before another player clips South.
+    Continuing East instead of reversing at 825 delays elimination by 80
+    updates. Test a public-geometry trigger for retaining the escape leg
+    and screen its effect on ordinary trajectories across maps.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit

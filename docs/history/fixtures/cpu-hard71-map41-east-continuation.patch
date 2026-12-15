@@ -1,0 +1,350 @@
+--- a/core/src/cpu/experimental/map67_east_setup.rs
++++ b/core/src/cpu/experimental/map67_east_setup.rs
+@@ -35,0 +36,5 @@
++struct SetupScope {
++    stages: Vec<(Trial, Map67EastSetupWitness)>,
++    current: Option<usize>,
++}
++
+@@ -37 +42 @@
+-    static ACTIVE: RefCell<Option<(Trial, Map67EastSetupWitness)>> = const { RefCell::new(None) };
++    static ACTIVE: RefCell<Option<SetupScope>> = const { RefCell::new(None) };
+@@ -64,2 +69,28 @@
+-    assert!((1..=12).contains(&maximum_hold));
+-    assert!(matches!(direction, Direction::East | Direction::South));
++    let (value, mut stages) =
++        with_directional_setup_sequence(seat, &[(basis, direction, maximum_hold)], operation);
++    (value, stages.pop().expect("one configured setup"))
++}
++
++pub fn with_directional_setup_sequence<T>(
++    seat: SeatId,
++    specifications: &[(Tick, Direction, u8)],
++    operation: impl FnOnce() -> T,
++) -> (T, Vec<Map67EastSetupWitness>) {
++    assert!((1..=3).contains(&specifications.len()));
++    assert!(specifications.windows(2).all(|pair| pair[0].0 < pair[1].0));
++    let stages = specifications
++        .iter()
++        .map(|&(basis, direction, maximum_hold)| {
++            assert!((1..=12).contains(&maximum_hold));
++            assert!(matches!(direction, Direction::East | Direction::South));
++            (
++                Trial {
++                    seat,
++                    basis,
++                    direction,
++                    maximum_hold,
++                },
++                Map67EastSetupWitness::default(),
++            )
++        })
++        .collect();
+@@ -70,9 +101,4 @@
+-                .replace((
+-                    Trial {
+-                        seat,
+-                        basis,
+-                        direction,
+-                        maximum_hold,
+-                    },
+-                    Map67EastSetupWitness::default(),
+-                ))
++                .replace(SetupScope {
++                    stages,
++                    current: None
++                })
+@@ -85 +111 @@
+-    let (_, witness) = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope"));
++    let retained = ACTIVE.with(|active| active.borrow_mut().take().expect("active scope"));
+@@ -87 +113,8 @@
+-    (value, witness)
++    (
++        value,
++        retained
++            .stages
++            .into_iter()
++            .map(|(_, witness)| witness)
++            .collect(),
++    )
+@@ -100,5 +133,14 @@
+-        active
+-            .borrow()
+-            .as_ref()
+-            .map(|(trial, _)| *trial)
+-            .filter(|trial| trial.seat == parts.recipient && trial.basis == parts.tick)
++        let mut active = active.borrow_mut();
++        let scope = active.as_mut()?;
++        let index = scope
++            .stages
++            .iter()
++            .position(|(trial, _)| trial.seat == parts.recipient && trial.basis == parts.tick)?;
++        if scope.stages[..index]
++            .iter()
++            .any(|(_, witness)| witness.selected_hold.is_none())
++        {
++            return None;
++        }
++        scope.current = Some(index);
++        Some(scope.stages[index].0)
+@@ -190 +232 @@
+-        if displacement(trial.direction, actor, endpoint.min()).unwrap_or_default() <= 0 {
++        if displacement(trial.direction, actor, endpoint.min()) <= 0 {
+@@ -217 +259 @@
+-fn displacement(direction: Direction, start: Position, end: Position) -> Option<i32> {
++fn displacement(direction: Direction, start: Position, end: Position) -> i32 {
+@@ -219,3 +261,4 @@
+-        Direction::East if start.y == end.y => Some(end.x - start.x),
+-        Direction::South if start.x == end.x => Some(end.y - start.y),
+-        _ => None,
++        Direction::East => end.x - start.x,
++        Direction::South => end.y - start.y,
++        Direction::West => start.x - end.x,
++        Direction::North => start.y - end.y,
+@@ -231,2 +274,2 @@
+-    let Some(requested) = displacement(direction, start, end).filter(|distance| *distance >= 0)
+-    else {
++    let requested = displacement(direction, start, end);
++    if requested < 0 {
+@@ -234 +277 @@
+-    };
++    }
+@@ -251,9 +294,38 @@
+-    crate::game::player_collision::clip_player_segment(
+-        observation.parts().recipient,
+-        start,
+-        direction,
+-        requested,
+-        &obstacles,
+-    )
+-    .distance
+-        == requested
++    let (aligned, correction) = match direction {
++        Direction::East => (
++            Position {
++                x: start.x,
++                y: end.y,
++            },
++            if end.y < start.y {
++                Direction::North
++            } else {
++                Direction::South
++            },
++        ),
++        Direction::South => (
++            Position {
++                x: end.x,
++                y: start.y,
++            },
++            if end.x < start.x {
++                Direction::West
++            } else {
++                Direction::East
++            },
++        ),
++        _ => return false,
++    };
++    let clear = |position, direction, distance| {
++        crate::game::player_collision::clip_player_segment(
++            observation.parts().recipient,
++            position,
++            direction,
++            distance,
++            &obstacles,
++        )
++        .distance
++            == distance
++    };
++    clear(start, correction, displacement(correction, start, aligned))
++        && clear(aligned, direction, requested)
+@@ -263,3 +335 @@
+-    ACTIVE.with(|active| {
+-        let mut active = active.borrow_mut();
+-        let witness = &mut active.as_mut().expect("active scope").1;
++    update_witness(|witness| {
+@@ -273,13 +343,7 @@
+-    ACTIVE.with(|active| {
+-        active
+-            .borrow_mut()
+-            .as_mut()
+-            .expect("active scope")
+-            .1
+-            .attempts
+-            .push(Map67EastSetupAttempt {
+-                hold,
+-                result: result.to_owned(),
+-                work_before,
+-                work_after,
+-            });
++    update_witness(|witness| {
++        witness.attempts.push(Map67EastSetupAttempt {
++            hold,
++            result: result.to_owned(),
++            work_before,
++            work_after,
++        });
+@@ -290,3 +354 @@
+-    ACTIVE.with(|active| {
+-        let mut active = active.borrow_mut();
+-        let witness = &mut active.as_mut().expect("active scope").1;
++    update_witness(|witness| {
+@@ -297,0 +360,9 @@
++
++fn update_witness(update: impl FnOnce(&mut Map67EastSetupWitness)) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let scope = active.as_mut().expect("active scope");
++        let index = scope.current.expect("selected stage");
++        update(&mut scope.stages[index].1);
++    });
++}
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -44 +44,2 @@
+-    Map67EastSetupAttempt, Map67EastSetupWitness, with_directional_setup, with_map67_east_setup,
++    Map67EastSetupAttempt, Map67EastSetupWitness, with_directional_setup,
++    with_directional_setup_sequence, with_map67_east_setup,
+--- a/server/src/game/rooms/roster_owner/map67_east_setup_tests.rs
++++ b/server/src/game/rooms/roster_owner/map67_east_setup_tests.rs
+@@ -8 +8 @@
+-            with_map67_east_setup,
++            with_directional_setup_sequence, with_map67_east_setup,
+@@ -34,0 +35 @@
++    seat_two_eliminated: Option<u64>,
+@@ -80 +81,2 @@
+-    let tick = driver.runtime.state_for_test().unwrap().tick();
++    let state = driver.runtime.state_for_test().unwrap();
++    let tick = state.tick();
+@@ -83 +85 @@
+-        let Some(active) = active.as_mut().filter(|active| active.traces_tick(tick)) else {
++        let Some(active) = active.as_mut() else {
+@@ -86,2 +88,8 @@
+-        let state = driver.runtime.state_for_test().unwrap();
+-        let seat_two = state.actor(SeatId::Two).map(|actor| actor.position());
++        let seat_two = state.actor(SeatId::Two);
++        if active.seat_two_eliminated.is_none() && seat_two.is_some_and(|actor| !actor.alive()) {
++            active.seat_two_eliminated = Some(tick.0);
++        }
++        if !active.traces_tick(tick) {
++            return;
++        }
++        let seat_two = seat_two.map(|actor| actor.position());
+@@ -277,0 +286,116 @@
++#[test]
++#[ignore = "bounded Hard71 Map 41 East turn after the certified South setup"]
++fn selected_hard71_map41_east_turn() {
++    run_map41_east_stages(2);
++}
++
++#[test]
++#[ignore = "bounded Hard71 Map 41 East continuation past an ordinary reversal"]
++fn selected_hard71_map41_east_continuation() {
++    run_map41_east_stages(3);
++}
++
++fn run_map41_east_stages(stage_count: usize) {
++    let basis = Tick(795);
++    let case = EvaluationCase {
++        label: "hard71-map41-east-turn",
++        arena_seed: 41,
++        ..case()
++    };
++    let specs = [
++        (basis, Direction::South, 12),
++        (Tick(810), Direction::East, 12),
++        (Tick(825), Direction::East, 12),
++    ];
++    let previous_stages = stage_count - 1;
++    let branch_tick = specs[previous_stages].0;
++    let ((control, control_stages), baseline) = capture(true, basis, || {
++        with_directional_setup_sequence(SeatId::Two, &specs[..previous_stages], || {
++            run_v71(case, FULL_ROUND_CAP)
++        })
++    });
++    let ((candidate, stages), trace) = capture(true, basis, || {
++        with_directional_setup_sequence(SeatId::Two, &specs[..stage_count], || {
++            run_v71(case, FULL_ROUND_CAP)
++        })
++    });
++    let control = control.expect("Map 41 South setup control");
++    let candidate = candidate.expect("Map 41 two-stage candidate");
++    assert_common(&control);
++    assert_common(&candidate);
++    assert_eq!(control_stages, stages[..previous_stages]);
++    assert!(
++        control_stages
++            .iter()
++            .all(|stage| stage.selected_hold == Some(12))
++    );
++    assert_eq!(stages[previous_stages].basis, Some(branch_tick));
++    assert_eq!(stages[previous_stages].selected_hold, Some(12));
++    let accepted_operations_exact = baseline.operation_stream == trace.operation_stream;
++    let branch_index = |active: &Active| {
++        active
++            .operation_stream
++            .iter()
++            .position(|(tick, operation)| {
++                *tick == branch_tick
++                    && matches!(
++                        operation,
++                        EvaluationOperation::CpuAction {
++                            seat: SeatId::Two,
++                            ..
++                        }
++                    )
++            })
++            .expect("Seat Two branch action was accepted")
++    };
++    let accepted_prefix_operations = branch_index(&baseline);
++    assert_eq!(
++        baseline.operation_stream[..accepted_prefix_operations],
++        trace.operation_stream[..branch_index(&trace)]
++    );
++    let stop = branch_tick.0 + 12;
++    let (endpoint, baseline_death, candidate_death) = match stage_count {
++        2 => ((10_189, 7_680), 870, 876),
++        3 => ((10_803, 7_680), 876, 956),
++        _ => unreachable!("bounded staged trial"),
++    };
++    assert!(
++        trace.operations.iter().any(
++            |entry| entry["tick"] == branch_tick.0 && entry["action"] == "Movement(Some(East))"
++        )
++    );
++    assert!(
++        trace
++            .operations
++            .iter()
++            .any(|entry| entry["tick"] == stop && entry["action"] == "Movement(None)")
++    );
++    let pose = &trace
++        .steps
++        .iter()
++        .find(|frame| frame["tick"] == stop)
++        .expect("stop frame")["seatTwoPhysical"];
++    assert_eq!(
++        (pose["x"].as_i64(), pose["y"].as_i64()),
++        (Some(endpoint.0), Some(endpoint.1))
++    );
++    assert_eq!(baseline.seat_two_eliminated, Some(baseline_death));
++    assert_eq!(trace.seat_two_eliminated, Some(candidate_death));
++    assert!(!accepted_operations_exact);
++    println!(
++        "GRENADIERS_CPU_HARD71_MAP41_EAST_STAGES={}",
++        json!({
++            "stageCount": stage_count,
++            "controlEliminationTick": baseline.seat_two_eliminated,
++            "candidateEliminationTick": trace.seat_two_eliminated,
++            "stages": format!("{stages:?}"),
++            "control": control.measurement.deterministic,
++            "candidate": candidate.measurement.deterministic,
++            "controlTrace": trace_value(baseline),
++            "candidateTrace": trace_value(trace),
++            "acceptedPrefixOperations": accepted_prefix_operations,
++            "acceptedOperationsExact": accepted_operations_exact,
++        })
++    );
++}
++
+@@ -299,0 +424 @@
++                    seat_two_eliminated: None,

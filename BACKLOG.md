@@ -143,8 +143,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [lower junction trials](docs/history/cpu-current-mob-map23-continuation-2026-12-14.md)
     delay Seat Four's elimination by up to 167 updates through ordinary East,
     South and East admissions. The bot still dies to the pursuer in every trial.
-    Locate the first point after that junction where ordinary steering gives
-    up a sustainable lead before attempting a new selector.
+    The [post-exit renewal trial](docs/history/cpu-current-mob-map23-post-exit-2026-12-15.md)
+    admits a shorter East lease and briefly increases separation. The bot
+    then waits, reverses and dies 22 updates later than the previous trial.
+    Trace the next reachable junction before changing ranking.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

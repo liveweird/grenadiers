@@ -141,10 +141,35 @@ pub fn plan_hard_stopped_corridor_v72_with_origin(
     )
 }
 
+/// Hard72 plus fresh reproving of bounded pursuit guidance retained after a
+/// confirmed terminal stop invalidates the completed pulse.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_hard_retained_pursuit_v73_with_origin(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+) -> Result<LairSurvivalPlan, PolicyError> {
+    plan_hard_graph_egress_with_origin(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        rng,
+        work,
+        GraphEgressMode::RetainedStoppedOneTurn,
+    )
+}
+
 #[derive(Clone, Copy)]
 enum GraphEgressMode {
     MovingBranch,
     MovingBranchAndStoppedOneTurn,
+    RetainedStoppedOneTurn,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -179,6 +204,17 @@ fn plan_hard_graph_egress_with_origin(
         ),
         GraphEgressMode::MovingBranchAndStoppedOneTurn => {
             super::mob_graph_egress::prefer_stopped_corridor_egress(
+                observation,
+                memory,
+                history,
+                settled_stop_tick,
+                origin,
+                plan,
+                work,
+            )
+        }
+        GraphEgressMode::RetainedStoppedOneTurn => {
+            super::mob_graph_egress::prefer_retained_stopped_corridor_egress(
                 observation,
                 memory,
                 history,

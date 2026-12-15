@@ -87,6 +87,8 @@ impl CpuProfile {
     pub const HARD_V71: Self = Self::profile(CpuPolicy::UtilityV71, CpuDifficulty::Hard);
     /// Hard71 plus one-turn stopped-corridor egress from public mob pursuit geometry.
     pub const HARD_V72: Self = Self::profile(CpuPolicy::UtilityV72, CpuDifficulty::Hard);
+    /// Hard72 with retained public pursuit guidance after a confirmed terminal stop.
+    pub const HARD_V73: Self = Self::profile(CpuPolicy::UtilityV73, CpuDifficulty::Hard);
 
     pub const HARD_V57: Self = Self::profile(CpuPolicy::UtilityV57, CpuDifficulty::Hard);
 }
@@ -103,6 +105,8 @@ mod tests {
         assert_eq!(CpuProfile::HARD_V70.policy.version(), 70);
         assert_eq!(CpuProfile::HARD_V72.policy, CpuPolicy::UtilityV72);
         assert_eq!(CpuProfile::HARD_V72.policy.version(), 72);
+        assert_eq!(CpuProfile::HARD_V73.policy, CpuPolicy::UtilityV73);
+        assert_eq!(CpuProfile::HARD_V73.policy.version(), 73);
         assert_eq!(CpuProfile::CURRENT.policy.version(), 16);
         assert_eq!(CpuProfile::CURRENT_EASY.policy.version(), 16);
     }

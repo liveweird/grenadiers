@@ -42,6 +42,9 @@ fn runtime_with_family(family: CpuPolicyFamily) -> RosterRuntime {
         CpuPolicyFamily::OneTurnCorridorHardV72 => {
             RosterRuntime::new_spike_v21_one_turn_corridor_with_navigation
         }
+        CpuPolicyFamily::RetainedPursuitHardV73 => {
+            RosterRuntime::new_spike_v21_retained_pursuit_with_navigation
+        }
     };
     constructor(
         tests::identity(tests::configuration_for(2, BoardSize::ThirteenByEleven)),
@@ -119,6 +122,7 @@ fn cpu_family_survives_settings_updates_and_simulation_resets() {
         CpuPolicyFamily::OpportunityHardV70,
         CpuPolicyFamily::MobGraphHardV71,
         CpuPolicyFamily::OneTurnCorridorHardV72,
+        CpuPolicyFamily::RetainedPursuitHardV73,
     ] {
         assert_family_survives_settings_and_resets(family);
     }
@@ -326,6 +330,25 @@ fn one_turn_corridor_family_preserves_mob_graph_environment_and_selects_only_har
     let mut new = runtime_with_family(CpuPolicyFamily::OneTurnCorridorHardV72);
     assert_eq!(new.hard_cpu_profile(), Some(CpuProfile::HARD_V72));
     assert_eq!(old.hard_cpu_profile(), Some(CpuProfile::HARD_V71));
+    assert_eq!(new.easy_cpu_profile(), old.easy_cpu_profile());
+    assert_eq!(new.mob_navigation, old.mob_navigation);
+    assert_eq!(new.mob_reward_policy, old.mob_reward_policy);
+    tests::start(&mut old, 2);
+    tests::start(&mut new, 2);
+    let before = old.replay_inspection();
+    let after = new.replay_inspection();
+    assert_eq!(before.simulation, after.simulation);
+    assert_eq!(before.lifecycle, after.lifecycle);
+    assert_eq!(before.construction_profile, after.construction_profile);
+    assert_ne!(before.cpu_family, after.cpu_family);
+}
+
+#[test]
+fn retained_pursuit_family_preserves_hard72_environment_and_selects_only_hard73() {
+    let mut old = runtime_with_family(CpuPolicyFamily::OneTurnCorridorHardV72);
+    let mut new = runtime_with_family(CpuPolicyFamily::RetainedPursuitHardV73);
+    assert_eq!(new.hard_cpu_profile(), Some(CpuProfile::HARD_V73));
+    assert_eq!(old.hard_cpu_profile(), Some(CpuProfile::HARD_V72));
     assert_eq!(new.easy_cpu_profile(), old.easy_cpu_profile());
     assert_eq!(new.mob_navigation, old.mob_navigation);
     assert_eq!(new.mob_reward_policy, old.mob_reward_policy);

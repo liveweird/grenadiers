@@ -36,6 +36,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V70
                 | grenadiers_core::room::CpuProfile::HARD_V71
                 | grenadiers_core::room::CpuProfile::HARD_V72
+                | grenadiers_core::room::CpuProfile::HARD_V73
         )
     }
 }

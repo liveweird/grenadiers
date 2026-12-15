@@ -1,12 +1,17 @@
 # Multiplayer CPU foundation
 
-The live environment CPU implementation uses policy68 on Easy, policy62 on Standard and policy72 on Hard for every live
+The live environment CPU implementation uses policy68 on Easy, policy62 on Standard and policy73 on Hard for every live
 two-to-four-seat gameplay21/rules10 room. The explicit generator6 construction retains policy60/61. Policy56/59 remains the archived replay30 pair and policy58
 remains the archived Hard identity for replay29, while
 the legacy multiplayer profiles remain policy17 for archived/reference paths. See the
 [board profile table](board-sizes.md). The
 [CPU contract guide](cpu-contracts.md) describes planner boundaries; the
 [roster runtime](multiplayer-runtime.md) supplies the certified publication seam.
+
+After a confirmed Stop, Hard73 can recheck the same pursuit waypoint when a change in the
+arena invalidates the previous movement. The previous movement and contact certificates
+are revoked. Fresh observations must support the waypoint and a complete new proof.
+The planner can try shorter movements within its existing work limit if the usual duration fails.
 
 Hard72 can react when a stopped bot sees a mob approaching an open
 intersection one turn behind it. The bot tries a reachable forward
@@ -49,9 +54,9 @@ or a private arena/simulation random stream.
 
 `CpuProfile::CERTIFIED_CADENCE_V68_EASY` selects Utility68 for live Easy rooms; its planner
 retains Standard62 decisions and adds checked post-navigation pacing. `RECOVERY_V62_STANDARD`
-selects Utility62 for Standard. `HARD_V72` selects Utility72 for Hard with the same observation
-boundary. Private Replay45 records Hard72 with generator7, pit-layout2, ContactV2,
-`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay44 records Hard71
+selects Utility62 for Standard. `HARD_V73` selects Utility73 for Hard with the same observation
+boundary. Private Replay46 records Hard73 with generator7, pit-layout2, ContactV2,
+`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay45 records Hard72, Replay44 records Hard71
 and Replay43 retains the Hard70
 family with the same physics. Archived replay42 retains navigation6/rewards1, replay41
 retains navigation5 with rewards disabled, and replay39 retains navigation3.

@@ -5,6 +5,21 @@ use grenadiers_core::game::Tick;
 use super::CpuController;
 
 impl CpuController {
+    pub(super) fn retains_terminal_graph_guidance(
+        &self,
+        observation: &Observation,
+        current_tick: Tick,
+    ) -> bool {
+        self.profile == grenadiers_core::room::CpuProfile::HARD_V73
+            && self.committed_pulse.as_ref().is_some_and(|pulse| {
+                pulse.terminal_graph_guidance_matches(
+                    observation,
+                    current_tick,
+                    self.settled_stop_tick,
+                )
+            })
+    }
+
     pub(in crate::game::rooms) fn validate_pulse(
         &mut self,
         observation: &Observation,
@@ -14,6 +29,8 @@ impl CpuController {
             .committed_pulse
             .as_ref()?
             .validate(observation, current_tick);
+        let retain_graph_guidance = status == PulseStatus::Invalidated
+            && self.retains_terminal_graph_guidance(observation, current_tick);
         #[cfg(all(test, feature = "cpu-experiments"))]
         let diagnostic = self.controller_diagnostics.begin();
         #[cfg(all(test, feature = "cpu-experiments"))]
@@ -37,11 +54,12 @@ impl CpuController {
         }
         if status == PulseStatus::Invalidated {
             self.cancel();
-            self.memory = Some(
-                self.memory
-                    .expect("world memory initialized")
-                    .without_execution_authority(),
-            );
+            let memory = self.memory.expect("world memory initialized");
+            self.memory = Some(if retain_graph_guidance {
+                memory.without_execution_authority_retaining_mob_graph()
+            } else {
+                memory.without_execution_authority()
+            });
         }
         self.easy68_pulse_status(status);
         Some(status)

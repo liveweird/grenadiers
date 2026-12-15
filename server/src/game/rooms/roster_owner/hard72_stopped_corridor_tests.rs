@@ -12,7 +12,7 @@ use super::{
     live_cpu_evaluation_types::{EpisodeEvidence, EvaluationCase, ReferenceScript},
 };
 
-type TimedOperation = (Tick, EvaluationOperation);
+pub(super) type TimedOperation = (Tick, EvaluationOperation);
 
 thread_local! {
     static OPERATIONS: RefCell<Option<Vec<TimedOperation>>> = const { RefCell::new(None) };
@@ -34,7 +34,9 @@ pub(super) fn observe_operation(tick: Tick, operation: EvaluationOperation) {
     });
 }
 
-fn capture(run: impl FnOnce() -> EpisodeEvidence) -> (EpisodeEvidence, Vec<TimedOperation>) {
+pub(super) fn capture(
+    run: impl FnOnce() -> EpisodeEvidence,
+) -> (EpisodeEvidence, Vec<TimedOperation>) {
     OPERATIONS.with(|operations| {
         assert!(operations.borrow_mut().replace(Vec::new()).is_none());
     });
@@ -101,6 +103,10 @@ fn assert_focal_parity(arena_seed: u8) {
 #[test]
 #[ignore = "paired production Hard71 and Hard72 72-case native replay screen"]
 fn hard72_stopped_corridor_paired_production_screen() {
+    assert_eq!(for_each_case(compare_native_pair), 72);
+}
+
+pub(super) fn for_each_case(mut run: impl FnMut(EvaluationCase, BoardSize)) -> usize {
     let mut pairs = 0;
     for (arena, root, cpu_seeds) in [41, 53, 67, 79]
         .map(|arena| (arena, 113, &[71, 91][..]))
@@ -113,7 +119,7 @@ fn hard72_stopped_corridor_paired_production_screen() {
     {
         for &seed in cpu_seeds {
             for script in [ReferenceScript::FixedIdle, ReferenceScript::BombRetreat] {
-                compare_native_pair(
+                run(
                     case(arena, root, seed, script),
                     BoardSize::FifteenByThirteen,
                 );
@@ -125,13 +131,13 @@ fn hard72_stopped_corridor_paired_production_screen() {
         for arena in [31, 53, 67] {
             for seed in [71, 91] {
                 for script in [ReferenceScript::FixedIdle, ReferenceScript::BombRetreat] {
-                    compare_native_pair(case(arena, 113, seed, script), board);
+                    run(case(arena, 113, seed, script), board);
                     pairs += 1;
                 }
             }
         }
     }
-    assert_eq!(pairs, 72);
+    pairs
 }
 
 fn compare_native_pair(case: EvaluationCase, board: BoardSize) {
@@ -145,6 +151,22 @@ fn compare_native_pair(case: EvaluationCase, board: BoardSize) {
     });
     assert_round(&control, 71);
     assert_round(&candidate, 72);
+    emit_pair(
+        "GRENADIERS_HARD72_STOPPED_CORRIDOR_PAIR",
+        case,
+        board,
+        (&control, &expected),
+        (&candidate, &actual),
+    );
+}
+
+pub(super) fn emit_pair(
+    name: &str,
+    case: EvaluationCase,
+    board: BoardSize,
+    (control, expected): (&EpisodeEvidence, &[TimedOperation]),
+    (candidate, actual): (&EpisodeEvidence, &[TimedOperation]),
+) {
     assert_eq!(
         control.measurement.deterministic.round_result,
         candidate.measurement.deterministic.round_result,
@@ -152,12 +174,12 @@ fn compare_native_pair(case: EvaluationCase, board: BoardSize) {
     );
     let common_prefix = expected
         .iter()
-        .zip(&actual)
+        .zip(actual)
         .take_while(|(old, new)| old == new)
         .count();
     let divergent_operation = expected.get(common_prefix).zip(actual.get(common_prefix));
     println!(
-        "GRENADIERS_HARD72_STOPPED_CORRIDOR_PAIR={}",
+        "{name}={}",
         serde_json::json!({
             "board": format!("{board:?}"),
             "case": format!("{case:?}"),
@@ -187,7 +209,7 @@ fn compare_native_pair(case: EvaluationCase, board: BoardSize) {
     }
 }
 
-fn case(
+pub(super) fn case(
     arena_seed: u8,
     simulation_root_seed: u8,
     cpu_seed_set: u8,
@@ -203,7 +225,7 @@ fn case(
     }
 }
 
-fn assert_round(evidence: &EpisodeEvidence, version: u16) {
+pub(super) fn assert_round(evidence: &EpisodeEvidence, version: u16) {
     let report = &evidence.measurement.deterministic;
     assert_eq!(report.profile_version, version);
     assert!(report.shadow_exact && report.replay_exact && report.terminal && !report.censored);

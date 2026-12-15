@@ -15,6 +15,7 @@ fn owned_combination_support_is_exactly_the_certified_hard_profiles() {
         (CpuProfile::HARD_V70, true),
         (CpuProfile::HARD_V71, true),
         (CpuProfile::HARD_V72, true),
+        (CpuProfile::HARD_V73, true),
         (
             CpuProfile {
                 policy: CpuPolicy::UtilityV67,
@@ -40,6 +41,20 @@ fn owned_combination_support_is_exactly_the_certified_hard_profiles() {
             CpuProfile {
                 policy: CpuPolicy::UtilityV72,
                 difficulty: CpuDifficulty::Standard,
+            },
+            false,
+        ),
+        (
+            CpuProfile {
+                policy: CpuPolicy::UtilityV73,
+                difficulty: CpuDifficulty::Standard,
+            },
+            false,
+        ),
+        (
+            CpuProfile {
+                policy: CpuPolicy::UtilityV73,
+                difficulty: CpuDifficulty::Easy,
             },
             false,
         ),
@@ -97,7 +112,11 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
             .profile_supports(10)
         );
     }
-    for policy in [CpuPolicy::UtilityV70, CpuPolicy::UtilityV72] {
+    for policy in [
+        CpuPolicy::UtilityV70,
+        CpuPolicy::UtilityV72,
+        CpuPolicy::UtilityV73,
+    ] {
         for difficulty in [CpuDifficulty::Easy, CpuDifficulty::Standard] {
             assert!(
                 !controller(CpuProfile { policy, difficulty }).profile_supports(10),
@@ -134,6 +153,7 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
     assert!(controller(CpuProfile::HARD_V70).profile_supports(10));
     assert!(controller(CpuProfile::HARD_V71).profile_supports(10));
     assert!(controller(CpuProfile::HARD_V72).profile_supports(10));
+    assert!(controller(CpuProfile::HARD_V73).profile_supports(10));
     assert!(controller(CpuProfile::CERTIFIED_CADENCE_V68_EASY).profile_supports(10));
     for rules in 5..10 {
         assert!(!hard.profile_supports(rules));
@@ -242,6 +262,7 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
     assert!(controller(CpuProfile::HARD_V70).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V71).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V72).supports_refuge_handoff());
+    assert!(controller(CpuProfile::HARD_V73).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V37).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V39).supports_refuge_handoff());
     assert!(controller(CpuProfile::HARD_V41).supports_refuge_handoff());
@@ -307,6 +328,7 @@ fn hard_requires_an_exact_supported_policy_and_rules10() {
         CpuProfile::HARD_V70,
         CpuProfile::HARD_V71,
         CpuProfile::HARD_V72,
+        CpuProfile::HARD_V73,
     ] {
         let current = controller(profile);
         assert!(current.supports_contact_topology());

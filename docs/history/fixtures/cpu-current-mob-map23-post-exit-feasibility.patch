@@ -1,0 +1,309 @@
+--- a/core/src/cpu/experimental/lair_lateral_witness.rs
++++ b/core/src/cpu/experimental/lair_lateral_witness.rs
+@@ -1,7 +1,10 @@
+ use std::cell::RefCell;
+ 
++use crate::cpu::experimental::lair_survival_pulse_audit::{
++    LairSurvivalPulseAudit, with_lair_survival_pulse_audit,
++};
+ use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
+-use crate::cpu::routing::{PulseRequest, RouteMode, certify_lair_pulse, pit_clear};
++use crate::cpu::routing::{PoseBounds, PulseRequest, RouteMode, certify_lair_pulse, pit_clear};
+ use crate::cpu::survival::{LairSurvivalPlan, MAX_PLAN_AGE_TICKS, PlantEscapeOrigin};
+ use crate::cpu::{MovementIntent, Observation, ObservedActor, WorkBudget};
+ use crate::game::{Direction, SeatId, Tick};
+@@ -10,8 +13,22 @@
+ pub struct LairLateralWitness {
+     pub attempted: Vec<Tick>,
+     pub certified: Vec<Tick>,
++    pub probes: Vec<LairMovementProbe>,
++    pub probe_audits: Vec<LairSurvivalPulseAudit>,
+ }
+ 
++#[derive(Debug, PartialEq, Eq)]
++pub struct LairMovementProbe {
++    pub basis_tick: Tick,
++    pub direction: Direction,
++    pub hold_ticks: u8,
++    pub start_window: TickWindow,
++    pub stopped_safe_until: Tick,
++    pub endpoint: PoseBounds,
++    pub work_before: u32,
++    pub work_after: u32,
++}
++
+ #[derive(Clone, Copy)]
+ pub struct LairMovementWitnessStep {
+     pub first: Tick,
+@@ -23,6 +40,7 @@
+ struct Trial {
+     seat: SeatId,
+     steps: Vec<LairMovementWitnessStep>,
++    probe: Option<LairMovementWitnessStep>,
+ }
+ 
+ thread_local! {
+@@ -62,6 +80,15 @@
+     steps: &[LairMovementWitnessStep],
+     operation: impl FnOnce() -> T,
+ ) -> (T, LairLateralWitness) {
++    with_lair_movement_witness_and_probe(seat, steps, None, operation)
++}
++
++pub fn with_lair_movement_witness_and_probe<T>(
++    seat: SeatId,
++    steps: &[LairMovementWitnessStep],
++    probe: Option<LairMovementWitnessStep>,
++    operation: impl FnOnce() -> T,
++) -> (T, LairLateralWitness) {
+     assert!((1..=4).contains(&steps.len()));
+     assert!(steps.iter().all(|step| {
+         (1..=12).contains(&step.hold)
+@@ -72,6 +99,13 @@
+                 .is_some_and(|span| span <= 48)
+     }));
+     assert!(steps.windows(2).all(|pair| pair[0].last < pair[1].first));
++    assert!(probe.is_none_or(|probe| {
++        (1..=12).contains(&probe.hold)
++            && probe.first == probe.last
++            && steps
++                .iter()
++                .all(|step| !((step.first..=step.last).contains(&probe.first)))
++    }));
+     ACTIVE.with(|active| {
+         let mut active = active.borrow_mut();
+         assert!(active.is_none(), "lateral witness scope cannot be nested");
+@@ -79,6 +113,7 @@
+             Trial {
+                 seat,
+                 steps: steps.to_vec(),
++                probe,
+             },
+             LairLateralWitness::default(),
+         ));
+@@ -99,15 +134,23 @@
+     work: &mut WorkBudget,
+ ) -> LairSurvivalPlan {
+     let parts = observation.parts();
+-    let Some(trial) = ACTIVE.with(|active| {
++    let Some((trial, applies)) = ACTIVE.with(|active| {
+         let current = active.borrow();
+         let (trial, _) = current.as_ref()?;
+         (trial.seat == parts.recipient).then_some(())?;
+-        trial
++        if let Some(step) = trial
+             .steps
+             .iter()
+             .find(|step| (step.first..=step.last).contains(&parts.tick))
+             .copied()
++        {
++            Some((step, true))
++        } else {
++            trial
++                .probe
++                .filter(|probe| probe.first == parts.tick)
++                .map(|probe| (probe, false))
++        }
+     }) else {
+         return plan;
+     };
+@@ -122,6 +165,7 @@
+         return plan;
+     }
+ 
++    let work_before = work.spent();
+     ACTIVE.with(|active| {
+         let mut active = active.borrow_mut();
+         active
+@@ -152,7 +196,24 @@
+         mode: RouteMode::CertifiedOnly,
+         settled_stop_tick,
+     };
+-    let Ok((lease, contact)) = certify_lair_pulse(observation, &hazards, request, work) else {
++    let certification = if applies {
++        certify_lair_pulse(observation, &hazards, request, work)
++    } else {
++        let (result, audit) = with_lair_survival_pulse_audit(|| {
++            certify_lair_pulse(observation, &hazards, request, work)
++        });
++        ACTIVE.with(|active| {
++            active
++                .borrow_mut()
++                .as_mut()
++                .expect("active witness")
++                .1
++                .probe_audits
++                .push(audit);
++        });
++        result
++    };
++    let Ok((lease, contact)) = certification else {
+         return plan;
+     };
+     let Some(actor_position) = parts.actors.iter().find_map(|actor| match actor {
+@@ -184,13 +245,24 @@
+     }
+     ACTIVE.with(|active| {
+         let mut active = active.borrow_mut();
+-        active
+-            .as_mut()
+-            .expect("active witness")
+-            .1
+-            .certified
+-            .push(parts.tick);
++        let (_, witness) = active.as_mut().expect("active witness");
++        witness.certified.push(parts.tick);
++        if !applies {
++            witness.probes.push(LairMovementProbe {
++                basis_tick: parts.tick,
++                direction: trial.direction,
++                hold_ticks: trial.hold,
++                start_window: lease.start_window(),
++                stopped_safe_until: lease.safe_until(),
++                endpoint,
++                work_before,
++                work_after: work.spent(),
++            });
++        }
+     });
++    if !applies {
++        return plan;
++    }
+     plan.survival.control.intent.movement = movement;
+     plan.survival.control.hold_ticks = trial.hold;
+     plan.survival.lease = Some(lease);
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -42,8 +42,8 @@
+ };
+ pub use history::{History, HistoryError, OwnAdmission};
+ pub use lair_lateral_witness::{
+-    LairLateralWitness, LairMovementWitnessStep, with_lair_lateral_witness,
+-    with_lair_movement_witness,
++    LairLateralWitness, LairMovementProbe, LairMovementWitnessStep, with_lair_lateral_witness,
++    with_lair_movement_witness, with_lair_movement_witness_and_probe,
+ };
+ pub use lair_survival_pulse_audit::{
+     LairPulseAttemptAudit, LairPulseAuditOutcome, LairPulseFailureStage, LairSurvivalPulseAudit,
+--- a/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
+@@ -1,7 +1,11 @@
+ use std::{cell::RefCell, collections::VecDeque};
+ 
+ use grenadiers_core::{
+-    cpu::experimental::{LairLateralWitness, LairMovementWitnessStep, with_lair_movement_witness},
++    cpu::experimental::{
++        LairLateralWitness, LairMovementWitnessStep, LairPulseAuditOutcome, LairPulseFailureStage,
++        with_lair_movement_witness, with_lair_movement_witness_and_probe,
++    },
++    cpu::routing::RouteFailure,
+     game::{Direction, SeatId, State, StepEventKind, StepReport, Tick},
+     room::CpuDifficulty,
+ };
+@@ -223,6 +227,84 @@
+     }
+ }
+ 
++#[test]
++#[ignore = "opt-in authorized Map23 non-applying post-exit feasibility probe"]
++fn selected_current_mob_map23_post_exit_feasibility_probe() {
++    let steps = [
++        step(927, 942, Direction::East),
++        step(957, 1_005, Direction::South),
++        step(1_029, 1_029, Direction::East),
++        step_hold(1_053, Direction::East, 9),
++    ];
++    let (control, control_trace, _) = candidate_evidence("post-exit-east9-control", &steps);
++    assert_common(&control);
++    for (hold, label) in [
++        (7, "post-exit-east7-probe-at-1065"),
++        (8, "post-exit-east8-probe-at-1065"),
++        (9, "post-exit-east9-probe-at-1065"),
++        (10, "post-exit-east10-probe-at-1065"),
++        (11, "post-exit-east11-probe-at-1065"),
++        (12, "post-exit-east12-probe-at-1065"),
++    ] {
++        let ((evidence, witness), trace) = capture(label, || {
++            with_lair_movement_witness_and_probe(
++                SeatId::Four,
++                &steps,
++                Some(step_hold(1_065, Direction::East, hold)),
++                || run(case(), FULL_ROUND_CAP),
++            )
++        });
++        let evidence = evidence.expect("fixed native probe");
++        assert_common(&evidence);
++        assert_eq!(trace.actions, control_trace.actions);
++        assert_eq!(trace.steps, control_trace.steps);
++        assert_eq!(trace.terminals, control_trace.terminals);
++        let geometry = trace.geometry.as_ref().expect("captured geometry");
++        assert_eq!(geometry["rows"][10].as_str().unwrap().as_bytes()[12], b'#');
++        assert_eq!(geometry["rows"][11].as_str().unwrap().as_bytes()[13], b'.');
++        assert_eq!(geometry["rows"][12].as_str().unwrap().as_bytes()[12], b'#');
++        assert_eq!(witness.probe_audits.len(), 1);
++        let attempt = witness.probe_audits[0]
++            .attempts
++            .iter()
++            .find(|attempt| {
++                attempt.basis_tick == Tick(1_065)
++                    && attempt.movement
++                        == grenadiers_core::cpu::MovementIntent::Direction(Direction::East)
++                    && attempt.hold_ticks == hold
++            })
++            .expect("probe attempt at real worker basis");
++        assert_eq!(attempt.start_window.start, Tick(1_066));
++        assert_eq!(attempt.start_window.end, Tick(1_073));
++        assert_eq!(attempt.work_before, 1_510);
++        assert_eq!(attempt.work_after, 1_578);
++        assert_eq!(
++            attempt.outcome,
++            LairPulseAuditOutcome::Rejected {
++                stage: LairPulseFailureStage::TeleporterCandidatePair,
++                failure: RouteFailure::NoRoute,
++            }
++        );
++        assert!(witness.probes.is_empty());
++        let worker = trace
++            .plans
++            .iter()
++            .find(|plan| plan["observation"]["tick"] == 1_065)
++            .expect("real worker basis after East9");
++        assert_eq!(worker["intent"], "Intent { movement: Stop, manual: None }");
++        assert_eq!(worker["workSpent"], 1_736);
++        assert_eq!(
++            trace
++                .actions
++                .iter()
++                .find(|action| action["preOperationLifecycleTick"] == 1_065)
++                .expect("ordinary stop at probe basis")["action"],
++            "Movement(None)"
++        );
++        emit(&evidence, &trace, Some(witness));
++    }
++}
++
+ fn step(first: u64, last: u64, direction: Direction) -> LairMovementWitnessStep {
+     LairMovementWitnessStep {
+         first: Tick(first),
+@@ -440,7 +522,20 @@
+         "{MARKER}{}",
+         json!({"arm": trace.label, "authorizedWitness": witness.map(|value| json!({
+         "attempted": value.attempted.iter().map(|tick| tick.0).collect::<Vec<_>>(),
+-        "certified": value.certified.iter().map(|tick| tick.0).collect::<Vec<_>>() })),
++        "certified": value.certified.iter().map(|tick| tick.0).collect::<Vec<_>>(),
++        "probes": value.probes.iter().map(|probe| json!({
++            "basisTick": probe.basis_tick.0, "direction": format!("{:?}", probe.direction),
++            "holdTicks": probe.hold_ticks,
++            "startWindow": {"start": probe.start_window.start.0, "end": probe.start_window.end.0},
++            "stoppedSafeUntil": probe.stopped_safe_until.0,
++            "endpoint": {
++                "min": {"x": probe.endpoint.min().x, "y": probe.endpoint.min().y},
++                "max": {"x": probe.endpoint.max().x, "y": probe.endpoint.max().y},
++            },
++            "workBefore": probe.work_before, "workAfter": probe.work_after,
++        })).collect::<Vec<_>>(),
++        "probeAudits": value.probe_audits.iter().map(|audit| format!("{audit:?}"))
++            .collect::<Vec<_>>() })),
+         "scopeBoundary": "test-only scripted strict movement witnesses named by arm; not general policy selection",
+         "fullGeometry": trace.geometry, "realWorkerSubmissions": trace.plans,
+         "orderedAcceptedSeatFourInputs": trace.actions, "postStepTrajectory": trace.steps,

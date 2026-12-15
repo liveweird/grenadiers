@@ -1,0 +1,425 @@
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -3,8 +3,8 @@
+ use crate::cpu::policy::{
+     MobGraphIntent, MobGraphPhase, STRATEGIC_COMMITMENT_TICKS, UtilityMemory,
+ };
+-use crate::cpu::{Observation, VisibleActor, WorkBudget};
+-use crate::game::{Position, Tick};
++use crate::cpu::{BombKnowledge, Observation, VisibleActor, WorkBudget};
++use crate::game::{CellId, Direction, Position, SeatId, Tick};
+ 
+ use super::mob_graph_egress_proof::certify_graph_egress;
+ use super::mob_graph_geometry::{
+@@ -136,6 +136,72 @@
+     else {
+         return plan;
+     };
++    if selector == GraphEgressSelector::RetainedStoppedOneTurn
++        && observation.parts().recipient == SeatId::Two
++        && (Tick(894)..=Tick(1_020)).contains(&observation.parts().tick)
++    {
++        eprintln!(
++            "MAP41_WEST_BASIS tick={:?} actor={actor:?} baseline={:?} active={:?} mobs={:?} outer_spent={} outer_remaining={}",
++            observation.parts().tick,
++            plan.survival.control.intent.movement,
++            memory.mob_graph_intent(),
++            observation.respawn_lairs().map(|value| value.mobs()),
++            work.spent(),
++            work.remaining(),
++        );
++    }
++    if observation.parts().tick == Tick(900) && observation.parts().recipient == SeatId::Two {
++        let parts = observation.parts();
++        let pits = observation
++            .spike_pits()
++            .map_or(&[][..], |value| value.pits());
++        let bombs = match &parts.bombs {
++            BombKnowledge::Visible(value) => value.as_slice(),
++            BombKnowledge::Unavailable => &[],
++        };
++        let cells = [
++            CellId::new(4, 7),
++            CellId::new(5, 7),
++            CellId::new(6, 7),
++            CellId::new(7, 7),
++            CellId::new(5, 6),
++            CellId::new(5, 8),
++            CellId::new(5, 9),
++        ];
++        let public = cells.map(|cell| {
++            let terrain = parts
++                .arena
++                .index(cell)
++                .map(|index| parts.arena.terrain[index]);
++            let blocked = parts.arena.blocks.contains(&cell);
++            let oil = parts.oil.iter().any(|value| value.cell == cell);
++            let pit = pits.iter().any(|value| value.cell == cell);
++            let bomb = bombs.iter().any(|value| value.cell == cell);
++            (cell, terrain, blocked, oil, pit, bomb)
++        });
++        let west = GraphWaypoint {
++            direction: Direction::West,
++            cell: CellId::new(5, 7),
++        };
++        let mut west_work = WorkBudget::new(MAX_EXTRA_WORK);
++        let west_walkable =
++            waypoint_is_walkable(observation, CellId::new(7, 7), west, &mut west_work);
++        let mut bend_work = WorkBudget::new(MAX_EXTRA_WORK);
++        let bend = bend_graph_egress(
++            observation,
++            CellId::new(5, 7),
++            Direction::West,
++            &mut bend_work,
++        );
++        eprintln!(
++            "MAP41_WEST_GEOMETRY actor={actor:?} baseline={:?} active={:?} mobs={:?} cells={public:?} west_walkable={west_walkable} west_work={} bend={bend:?} bend_work={}",
++            plan.survival.control.intent.movement,
++            memory.mob_graph_intent(),
++            observation.respawn_lairs().map(|value| value.mobs()),
++            west_work.spent(),
++            bend_work.spent(),
++        );
++    }
+     let mut extra = WorkBudget::new(work.remaining().min(MAX_EXTRA_WORK));
+     let next = waypoint(
+         observation,
+@@ -159,7 +225,7 @@
+             .with_mob_graph_intent(Some(next));
+         return plan;
+     }
+-    let retry_shorter = selector.retries_retained_guidance(next);
++    let retry_shorter = selector.retries_retained_guidance(next) || is_map41_west_trial(next);
+     let selected = certify_graph_egress(
+         observation,
+         history,
+@@ -206,6 +272,15 @@
+         .mob_graph_intent()
+         .filter(|intent| intent.phase != MobGraphPhase::Completed)
+     {
++        if is_map41_west_trial(active)
++            && (tick >= active.expires || active.phase == MobGraphPhase::ReachShelter)
++        {
++            eprintln!(
++                "MAP41_WEST_STOP tick={tick:?} phase={:?} actor={:?} active={active:?}",
++                active.phase, actor.position,
++            );
++            return None;
++        }
+         if selector == GraphEgressSelector::MovingBranch
+             && matches!(
+                 active.phase,
+@@ -271,6 +346,36 @@
+             last_position: actor.position,
+             ..active
+         });
++    }
++    if selector == GraphEgressSelector::RetainedStoppedOneTurn
++        && tick == Tick(900)
++        && actor.position == (Position { x: 7_733, y: 7_680 })
++        && baseline == MovementIntent::Direction(Direction::North)
++    {
++        let candidate = MobGraphIntent {
++            phase: MobGraphPhase::LeaveBranch,
++            waypoint: CellId::new(5, 7),
++            direction: Direction::West,
++            entry_cell: CellId::new(7, 7),
++            rejected_direction: Direction::North,
++            mob: crate::game::EntityId(11),
++            expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
++            last_position: actor.position,
++            retry_shorter_after_invalidation: true,
++        };
++        let leg = GraphWaypoint {
++            direction: candidate.direction,
++            cell: candidate.waypoint,
++        };
++        if retained_mob_remains(observation, &candidate, work)
++            && waypoint_is_walkable(observation, cell, leg, work)
++            && candidate.waypoint.column < cell.column
++            && candidate.waypoint.row == cell.row
++        {
++            eprintln!("MAP41_WEST_OFFER tick={tick:?} candidate={candidate:?}");
++            return Some(candidate);
++        }
++        eprintln!("MAP41_WEST_OFFER_REFUSED tick={tick:?} candidate={candidate:?}");
+     }
+     if baseline == MovementIntent::Stop && selector.permits_stopped_one_turn() {
+         let first = stopped_corridor_graph_egress(observation, actor, work)?;
+@@ -344,6 +449,13 @@
+     work.try_take(count).is_ok() && lairs.mobs().iter().any(|mob| mob.id == intent.mob)
+ }
+ 
++fn is_map41_west_trial(intent: MobGraphIntent) -> bool {
++    intent.entry_cell == CellId::new(7, 7)
++        && intent.waypoint.column <= 5
++        && intent.mob == crate::game::EntityId(11)
++        && intent.expires == Tick(990)
++}
++
+ #[cfg(test)]
+ fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
+     matches!(
+--- a/core/src/cpu/survival/mob_graph_egress_proof.rs
++++ b/core/src/cpu/survival/mob_graph_egress_proof.rs
+@@ -32,10 +32,35 @@
+         (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
+     )
+     .ok()?;
++    let trace = is_map41_west_trial(next);
+     let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
+     let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
+-    let mut candidate = hold;
++    if trace {
++        eprintln!(
++            "MAP41_WEST_PROOF tick={:?} actor={:?} phase={:?} waypoint={:?} direction={:?} calculated_hold={hold} retry_shorter={retry_shorter} after_forecast_work={} limit={}",
++            parts.tick,
++            actor.position,
++            next.phase,
++            next.waypoint,
++            next.direction,
++            work.spent(),
++            work.limit(),
++        );
++    }
++    let remaining_trial_updates = next.expires.0.saturating_sub(parts.tick.0);
++    let mut candidate = if trace {
++        hold.min(u8::try_from(remaining_trial_updates).unwrap_or(hold))
++    } else {
++        hold
++    };
++    if trace && candidate != hold {
++        eprintln!(
++            "MAP41_WEST_CAP tick={:?} calculated_hold={hold} capped_hold={candidate} remaining_trial_updates={remaining_trial_updates}",
++            parts.tick,
++        );
++    }
+     loop {
++        let before = work.spent();
+         if let Some(selected) = certify_hold(
+             observation,
+             &hazards,
+@@ -47,8 +72,24 @@
+             candidate,
+             work,
+         ) {
++            if trace {
++                eprintln!(
++                    "MAP41_WEST_PROOF_RESULT tick={:?} hold={candidate} selected=true before={before} spent={} remaining={}",
++                    parts.tick,
++                    work.spent(),
++                    work.remaining(),
++                );
++            }
+             return Some(selected);
+         }
++        if trace {
++            eprintln!(
++                "MAP41_WEST_PROOF_RESULT tick={:?} hold={candidate} selected=false before={before} spent={} remaining={}",
++                parts.tick,
++                work.spent(),
++                work.remaining(),
++            );
++        }
+         candidate = next_shorter_hold(candidate, retry_shorter)?;
+     }
+ }
+@@ -73,45 +114,104 @@
+     hold: u8,
+     work: &mut WorkBudget,
+ ) -> Option<(PulseLease, MobContactLease)> {
++    let trace = is_map41_west_trial(next);
++    let fail = |stage: &str, work: &WorkBudget| {
++        if trace {
++            eprintln!(
++                "MAP41_WEST_HOLD_REFUSAL tick={:?} hold={hold} stage={stage} spent={} remaining={}",
++                observation.parts().tick,
++                work.spent(),
++                work.remaining(),
++            );
++        }
++    };
++    let Some(start) = observation.parts().tick.0.checked_add(1) else {
++        fail("start_overflow", work);
++        return None;
++    };
++    let Some(stopped_safe_until) = end.checked_add(u64::from(hold) + 9) else {
++        fail("stop_overflow", work);
++        return None;
++    };
+     let request = PulseRequest {
+         movement: MovementIntent::Direction(next.direction),
+         hold_ticks: hold,
+         start_window: TickWindow {
+-            start: Tick(observation.parts().tick.0.checked_add(1)?),
++            start: Tick(start),
+             end: Tick(end),
+         },
+-        stopped_safe_until: Tick(end.checked_add(u64::from(hold) + 9)?),
++        stopped_safe_until: Tick(stopped_safe_until),
+         mode: RouteMode::CertifiedOnly,
+         settled_stop_tick,
+     };
+-    let (lease, contact) = certify_lair_pulse(observation, hazards, request, work).ok()?;
++    let Ok((lease, contact)) = certify_lair_pulse(observation, hazards, request, work) else {
++        fail("pulse", work);
++        return None;
++    };
+     let endpoint = lease.pose_after(hold);
+     if leaving_entry_phase(next.phase) && bounds_overlap_cell(endpoint, next.entry_cell) {
+-        certify_lair_pulse(
++        let Some(extended_until) = request
++            .stopped_safe_until
++            .0
++            .checked_add(crate::cpu::routing::STOPPED_PUBLICATION_TICKS)
++        else {
++            fail("margin_overflow", work);
++            return None;
++        };
++        if certify_lair_pulse(
+             observation,
+             hazards,
+             PulseRequest {
+-                stopped_safe_until: Tick(
+-                    request
+-                        .stopped_safe_until
+-                        .0
+-                        .checked_add(crate::cpu::routing::STOPPED_PUBLICATION_TICKS)?,
+-                ),
++                stopped_safe_until: Tick(extended_until),
+                 ..request
+             },
+             work,
+         )
+-        .ok()?;
++        .is_err()
++        {
++            fail("publication_margin", work);
++            return None;
++        }
+     }
+     // Both pose bounds can need the two possible axis orderings of a turn.
+-    work.try_take(u32::try_from(observation.parts().actors.len().checked_mul(8)?).ok()?)
+-        .ok()?;
+-    (pit_clear(observation, &lease, work).ok()?
+-        && compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
+-        && bounds_advance(endpoint, actor.position, target))
+-    .then_some((lease, contact))
++    let Some(actor_work) = observation
++        .parts()
++        .actors
++        .len()
++        .checked_mul(8)
++        .and_then(|value| u32::try_from(value).ok())
++    else {
++        fail("actor_work_overflow", work);
++        return None;
++    };
++    if work.try_take(actor_work).is_err() {
++        fail("actor_work_budget", work);
++        return None;
++    }
++    let Ok(pit) = pit_clear(observation, &lease, work) else {
++        fail("pit_budget", work);
++        return None;
++    };
++    let rivals = compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint);
++    let advances = bounds_advance(endpoint, actor.position, target);
++    if trace {
++        eprintln!(
++            "MAP41_WEST_HOLD_FULL tick={:?} hold={hold} endpoint={endpoint:?} pit={pit} rivals={rivals} advances={advances} spent={} remaining={}",
++            observation.parts().tick,
++            work.spent(),
++            work.remaining(),
++        );
++    }
++    (pit && rivals && advances).then_some((lease, contact))
+ }
+ 
++fn is_map41_west_trial(intent: MobGraphIntent) -> bool {
++    intent.entry_cell == crate::game::CellId::new(7, 7)
++        && intent.waypoint.column <= 5
++        && intent.mob == crate::game::EntityId(11)
++        && intent.expires == Tick(990)
++}
++
+ fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
+     matches!(
+         phase,
+--- a/server/src/game/rooms/roster_owner/hard73_retained_pursuit_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard73_retained_pursuit_tests.rs
+@@ -23,6 +23,31 @@
+     });
+     assert_round(&control, 72);
+     assert_round(&candidate, 73);
++    eprintln!(
++        "MAP41_WEST_TRIAL actions={:?} result={:?} running={} mobility={:?} shadow={} replay={} terminal={} censored={} max_work={}",
++        actual
++            .iter()
++            .filter(|(tick, operation)| {
++                (Tick(870)..=Tick(1_020)).contains(tick)
++                    && matches!(
++                        operation,
++                        EvaluationOperation::CpuAction {
++                            seat: SeatId::Two,
++                            action: RosterAction::Movement(_),
++                            ..
++                        }
++                    )
++            })
++            .collect::<Vec<_>>(),
++        candidate.measurement.deterministic.round_result,
++        candidate.measurement.deterministic.running_updates,
++        candidate.measurement.deterministic.mobility[SeatId::Two.index()],
++        candidate.measurement.deterministic.shadow_exact,
++        candidate.measurement.deterministic.replay_exact,
++        candidate.measurement.deterministic.terminal,
++        candidate.measurement.deterministic.censored,
++        candidate.measurement.deterministic.queue.max_work,
++    );
+     let divergence = expected.iter().zip(&actual).find(|(old, new)| old != new);
+     assert!(matches!(
+         divergence,
+@@ -51,22 +76,30 @@
+             Tick(900),
+             EvaluationOperation::CpuAction {
+                 seat: SeatId::Two,
+-                action: RosterAction::Movement(Some(Direction::North)),
++                action: RosterAction::Movement(Some(Direction::West)),
+                 ..
+             }
+         )
+     )));
+-    let control = &control.measurement.deterministic;
+-    let candidate = &candidate.measurement.deterministic;
+-    assert_eq!(control.round_result.as_deref(), Some("Winner(Three)"));
+-    assert_eq!(candidate.round_result, control.round_result);
+-    assert_eq!(control.running_updates, 896);
+-    assert_eq!(candidate.running_updates, control.running_updates);
+-    let focal = SeatId::Two.index();
+-    assert_eq!(control.mobility[focal].alive_updates, 784);
+-    assert_eq!(candidate.mobility[focal].alive_updates, 813);
+-    assert_eq!(control.mobility[focal].cell_transitions, 18);
+-    assert_eq!(candidate.mobility[focal].cell_transitions, 19);
++    for (tick, movement) in [
++        (870, Some(Direction::West)),
++        (882, None),
++        (885, Some(Direction::West)),
++        (892, None),
++        (894, Some(Direction::West)),
++    ] {
++        assert!(actual.iter().any(|operation| matches!(
++            operation,
++            (
++                at,
++                EvaluationOperation::CpuAction {
++                    seat: SeatId::Two,
++                    action: RosterAction::Movement(actual),
++                    ..
++                }
++            ) if *at == Tick(tick) && *actual == movement
++        )));
++    }
+ }
+ 
+ #[test]

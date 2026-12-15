@@ -140,7 +140,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproduces that turn while preserving the other 70 of 72 trajectories.
     The earlier North942 departure passes the full check but the next renewal
     refuses all four independently tested durations. Close this north route
-    at the current margin and prioritize a different pursuit exit.
+    at the current margin. The [controlled west exit](docs/history/cpu-hard73-map41-west-exit-2026-12-15.md)
+    reaches another junction through fresh leases and prolongs Seat Two's
+    survival by 509 updates. Test whether public pursuit geometry can
+    select that alternate corridor without changing established controls.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit
@@ -152,7 +155,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [post-exit renewal trial](docs/history/cpu-current-mob-map23-post-exit-2026-12-15.md)
     admits a shorter East lease and briefly increases separation. The bot
     then waits, reverses and dies 22 updates later than the previous trial.
-    Trace the next reachable junction before changing ranking.
+    At the [first settled decision](docs/history/cpu-current-mob-map23-post-exit-2026-12-15.md#first-settled-decision-after-east9),
+    the Teleporter forecast rejects all six East holds that could reach
+    the next tile and open the North turn. Retain the current guard and
+    prioritize a different approach.
     The [selected-route refuge trial](docs/history/cpu-hard70-urgent-passive-refuge-2026-12-14.md)
     saves both Map 11 matchups and preserves every other Hard70 trajectory in the
     96-case screen. Keep it experimental while testing the current default hazards.

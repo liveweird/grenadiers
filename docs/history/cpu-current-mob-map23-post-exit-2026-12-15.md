@@ -43,3 +43,27 @@ decision work is 65,536, with no failed, dropped or outstanding jobs.
 | --- | --- |
 | `cpu-hard72-map23-pursuit/asserted-post-exit-renewal.log` | `4f346a804d8acf3df36f7dd1db97b7515da9f1b6014328bccbf66240cee595be` |
 | `cpu-hard72-map23-pursuit/experiment.patch` | `78367b32d54e42f74cf8a9767b9cb644e4b9dd0a57f272a4daab24e2a0570358` |
+
+## First settled decision after East9
+
+The first settled worker decision is at update 1065 with Seat Four at
+`(13003,11776)`. North at `(12,10)` and South at `(12,12)` are hard
+walls. Continuing East into `(13,11)` would open the North turn through
+`(13,10)`.
+
+The full proof rejects all East holds of 7 through 12 updates at the
+Teleporter candidate-pair check. Every hold uses start ticks 1066–1073
+and a stopped-safety horizon between 1089 and 1094. Proof work rises
+from 1,510 to 1,578 units at the refusal. The probe leaves the ordinary
+Stop in place and verifies exact accepted inputs, physical steps,
+terminal events, shadow and replay against the East9 arm. The observed
+opening is insufficient for a certified crossing at this basis.
+
+Apply the [feasibility fixture](fixtures/cpu-current-mob-map23-post-exit-feasibility.patch)
+after the post-exit renewal fixture. Run
+`selected_current_mob_map23_post_exit_feasibility_probe --ignored --nocapture`
+with the same build configuration. The recorded run passed.
+
+| Local evidence | SHA-256 |
+| --- | --- |
+| `cpu-hard72-map23-pursuit/post-exit-feasibility-probe.log` | `b4f13ed94051da76c2cf2af927062f43fff47334281417530a3bdeac97a071d8` |

@@ -127,8 +127,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The [Map 41 South and East trials](docs/history/cpu-hard71-map41-south-setup-2026-12-15.md)
     find a certified departure at 795 before another player clips South.
     Continuing East instead of reversing at 825 delays elimination by 80
-    updates. Test a public-geometry trigger for retaining the escape leg
-    and screen its effect on ordinary trajectories across maps.
+    updates. The [stopped-corridor screen](docs/history/cpu-hard71-stopped-corridor-2026-12-15.md)
+    finds a clear cardinal ray too late. The one-turn public approach rule
+    reproduces the early South move and chooses West at the junction.
+    It preserves the quiet and Map 67 control trajectories in the focused
+    screen. Compare it with released Hard71 on the development maps and
+    boards before any promotion.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit

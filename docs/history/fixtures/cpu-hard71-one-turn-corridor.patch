@@ -1,0 +1,176 @@
+--- a/core/src/cpu/survival/mob_graph_geometry.rs
++++ b/core/src/cpu/survival/mob_graph_geometry.rs
+@@ -2,0 +3 @@
++use crate::cpu::routing::CERTIFIED_MOVE_UPDATES;
+@@ -3,0 +5 @@
++use crate::game::types::TICKS_PER_SECOND;
+@@ -69 +71 @@
+-        .any(|mob| !mob.frozen && approaching(actor.position, mob.position, mob.heading))
++        .any(|mob| !mob.frozen && one_turn_approach(actor, mob.position, mob.heading).is_some())
+@@ -77 +79 @@
+-    let (mob, direction) = graph.approaching_mob_with_heading(actor.position, observation)?;
++    let (mob, direction) = graph.one_turn_approaching_mob(actor, observation)?;
+@@ -78,0 +81,20 @@
++    let target = Position::center(waypoint.cell);
++    let along = match direction {
++        Direction::North | Direction::South => actor.position.y.abs_diff(target.y),
++        Direction::East | Direction::West => actor.position.x.abs_diff(target.x),
++    };
++    let maximum_step =
++        u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
++    let reachable = maximum_step
++        .checked_mul(u32::from(CERTIFIED_MOVE_UPDATES))?
++        .checked_add(
++            observation
++                .parts()
++                .rules
++                .settings
++                .turn_assist_units()
++                .cast_unsigned(),
++        )?;
++    if along > reachable {
++        return None;
++    }
+@@ -79,0 +102,89 @@
++}
++
++fn one_turn_approach(
++    actor: &VisibleActor,
++    mob: Position,
++    heading: Direction,
++) -> Option<(Position, Direction, i32)> {
++    let (intersection, away, first, second) = match heading {
++        Direction::North => {
++            let first = mob.y.checked_sub(actor.position.y)?;
++            let second = actor.position.x.abs_diff(mob.x);
++            let away = if actor.position.x > mob.x {
++                Direction::East
++            } else {
++                Direction::West
++            };
++            (
++                Position {
++                    x: mob.x,
++                    y: actor.position.y,
++                },
++                away,
++                first,
++                i32::try_from(second).ok()?,
++            )
++        }
++        Direction::East => {
++            let first = actor.position.x.checked_sub(mob.x)?;
++            let second = actor.position.y.abs_diff(mob.y);
++            let away = if actor.position.y > mob.y {
++                Direction::South
++            } else {
++                Direction::North
++            };
++            (
++                Position {
++                    x: actor.position.x,
++                    y: mob.y,
++                },
++                away,
++                first,
++                i32::try_from(second).ok()?,
++            )
++        }
++        Direction::South => {
++            let first = actor.position.y.checked_sub(mob.y)?;
++            let second = actor.position.x.abs_diff(mob.x);
++            let away = if actor.position.x > mob.x {
++                Direction::East
++            } else {
++                Direction::West
++            };
++            (
++                Position {
++                    x: mob.x,
++                    y: actor.position.y,
++                },
++                away,
++                first,
++                i32::try_from(second).ok()?,
++            )
++        }
++        Direction::West => {
++            let first = mob.x.checked_sub(actor.position.x)?;
++            let second = actor.position.y.abs_diff(mob.y);
++            let away = if actor.position.y > mob.y {
++                Direction::South
++            } else {
++                Direction::North
++            };
++            (
++                Position {
++                    x: actor.position.x,
++                    y: mob.y,
++                },
++                away,
++                first,
++                i32::try_from(second).ok()?,
++            )
++        }
++    };
++    let total = first.checked_add(second)?;
++    (first > 0
++        && second > 0
++        && total <= THREAT_REACH
++        && actor.heading == away
++        && heading != away
++        && heading != opposite(away))
++    .then_some((intersection, away, total))
+@@ -396,0 +508,21 @@
++    fn one_turn_approaching_mob(
++        &self,
++        actor: &VisibleActor,
++        observation: &Observation,
++    ) -> Option<(EntityId, Direction)> {
++        observation
++            .respawn_lairs()
++            .into_iter()
++            .flat_map(|lairs| lairs.mobs())
++            .filter(|mob| !mob.frozen)
++            .filter_map(|mob| {
++                let (intersection, away, distance) =
++                    one_turn_approach(actor, mob.position, mob.heading)?;
++                (self.ray_clear(mob.position, intersection, mob.heading)
++                    && self.ray_clear(intersection, actor.position, away))
++                .then_some((distance, mob.id, away))
++            })
++            .min()
++            .map(|(_, id, away)| (id, away))
++    }
++
+--- a/core/src/cpu/survival/mob_graph_geometry_primitives.rs
++++ b/core/src/cpu/survival/mob_graph_geometry_primitives.rs
+@@ -14 +14 @@
+-const THREAT_REACH: i32 = 2 * UNITS_PER_CELL + HALF_FOOTPRINT;
++pub(super) const THREAT_REACH: i32 = 2 * UNITS_PER_CELL + HALF_FOOTPRINT;
+--- a/server/src/game/rooms/roster_owner/live_cpu_graph_egress_tests.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_graph_egress_tests.rs
+@@ -152,13 +151,0 @@
+-    assert_eq!(
+-        control.measurement.deterministic.round_result,
+-        candidate.measurement.deterministic.round_result
+-    );
+-    assert_eq!(candidate.measurement.deterministic.running_updates, 696);
+-    assert_eq!(
+-        candidate.measurement.deterministic.events.actor_eliminated[SeatId::Two.index()],
+-        1
+-    );
+-    assert!(!issued(&actual, Tick(795), SeatId::Two, Direction::South));
+-    assert!(!issued(&actual, Tick(810), SeatId::Two, Direction::South));
+-    assert!(issued(&actual, Tick(822), SeatId::Two, Direction::South));
+-    assert!(!issued(&actual, Tick(825), SeatId::Two, Direction::East));
+@@ -186,9 +172,0 @@
+-    );
+-    assert_ne!(archived, actual, "candidate unexpectedly retained Map 67");
+-    assert_eq!(
+-        control.final_inspection.simulation,
+-        candidate.final_inspection.simulation
+-    );
+-    assert_eq!(
+-        control.final_inspection.reports,
+-        candidate.final_inspection.reports

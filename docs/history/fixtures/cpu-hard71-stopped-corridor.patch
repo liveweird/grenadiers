@@ -1,0 +1,295 @@
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -28,0 +29,4 @@
++mod stopped_corridor;
++
++pub(crate) use stopped_corridor::enabled as stopped_corridor_enabled;
++pub use stopped_corridor::{StoppedCorridorGuard, enable_stopped_corridor};
+--- /dev/null
++++ b/core/src/cpu/experimental/stopped_corridor.rs
+@@ -0,0 +1,23 @@
++use std::sync::atomic::{AtomicBool, Ordering};
++
++static ENABLED: AtomicBool = AtomicBool::new(false);
++
++/// Enables the offline stopped-corridor diagnostic for the current process.
++///
++/// Native diagnostic tests run alone and restore the released default on drop.
++pub fn enable_stopped_corridor() -> StoppedCorridorGuard {
++    assert!(!ENABLED.swap(true, Ordering::SeqCst));
++    StoppedCorridorGuard
++}
++
++pub(crate) fn enabled() -> bool {
++    ENABLED.load(Ordering::Relaxed)
++}
++
++pub struct StoppedCorridorGuard;
++
++impl Drop for StoppedCorridorGuard {
++    fn drop(&mut self) {
++        ENABLED.store(false, Ordering::SeqCst);
++    }
++}
+--- a/core/src/cpu/policy/mob_graph_memory.rs
++++ b/core/src/cpu/policy/mob_graph_memory.rs
+@@ -7,0 +8,2 @@
++    LeaveStoppedCorridor,
++    ReachStoppedShelter,
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -14 +14,2 @@
+-    GraphWaypoint, bend_graph_egress, initial_graph_egress, waypoint_is_walkable,
++    GraphWaypoint, bend_graph_egress, initial_graph_egress, perpendicular_graph_egress,
++    stopped_corridor_graph_egress, waypoint_is_walkable,
+@@ -125 +126,4 @@
+-            if active.phase == MobGraphPhase::ReachShelter {
++            if matches!(
++                active.phase,
++                MobGraphPhase::ReachShelter | MobGraphPhase::ReachStoppedShelter
++            ) {
+@@ -131 +135,11 @@
+-            let bend = bend_graph_egress(observation, cell, active.direction, work)?;
++            let (phase, bend) = if active.phase == MobGraphPhase::LeaveStoppedCorridor {
++                (
++                    MobGraphPhase::ReachStoppedShelter,
++                    perpendicular_graph_egress(observation, cell, active.direction, work)?,
++                )
++            } else {
++                (
++                    MobGraphPhase::ReachShelter,
++                    bend_graph_egress(observation, cell, active.direction, work)?,
++                )
++            };
+@@ -133 +147 @@
+-                phase: MobGraphPhase::ReachShelter,
++                phase,
+@@ -151,0 +166,16 @@
++    if baseline == MovementIntent::Stop && stopped_corridor_enabled() {
++        let first = stopped_corridor_graph_egress(observation, actor, work)?;
++        if completed.is_some_and(|intent| intent.entry_cell == cell && intent.mob == first.mob) {
++            return None;
++        }
++        return Some(MobGraphIntent {
++            phase: MobGraphPhase::LeaveStoppedCorridor,
++            waypoint: first.waypoint.cell,
++            direction: first.waypoint.direction,
++            entry_cell: cell,
++            rejected_direction: first.waypoint.direction,
++            mob: first.mob,
++            expires: Tick(tick.0.checked_add(STRATEGIC_COMMITMENT_TICKS)?),
++            last_position: actor.position,
++        });
++    }
+@@ -170,0 +201,11 @@
++}
++
++fn stopped_corridor_enabled() -> bool {
++    #[cfg(feature = "cpu-experiments")]
++    {
++        crate::cpu::experimental::stopped_corridor_enabled()
++    }
++    #[cfg(not(feature = "cpu-experiments"))]
++    {
++        false
++    }
+--- a/core/src/cpu/survival/mob_graph_geometry.rs
++++ b/core/src/cpu/survival/mob_graph_geometry.rs
+@@ -55,0 +56,26 @@
++/// Finds the first core junction ahead of a stopped actor when a visible mob
++/// approaches from behind on the same clear cardinal ray. The initial ray may
++/// be exposed because movement authority remains with the pulse proof.
++pub(super) fn stopped_corridor_graph_egress(
++    observation: &Observation,
++    actor: &VisibleActor,
++    work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    let origin = actor.position.cell()?;
++    let mobs = observation.respawn_lairs()?.mobs();
++    work.try_take(u32::try_from(mobs.len()).ok()?).ok()?;
++    if !mobs
++        .iter()
++        .any(|mob| !mob.frozen && approaching(actor.position, mob.position, mob.heading))
++    {
++        return None;
++    }
++    let graph = PublicGraph::new(observation, work)?;
++    if !graph.is_open(origin) {
++        return None;
++    }
++    let (mob, direction) = graph.approaching_mob_with_heading(actor.position, observation)?;
++    let waypoint = graph.first_qualifying_exposed_junction(origin, direction)?;
++    Some(GraphPursuit { waypoint, mob })
++}
++
+@@ -70,0 +97,14 @@
++/// Selects only a perpendicular continuation from a stopped-corridor entry.
++pub(super) fn perpendicular_graph_egress(
++    observation: &Observation,
++    actor_cell: CellId,
++    arrival: Direction,
++    work: &mut WorkBudget,
++) -> Option<GraphWaypoint> {
++    let graph = PublicGraph::new(observation, work)?;
++    if !graph.is_junction(actor_cell) {
++        return None;
++    }
++    select_perpendicular(&graph, actor_cell, arrival)
++}
++
+@@ -78,0 +119,23 @@
++        .filter_map(|direction| {
++            let waypoint = graph.first_straight_junction(actor_cell, direction)?;
++            let first = adjacent(actor_cell, direction)?;
++            Some((graph.component_size(first, actor_cell), waypoint))
++        })
++        .max_by_key(|(size, waypoint)| {
++            (
++                *size,
++                std::cmp::Reverse(cell_distance(actor_cell, waypoint.cell)),
++                std::cmp::Reverse(direction_rank(waypoint.direction)),
++            )
++        })
++        .map(|(_, waypoint)| waypoint)
++}
++
++fn select_perpendicular(
++    graph: &PublicGraph,
++    actor_cell: CellId,
++    arrival: Direction,
++) -> Option<GraphWaypoint> {
++    DIRECTIONS
++        .into_iter()
++        .filter(|direction| *direction != arrival && *direction != opposite(arrival))
+@@ -265,0 +329,15 @@
++    fn first_qualifying_exposed_junction(
++        &self,
++        origin: CellId,
++        direction: Direction,
++    ) -> Option<GraphWaypoint> {
++        let mut cell = adjacent(origin, direction)?;
++        while self.is_open(cell) {
++            if self.is_junction(cell) && select_perpendicular(self, cell, direction).is_some() {
++                return Some(GraphWaypoint { direction, cell });
++            }
++            cell = adjacent(cell, direction)?;
++        }
++        None
++    }
++
+@@ -292,0 +371,9 @@
++        self.approaching_mob_with_heading(actor, observation)
++            .map(|(id, _)| id)
++    }
++
++    fn approaching_mob_with_heading(
++        &self,
++        actor: Position,
++        observation: &Observation,
++    ) -> Option<(EntityId, Direction)> {
+@@ -300,2 +387,5 @@
+-                self.ray_clear(mob.position, actor, mob.heading)
+-                    .then_some((distance, mob.id))
++                self.ray_clear(mob.position, actor, mob.heading).then_some((
++                    distance,
++                    mob.id,
++                    mob.heading,
++                ))
+@@ -304 +394 @@
+-            .map(|(_, id)| id)
++            .map(|(_, id, heading)| (id, heading))
+--- a/server/src/game/rooms/roster_owner/live_cpu_graph_egress_tests.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_graph_egress_tests.rs
+@@ -95,0 +96,92 @@
++    assert_eq!(
++        control.final_inspection.simulation,
++        candidate.final_inspection.simulation
++    );
++    assert_eq!(
++        control.final_inspection.reports,
++        candidate.final_inspection.reports
++    );
++}
++
++#[test]
++#[ignore = "opt-in Hard71 stopped-corridor quiet screen"]
++fn selected_hard71_stopped_corridor_quiet_screen() {
++    let case = case(79, 113, ReferenceScript::BombRetreat);
++    let (control, archived) =
++        capture(|| run_v71(case, FULL_ROUND_CAP).expect("released Hard71 quiet control"));
++    let enabled = grenadiers_core::cpu::experimental::enable_stopped_corridor();
++    let (candidate, actual) =
++        capture(|| run_v71(case, FULL_ROUND_CAP).expect("stopped-corridor quiet candidate"));
++    drop(enabled);
++    assert_round(&control, 71);
++    assert_round(&candidate, 71);
++    assert_eq!(archived, actual);
++    assert_eq!(
++        control.final_inspection.simulation,
++        candidate.final_inspection.simulation
++    );
++    assert_eq!(
++        control.final_inspection.reports,
++        candidate.final_inspection.reports
++    );
++}
++
++#[test]
++#[ignore = "opt-in Hard71 Map 41 stopped-corridor candidate"]
++fn selected_hard71_stopped_corridor_map41() {
++    let case = case(41, 113, ReferenceScript::BombRetreat);
++    let (control, archived) =
++        capture(|| run_v71(case, FULL_ROUND_CAP).expect("released Hard71 Map 41 control"));
++    let enabled = grenadiers_core::cpu::experimental::enable_stopped_corridor();
++    let (candidate, actual) =
++        capture(|| run_v71(case, FULL_ROUND_CAP).expect("stopped-corridor Map 41 candidate"));
++    drop(enabled);
++    assert_round(&control, 71);
++    assert_round(&candidate, 71);
++    println!(
++        "GRENADIERS_STOPPED_CORRIDOR_MAP41={}",
++        serde_json::json!({
++            "control": control.measurement.deterministic,
++            "candidate": candidate.measurement.deterministic,
++            "firstDivergence": archived.iter().zip(&actual).find(|(old, new)| old != new).map(|pair| format!("{pair:?}")),
++            "candidateSeatTwoWindow": actual.iter().filter(|(tick, operation)| {
++                (780..=1000).contains(&tick.0) && matches!(operation, EvaluationOperation::CpuAction { seat: SeatId::Two, .. })
++            }).map(|pair| format!("{pair:?}")).collect::<Vec<_>>(),
++        })
++    );
++    assert_eq!(
++        control.measurement.deterministic.round_result,
++        candidate.measurement.deterministic.round_result
++    );
++    assert_eq!(candidate.measurement.deterministic.running_updates, 696);
++    assert_eq!(
++        candidate.measurement.deterministic.events.actor_eliminated[SeatId::Two.index()],
++        1
++    );
++    assert!(!issued(&actual, Tick(795), SeatId::Two, Direction::South));
++    assert!(!issued(&actual, Tick(810), SeatId::Two, Direction::South));
++    assert!(issued(&actual, Tick(822), SeatId::Two, Direction::South));
++    assert!(!issued(&actual, Tick(825), SeatId::Two, Direction::East));
++}
++
++#[test]
++#[ignore = "opt-in Hard71 Map 67 stopped-corridor nonregression"]
++fn selected_hard71_stopped_corridor_map67_nonregression() {
++    let case = case(67, 113, ReferenceScript::BombRetreat);
++    let (control, archived) =
++        capture(|| run_v71(case, FULL_ROUND_CAP).expect("released Hard71 Map 67 control"));
++    let enabled = grenadiers_core::cpu::experimental::enable_stopped_corridor();
++    let (candidate, actual) =
++        capture(|| run_v71(case, FULL_ROUND_CAP).expect("stopped-corridor Map 67 candidate"));
++    drop(enabled);
++    assert_round(&control, 71);
++    assert_round(&candidate, 71);
++    println!(
++        "GRENADIERS_STOPPED_CORRIDOR_MAP67={}",
++        serde_json::json!({
++            "control": control.measurement.deterministic,
++            "candidate": candidate.measurement.deterministic,
++            "firstDivergence": archived.iter().zip(&actual).find(|(old, new)| old != new).map(|pair| format!("{pair:?}")),
++        })
++    );
++    assert_ne!(archived, actual, "candidate unexpectedly retained Map 67");

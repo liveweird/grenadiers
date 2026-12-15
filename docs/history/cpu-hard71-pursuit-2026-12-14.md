@@ -33,3 +33,22 @@ Use the `hard71_graph_` native tests and `replay44` server tests to reproduce
 the focused cases. The older [graph experiment](cpu-current-mob-graph-egress-2026-12-14.md)
 retains the original Map 67 investigation. Replay43 remains available for
 the Hard70 control.
+
+## Release verification
+
+The v1.3.83 source release tags `853b392064d35f2440724d2c1627642ecfbc3dba`.
+Its Git tree matches the tested candidate `de0cdfbf04bd4496fef82fbe4d0e42c8744b844e`.
+The promoted local Linux arm64 image is `grenadiers-app:v1.3.83` with image ID
+`sha256:12bf87e72b0909862034a166ec4529846db705ef38f9c00e9888373daefb6d28`.
+[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.83)
+
+- `scripts/gates.sh server-parallel` passed the 4,194,304 item configurations
+  in 32 partitions per profile in debug, release and instrumented coverage.
+  The configured 90% line floor passed. The separate Linux job passed its
+  debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49220508807/job/151420812316)
+- The repository, web, static E2E, dependency security and strict Kubernetes schema
+  checks passed. The image passed the configured Trivy gate with zero fixable
+  HIGH or CRITICAL findings.
+- Isolated Compose passed all 28 real browser scenarios. Isolated OrbStack
+  Kubernetes passed both browser smokes. Both ran the same tested image and
+  passed health, readiness and a WebSocket upgrade.

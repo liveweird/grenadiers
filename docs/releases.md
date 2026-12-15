@@ -103,12 +103,19 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.84 — 2026-12-15
+
+Hard CPU opponents can escape a stopped corridor when a visible mob approaches from one
+turn behind. The normal movement and hazard checks still apply to every lease.
+[Development comparison](history/cpu-hard72-corridor-2026-12-15.md) ·
+[Release verification](verification.md#latest-release-verification)
+
 ## v1.3.83 — 2026-12-14
 
 Hard CPU opponents can take a certified alternate corridor out of a mob pursuit.
-Easy and Standard keep their existing profiles. The [release verification](verification.md#latest-release-verification)
-identifies the tested source, Linux arm64 image and runtime checks. The
-[pursuit record](history/cpu-hard71-pursuit-2026-12-14.md) describes the three-board comparisons.
+Easy and Standard keep their existing profiles.
+[Pursuit record](history/cpu-hard71-pursuit-2026-12-14.md) ·
+[Release verification](history/cpu-hard71-pursuit-2026-12-14.md#release-verification)
 
 ## v1.3.82 — 2026-12-12
 

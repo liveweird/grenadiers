@@ -12,6 +12,7 @@ pub(super) const DIRECTIONS: [Direction; 4] = [
     Direction::West,
 ];
 pub(super) const THREAT_REACH: i32 = 2 * UNITS_PER_CELL + HALF_FOOTPRINT;
+pub(super) const PUBLIC_GRAPH_CELL_WORK: usize = 32;
 
 pub(super) fn two_core(width: u16, height: u16, open: &[bool]) -> Vec<bool> {
     let index =

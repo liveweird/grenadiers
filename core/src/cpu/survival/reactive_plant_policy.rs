@@ -165,11 +165,35 @@ pub fn plan_hard_retained_pursuit_v73_with_origin(
     )
 }
 
+/// Hard73 plus a bounded public-graph sightline choice at a proved junction.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_hard_junction_sightline_v74_with_origin(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+) -> Result<LairSurvivalPlan, PolicyError> {
+    plan_hard_graph_egress_with_origin(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        rng,
+        work,
+        GraphEgressMode::JunctionSightlineV74,
+    )
+}
+
 #[derive(Clone, Copy)]
 enum GraphEgressMode {
     MovingBranch,
     MovingBranchAndStoppedOneTurn,
     RetainedStoppedOneTurn,
+    JunctionSightlineV74,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,6 +246,18 @@ fn plan_hard_graph_egress_with_origin(
                 origin,
                 plan,
                 work,
+            )
+        }
+        GraphEgressMode::JunctionSightlineV74 => {
+            super::mob_graph_egress::prefer_graph_egress_with_selector(
+                observation,
+                memory,
+                history,
+                settled_stop_tick,
+                origin,
+                plan,
+                work,
+                super::mob_graph_egress_selector::GraphEgressSelector::JunctionSightlineV74,
             )
         }
     })

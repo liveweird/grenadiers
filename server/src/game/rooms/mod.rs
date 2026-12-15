@@ -149,6 +149,8 @@ mod replay_v45;
 #[cfg(test)]
 mod replay_v46;
 #[cfg(test)]
+mod replay_v47;
+#[cfg(test)]
 #[allow(dead_code)]
 mod replay_v6;
 #[cfg(test)]

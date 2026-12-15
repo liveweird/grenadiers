@@ -273,6 +273,8 @@ mod hard72_stopped_corridor_tests;
 #[cfg(test)]
 mod hard73_retained_pursuit_tests;
 #[cfg(test)]
+mod hard74_junction_sightline_tests;
+#[cfg(test)]
 mod hard_approach_diagnostic_tests;
 #[cfg(test)]
 mod hard_opening_owner_support;

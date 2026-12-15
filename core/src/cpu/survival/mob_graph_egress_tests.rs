@@ -65,7 +65,7 @@ fn completed_stopped_escape_suppresses_only_the_same_entry_mob_and_direction() {
 }
 
 #[test]
-fn only_retained_v73_guidance_enables_shorter_retries() {
+fn only_retention_selectors_enable_shorter_guidance_retries() {
     let intent = MobGraphIntent {
         phase: MobGraphPhase::ReachStoppedShelter,
         waypoint: crate::game::CellId::new(5, 5),
@@ -78,7 +78,9 @@ fn only_retained_v73_guidance_enables_shorter_retries() {
         retry_shorter_after_invalidation: true,
     };
     assert!(!GraphEgressSelector::MovingBranch.retries_retained_guidance(intent));
+    assert!(!GraphEgressSelector::MovingBranchAndStoppedOneTurn.retries_retained_guidance(intent));
     assert!(GraphEgressSelector::RetainedStoppedOneTurn.retries_retained_guidance(intent));
+    assert!(GraphEgressSelector::JunctionSightlineV74.retries_retained_guidance(intent));
     assert!(
         !GraphEgressSelector::RetainedStoppedOneTurn.retries_retained_guidance(MobGraphIntent {
             retry_shorter_after_invalidation: false,
@@ -88,4 +90,5 @@ fn only_retained_v73_guidance_enables_shorter_retries() {
     assert!(!GraphEgressSelector::MovingBranch.permits_stopped_one_turn());
     assert!(GraphEgressSelector::MovingBranchAndStoppedOneTurn.permits_stopped_one_turn());
     assert!(GraphEgressSelector::RetainedStoppedOneTurn.permits_stopped_one_turn());
+    assert!(GraphEgressSelector::JunctionSightlineV74.permits_stopped_one_turn());
 }

@@ -70,6 +70,15 @@ fn replay46_closes_retained_pursuit_identity_without_reopening_replay45() {
     assert_eq!(journal.header.cpu_policy_version, 73);
     verify_exact(&journal, &expected).unwrap();
 
+    let mut newer_format = journal.clone();
+    newer_format.header.format_version = 47;
+    assert_eq!(replay(&newer_format), Err(ReplayError::InvalidHeader));
+
+    let mut newer_policy = journal.clone();
+    newer_policy.header.cpu_policy_version = 74;
+    newer_policy.body.header.cpu_policy_version = 74;
+    assert_eq!(replay(&newer_policy), Err(ReplayError::InvalidHeader));
+
     let mut old_format = journal.clone();
     old_format.header.format_version = 45;
     assert_eq!(replay(&old_format), Err(ReplayError::InvalidHeader));

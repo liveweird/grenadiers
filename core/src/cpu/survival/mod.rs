@@ -26,8 +26,11 @@ mod lair_v23;
 mod manual_execution;
 mod mob_graph_egress;
 mod mob_graph_egress_proof;
+mod mob_graph_egress_selector;
 mod mob_graph_geometry;
 mod mob_graph_geometry_primitives;
+mod mob_graph_junction_core;
+mod mob_graph_junction_sightline;
 mod mob_graph_stopped_corridor;
 mod ordinary_planner;
 mod origin;
@@ -128,10 +131,10 @@ pub use plant_value::strategic_plant_still_targets;
 pub use reactive_escape::ReactiveRouteCertificate;
 pub use reactive_plant::ReactivePlantCertificate;
 pub use reactive_plant_policy::{
-    plan_hard_mob_egress_v71_with_origin, plan_hard_opportunity_v70_with_origin,
-    plan_hard_pickup_v66_with_origin, plan_hard_progress_v69_with_origin,
-    plan_hard_reactive_v65_with_origin, plan_hard_retained_pursuit_v73_with_origin,
-    plan_hard_stopped_corridor_v72_with_origin,
+    plan_hard_junction_sightline_v74_with_origin, plan_hard_mob_egress_v71_with_origin,
+    plan_hard_opportunity_v70_with_origin, plan_hard_pickup_v66_with_origin,
+    plan_hard_progress_v69_with_origin, plan_hard_reactive_v65_with_origin,
+    plan_hard_retained_pursuit_v73_with_origin, plan_hard_stopped_corridor_v72_with_origin,
 };
 pub use refuge_guidance::{
     plan_blocked_births_v42_with_origin, plan_contact_topology_v40_with_origin,

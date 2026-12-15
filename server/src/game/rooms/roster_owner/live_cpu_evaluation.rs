@@ -11,6 +11,9 @@ pub(super) use v72::{run_v72, run_v72_for_board};
 #[path = "live_cpu_evaluation_v73.rs"]
 mod v73;
 pub(super) use v73::run_v73_for_board;
+#[path = "live_cpu_evaluation_v74.rs"]
+mod v74;
+pub(super) use v74::run_v74_for_board;
 #[path = "live_cpu_evaluation_script.rs"]
 mod script;
 use script::ScriptState;

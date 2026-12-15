@@ -133,8 +133,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [Hard72 comparison](docs/history/cpu-hard72-corridor-2026-12-15.md)
     preserves the full trajectory in 70 of 72 pairs across all supported
     boards. Only the two Map 41 Bomb Retreat runs change, lasting 200 updates
-    longer with the same winner. Investigate later pursuit losses and keep
-    the same-board and smaller-board comparisons for further candidates.
+    longer with the same winner. The [Map 41 follow-up](docs/history/cpu-hard72-map41-after-exit-2026-12-15.md)
+    traces a waypoint lost when a distant explosion invalidates a settled pulse.
+    Restoring the waypoint for fresh proof reaches a north turn and delays the
+    focal elimination by 29 updates. Compare automatic waypoint retention after
+    a confirmed Stop across the same boards before changing live behavior.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit

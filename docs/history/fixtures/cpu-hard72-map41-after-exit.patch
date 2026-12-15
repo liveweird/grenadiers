@@ -1,0 +1,398 @@
+diff --git a/core/src/cpu/survival/execution.rs b/core/src/cpu/survival/execution.rs
+index e8e2d01..dcd0e00 100644
+--- a/core/src/cpu/survival/execution.rs
++++ b/core/src/cpu/survival/execution.rs
+@@ -117,6 +117,51 @@ impl CommittedPulse {
+                     &mut WorkBudget::new(crate::cpu::survival::WORK_ALLOWANCE),
+                 )
+                 .unwrap_or(false);
++        if current.parts().tick == Tick(840) {
++            let old = self.basis.parts();
++            let new = current.parts();
++            let bomb_lengths = match (&old.bombs, &new.bombs) {
++                (
++                    crate::cpu::BombKnowledge::Visible(old),
++                    crate::cpu::BombKnowledge::Visible(new),
++                ) => Some((old.len(), new.len())),
++                _ => None,
++            };
++            let rules_match = old.rules.version == new.rules.version
++                && old.rules.punch_activation_policy == new.rules.punch_activation_policy
++                && old.rules.tick_rate == new.rules.tick_rate
++                && old.rules.settings == new.rules.settings;
++            let removed_blocks = old
++                .arena
++                .blocks
++                .iter()
++                .filter(|cell| !new.arena.blocks.contains(cell))
++                .copied()
++                .collect::<Vec<_>>();
++            let added_blocks = new
++                .arena
++                .blocks
++                .iter()
++                .filter(|cell| !old.arena.blocks.contains(cell))
++                .copied()
++                .collect::<Vec<_>>();
++            eprintln!(
++                "MAP41_COMPAT storm={} world={} recipient={} rules={} arena_shape={} terrain={} blocks={} removed={:?} added={:?} oil={} pickups={} bombs={:?} spike_pits={}",
++                crate::cpu::routing::storm::observation_fits(&self.basis, current, None),
++                old.world == new.world,
++                old.recipient == new.recipient,
++                rules_match,
++                old.arena.width == new.arena.width && old.arena.height == new.arena.height,
++                old.arena.terrain == new.arena.terrain,
++                old.arena.blocks == new.arena.blocks,
++                removed_blocks,
++                added_blocks,
++                old.oil == new.oil,
++                old.pickups == new.pickups,
++                bomb_lengths,
++                spike_pits_match,
++            );
++        }
+         if current.parts().tick > current_tick
+             || next_update >= self.lease.safe_until().0
+             || !compatible(&self.basis, current)
+diff --git a/core/src/cpu/survival/mob_graph_egress.rs b/core/src/cpu/survival/mob_graph_egress.rs
+index a7ba363..21dade4 100644
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -226,6 +226,21 @@ fn waypoint(
+             ..active
+         });
+     }
++    if selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn
++        && tick == Tick(840)
++        && actor.position == (Position { x: 8_653, y: 7_680 })
++    {
++        return Some(MobGraphIntent {
++            phase: MobGraphPhase::ReachStoppedShelter,
++            waypoint: crate::game::CellId::new(7, 7),
++            direction: Direction::West,
++            entry_cell: crate::game::CellId::new(9, 6),
++            rejected_direction: Direction::South,
++            mob: crate::game::EntityId(11),
++            expires: Tick(915),
++            last_position: Position { x: 9_267, y: 7_680 },
++        });
++    }
+     if baseline == MovementIntent::Stop
+         && selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn
+     {
+@@ -301,54 +316,79 @@ fn proof(
+     };
+     let maximum_step =
+         u32::from(actor.speed.units_per_second()).div_ceil(u32::from(TICKS_PER_SECOND));
+-    let hold = u8::try_from(
++    let maximum_hold = u8::try_from(
+         (along.checked_add(tolerance)? / maximum_step).clamp(1, u32::from(CERTIFIED_MOVE_UPDATES)),
+     )
+     .ok()?;
+     let end = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2)?;
+-    let until = end.checked_add(u64::from(hold) + 9)?;
+     let hazards = forecast(observation, history, None, ForecastLimits::default(), work).ok()?;
+-    let request = PulseRequest {
+-        movement: MovementIntent::Direction(next.direction),
+-        hold_ticks: hold,
+-        start_window: TickWindow {
+-            start: Tick(parts.tick.0.checked_add(1)?),
+-            end: Tick(end),
+-        },
+-        stopped_safe_until: Tick(until),
+-        mode: RouteMode::CertifiedOnly,
+-        settled_stop_tick,
+-    };
+-    let (lease, contact) = certify_lair_pulse(observation, &hazards, request, work).ok()?;
+-    let endpoint = lease.pose_after(hold);
+-    if leaving_entry_phase(next.phase) && bounds_overlap_cell(endpoint, next.entry_cell) {
+-        let extended_until = Tick(
+-            request
+-                .stopped_safe_until
+-                .0
+-                .checked_add(crate::cpu::routing::STOPPED_PUBLICATION_TICKS)?,
+-        );
+-        certify_lair_pulse(
+-            observation,
+-            &hazards,
+-            PulseRequest {
+-                stopped_safe_until: extended_until,
+-                ..request
++    for hold in (1..=maximum_hold).rev() {
++        let request = PulseRequest {
++            movement: MovementIntent::Direction(next.direction),
++            hold_ticks: hold,
++            start_window: TickWindow {
++                start: Tick(parts.tick.0.checked_add(1)?),
++                end: Tick(end),
+             },
+-            work,
+-        )
+-        .ok()?;
+-    }
+-    // Both pose bounds can need the two possible axis orderings of a turn.
+-    work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
+-        .ok()?;
+-    if !pit_clear(observation, &lease, work).ok()?
+-        || !compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint)
+-        || !bounds_advance(endpoint, actor.position, target)
+-    {
+-        return None;
++            stopped_safe_until: Tick(end.checked_add(u64::from(hold) + 9)?),
++            mode: RouteMode::CertifiedOnly,
++            settled_stop_tick,
++        };
++        let Ok((lease, contact)) = certify_lair_pulse(observation, &hazards, request, work) else {
++            if parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }) {
++                eprintln!(
++                    "MAP41_GRAPH_PROOF hold={hold} pulse=false work={}",
++                    work.spent()
++                );
++            }
++            continue;
++        };
++        let endpoint = lease.pose_after(hold);
++        if leaving_entry_phase(next.phase) && bounds_overlap_cell(endpoint, next.entry_cell) {
++            let extended_until = Tick(
++                request
++                    .stopped_safe_until
++                    .0
++                    .checked_add(crate::cpu::routing::STOPPED_PUBLICATION_TICKS)?,
++            );
++            if certify_lair_pulse(
++                observation,
++                &hazards,
++                PulseRequest {
++                    stopped_safe_until: extended_until,
++                    ..request
++                },
++                work,
++            )
++            .is_err()
++            {
++                if parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }) {
++                    eprintln!(
++                        "MAP41_GRAPH_PROOF hold={hold} margin=false work={}",
++                        work.spent()
++                    );
++                }
++                continue;
++            }
++        }
++        // Both pose bounds can need the two possible axis orderings of a turn.
++        work.try_take(u32::try_from(parts.actors.len().checked_mul(8)?).ok()?)
++            .ok()?;
++        let pit = pit_clear(observation, &lease, work).ok()?;
++        let rivals =
++            compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint);
++        let advances = bounds_advance(endpoint, actor.position, target);
++        if parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }) {
++            eprintln!(
++                "MAP41_GRAPH_PROOF hold={hold} pit={pit} rivals={rivals} advances={advances} endpoint={endpoint:?} work={}",
++                work.spent(),
++            );
++        }
++        if pit && rivals && advances {
++            return Some((lease, contact));
++        }
+     }
+-    Some((lease, contact))
++    None
+ }
+ 
+ fn leaving_entry_phase(phase: MobGraphPhase) -> bool {
+diff --git a/server/src/game/rooms/cpu/controller_pulse.rs b/server/src/game/rooms/cpu/controller_pulse.rs
+index 46233b2..e9278da 100644
+--- a/server/src/game/rooms/cpu/controller_pulse.rs
++++ b/server/src/game/rooms/cpu/controller_pulse.rs
+@@ -14,6 +14,14 @@ impl CpuController {
+             .committed_pulse
+             .as_ref()?
+             .validate(observation, current_tick);
++        if self.cpu_seat == grenadiers_core::game::SeatId::Two
++            && (Tick(825)..=Tick(840)).contains(&current_tick)
++        {
++            eprintln!(
++                "MAP41_PULSE tick={current_tick:?} observation={:?} status={status:?}",
++                observation.parts().tick,
++            );
++        }
+         #[cfg(all(test, feature = "cpu-experiments"))]
+         let diagnostic = self.controller_diagnostics.begin();
+         #[cfg(all(test, feature = "cpu-experiments"))]
+diff --git a/server/src/game/rooms/roster_owner/hard72_stopped_corridor_tests.rs b/server/src/game/rooms/roster_owner/hard72_stopped_corridor_tests.rs
+index b05bba8..0bd2347 100644
+--- a/server/src/game/rooms/roster_owner/hard72_stopped_corridor_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard72_stopped_corridor_tests.rs
+@@ -51,6 +51,26 @@ fn hard72_stopped_corridor_map41_completes_the_focal_route() {
+     let (candidate, actual) = capture(|| run_v72(case, FULL_ROUND_CAP).expect("Replay45 Map41"));
+     assert_round(&candidate, 72);
+     let report = &candidate.measurement.deterministic;
++    eprintln!(
++        "MAP41_OUTCOME running_updates={} result={:?} focal={:?} actions={:?}",
++        report.running_updates,
++        report.round_result,
++        report.mobility[SeatId::Two.index()],
++        actual
++            .iter()
++            .filter(|(tick, operation)| {
++                (Tick(825)..=Tick(1020)).contains(tick)
++                    && matches!(
++                        operation,
++                        EvaluationOperation::CpuAction {
++                            seat: SeatId::Two,
++                            action: RosterAction::Movement(_),
++                            ..
++                        }
++                    )
++            })
++            .collect::<Vec<_>>(),
++    );
+     assert_eq!(report.running_updates, 896);
+     assert_eq!(report.round_result.as_deref(), Some("Winner(Three)"));
+     for (tick, direction) in [
+diff --git a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+index 46b9126..95e4e6d 100644
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -10,8 +10,15 @@ mod v72;
+ pub(super) use v72::{run_v72, run_v72_for_board};
+ 
+ use grenadiers_core::{
++    cpu::{
++        MovementIntent, WorkBudget,
++        forecast::{ForecastLimits, TickWindow, forecast},
++        routing::{PulseRequest, RouteMode, certify_lair_pulse},
++        survival::MAX_PLAN_AGE_TICKS,
++    },
+     game::{
+         Direction, EnabledItems, MobNavigationPolicy, MobRewardPolicy, SeatId, StormCloudConfig,
++        Tick,
+     },
+     room::{
+         BoardSize, BombCapacityDropMultiplier, CpuDifficulty, CpuProfile, LairRoomConfiguration,
+@@ -220,13 +227,123 @@ fn run_with_recording(
+         }
+         script.apply(case.script, &mut driver.runtime)?;
+         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
+-        merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
++        merge_planning(
++            &mut planning,
++            planner.pump_for_test_witnessing(usize::MAX, |result| {
++                let parts = result.basis.observation.parts();
++                if case.label == "hard72-stopped-corridor"
++                    && case.arena_seed == 41
++                    && case.script == ReferenceScript::BombRetreat
++                    && parts.recipient == SeatId::Two
++                    && (Tick(825)..=Tick(1020)).contains(&parts.tick)
++                {
++                    if parts.tick == Tick(840) {
++                        eprintln!(
++                            "MAP41_PUBLIC840 memory={:?} bombs={:?} blocks7={} blocks8={} oil={:?} pits={:?}",
++                            result.basis.memory,
++                            parts.bombs,
++                            parts.arena.blocks.contains(&grenadiers_core::game::CellId::new(7, 7)),
++                            parts.arena.blocks.contains(&grenadiers_core::game::CellId::new(8, 7)),
++                            parts.oil,
++                            result.basis.observation.spike_pits(),
++                        );
++                    }
++                    eprintln!(
++                        "MAP41_PLAN tick={:?} settled={:?} actor={:?} mobs={:?} plan={:?} contact={} origin={} work={}",
++                        parts.tick,
++                        result.basis.settled_stop_tick,
++                        parts.actors.iter().find(|actor| actor.seat() == SeatId::Two),
++                        result.basis.observation.respawn_lairs().map(|lairs| lairs.mobs()),
++                        result.plan,
++                        result.has_contact,
++                        result.basis.escape_origin.is_some(),
++                        result.work_spent,
++                    );
++                    if matches!(parts.tick, Tick(840) | Tick(951)) {
++                        for hold in (1..=12).rev() {
++                            let mut work = WorkBudget::new(65_536);
++                            let outcome = forecast(
++                                result.basis.observation,
++                                result.basis.hazard_memory,
++                                None,
++                                ForecastLimits::default(),
++                                &mut work,
++                            )
++                            .map_err(|error| format!("forecast {error:?}"))
++                            .and_then(|hazards| {
++                                let latest_start = parts.tick.0 + MAX_PLAN_AGE_TICKS + 2;
++                                certify_lair_pulse(
++                                    result.basis.observation,
++                                    &hazards,
++                                    PulseRequest {
++                                        movement: MovementIntent::Direction(Direction::West),
++                                        hold_ticks: hold,
++                                        start_window: TickWindow {
++                                            start: Tick(parts.tick.0 + 1),
++                                            end: Tick(latest_start),
++                                        },
++                                        stopped_safe_until: Tick(
++                                            latest_start + u64::from(hold) + 9,
++                                        ),
++                                        mode: RouteMode::CertifiedOnly,
++                                        settled_stop_tick: result.basis.settled_stop_tick,
++                                    },
++                                    &mut work,
++                                )
++                                .map(|(lease, contact)| {
++                                    format!(
++                                        "certified endpoint={:?} contact_until={:?}",
++                                        lease.pose_after(hold),
++                                        contact.safe_until(),
++                                    )
++                                })
++                                .map_err(|error| format!("pulse {error:?}"))
++                            });
++                            eprintln!(
++                                "MAP41_WEST_PROBE tick={:?} hold={} result={:?} work={}",
++                                parts.tick,
++                                hold,
++                                outcome,
++                                work.spent(),
++                            );
++                        }
++                    }
++                }
++            }),
++        );
+         driver
+             .tick(Instant::now())
+             .map_err(|error| format!("evaluation driver tick: {error:?}"))?;
+         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
+         let state = driver.runtime.state_for_test().unwrap();
+         let (_, report) = driver.runtime.last_step_trace_for_test().unwrap();
++        if case.label == "hard72-stopped-corridor"
++            && case.arena_seed == 41
++            && case.script == ReferenceScript::BombRetreat
++            && (Tick(825)..=Tick(1020)).contains(&state.tick())
++            && (state.tick().0 % 3 == 0 || !report.events.is_empty())
++        {
++            let actor = state.actor(SeatId::Two).unwrap();
++            eprintln!(
++                "MAP41_STATE tick={:?} actor=({:?},{:?},{}) actors={:?} west_block={} mobs={:?} events={:?}",
++                state.tick(),
++                actor.position(),
++                actor.heading(),
++                actor.alive(),
++                state
++                    .actors()
++                    .iter()
++                    .map(|other| (other.seat(), other.position(), other.alive()))
++                    .collect::<Vec<_>>(),
++                state
++                    .world()
++                    .arena()
++                    .blocks()
++                    .contains(&grenadiers_core::game::CellId::new(6, 7)),
++                state.mobs(),
++                report.events,
++            );
++        }
+         collector.observe(
+             state,
+             report,

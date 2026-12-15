@@ -40,7 +40,26 @@ The 12-update North attempt fails that additional check. The trial
 admits no movement and reproduces the same accepted inputs and result.
 Leave the extra margin in place.
 
+Starting earlier at update 942 admits North12 through the full margin
+and reaches `(7680,6556)` by 954. At the next basis, 957, all four
+independent North holds of 12, 9, 6 and 3 updates fail the same margin.
+Each reaches its ordinary pulse and contact proof while remaining in
+the entry tile. A descending retry sequence also rejects every hold
+within the shared 16,384-unit cap. Independent checks show that spending
+work on a longer rejected hold does not explain the short-hold failures.
+The earlier trial gains 18 alive updates over the controlled West840 arm.
+Seat Two still dies in the entry lane and Seat Three wins both rounds.
+
+To reproduce the earlier trial, use the v1.3.84 release tree and the
+[controlled waypoint fixture](fixtures/cpu-hard72-map41-after-exit.patch),
+then apply the [earlier North fixture](fixtures/cpu-hard72-map41-early-north.patch).
+The [independent hold probe](fixtures/cpu-hard72-map41-north-hold-audit.patch)
+adds the four separately charged checks. Run the same focused Map 41 test
+through normal owner admission. [Map 41 reproduction command](cpu-hard72-map41-after-exit-2026-12-15.md#reproduction)
+
 | Local evidence | SHA-256 |
 | --- | --- |
 | `cpu-hard72-retained-waypoint/paired-screen.log` | `02ac84076aae855a42bde05faa78e56e8a231507c9ed651629cc04cd79c9f968` |
 | `cpu-hard72-map41-after-exit/native-map41-staged-north.log` | `dd0dead474f4ba40169be173272160550747b6475abd61831a4aba6704d9756a` |
+| `cpu-hard72-map41-after-exit/native-map41-early-north.log` | `0b8fe799914dab44554d108ca95af419036e59e4a52449e4da7f9f38c98c676d` |
+| `cpu-hard72-map41-after-exit/map41-b957-independent-holds.txt` | `c61a2a9dbd65e358aeeca36aea6c77bfdffff6505cc60ceb3bcfa06e01885eea` |

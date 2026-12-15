@@ -1,0 +1,153 @@
+diff --git a/core/src/cpu/survival/mob_graph_egress.rs b/core/src/cpu/survival/mob_graph_egress.rs
+--- a/core/src/cpu/survival/mob_graph_egress.rs
++++ b/core/src/cpu/survival/mob_graph_egress.rs
+@@ -84,6 +84,17 @@ pub(super) fn prefer_graph_egress_with_selector(
+     if observation.parts().rules.version != 10 {
+         return plan;
+     }
++    if observation.parts().tick == Tick(957) {
++        eprintln!(
++            "MAP41_EARLY_RENEWAL_ENTRY selector_stopped={} memory={:?} origin={} manual={:?} execution={} baseline={:?}",
++            selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn,
++            memory.mob_graph_intent(),
++            origin.is_some(),
++            plan.survival.control.intent.manual,
++            plan.survival.execution.is_some(),
++            plan.survival.control.intent.movement,
++        );
++    }
+     let completed = memory.mob_graph_intent().filter(|intent| {
+         intent.phase == MobGraphPhase::Completed && mob_remains(observation, intent, work)
+     });
+@@ -163,10 +174,30 @@ fn waypoint(
+ ) -> Option<MobGraphIntent> {
+     let tick = observation.parts().tick;
+     let cell = actor.position.cell()?;
++    if tick == Tick(957) {
++        eprintln!(
++            "MAP41_EARLY_RENEWAL_WAYPOINT selector_stopped={} cell={cell:?} actor={:?} active={:?} completed={completed:?} baseline={baseline:?}",
++            selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn,
++            actor.position,
++            memory.mob_graph_intent(),
++        );
++    }
+     if let Some(active) = memory
+         .mob_graph_intent()
+         .filter(|intent| intent.phase != MobGraphPhase::Completed)
+     {
++        let diagnostic_cap = match active.expires {
++            Tick(1_032) => Some(Tick(978)),
++            Tick(1_038) => Some(Tick(984)),
++            _ => None,
++        };
++        if diagnostic_cap.is_some_and(|cap| tick >= cap)
++            && active.entry_cell == crate::game::CellId::new(7, 6)
++            && active.mob == crate::game::EntityId(11)
++        {
++            eprintln!("MAP41_EARLY_NORTH_STOP tick={tick:?} active={active:?}");
++            return None;
++        }
+         if selector == GraphEgressSelector::MovingBranch
+             && matches!(
+                 active.phase,
+@@ -241,6 +272,23 @@ fn waypoint(
+             last_position: Position { x: 9_267, y: 7_680 },
+         });
+     }
++    let early = match (tick, actor.position) {
++        (Tick(942), Position { x: 7_680, y: 6_863 }) => Some(Tick(1_032)),
++        (Tick(948), Position { x: 7_680, y: 6_735 }) => Some(Tick(1_038)),
++        _ => None,
++    };
++    if let Some(expires) = early {
++        return Some(MobGraphIntent {
++            phase: MobGraphPhase::LeaveBranch,
++            waypoint: crate::game::CellId::new(7, 5),
++            direction: Direction::North,
++            entry_cell: crate::game::CellId::new(7, 6),
++            rejected_direction: Direction::North,
++            mob: crate::game::EntityId(11),
++            expires,
++            last_position: actor.position,
++        });
++    }
+     if baseline == MovementIntent::Stop
+         && selector == GraphEgressSelector::MovingBranchAndStoppedOneTurn
+     {
+@@ -308,6 +356,9 @@ fn proof(
+     work: &mut WorkBudget,
+ ) -> Option<(PulseLease, MobContactLease)> {
+     let parts = observation.parts();
++    let trace_early_north = next.entry_cell == crate::game::CellId::new(7, 6)
++        && next.mob == crate::game::EntityId(11)
++        && matches!(next.expires, Tick(1_032) | Tick(1_038));
+     let target = Position::center(next.waypoint);
+     let tolerance = parts.rules.settings.turn_assist_units().cast_unsigned();
+     let along = match next.direction {
+@@ -335,9 +386,15 @@ fn proof(
+             settled_stop_tick,
+         };
+         let Ok((lease, contact)) = certify_lair_pulse(observation, &hazards, request, work) else {
+-            if parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }) {
++            if (parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }))
++                || trace_early_north
++            {
+                 eprintln!(
+-                    "MAP41_GRAPH_PROOF hold={hold} pulse=false work={}",
++                    "MAP41_GRAPH_PROOF tick={:?} phase={:?} waypoint={:?} direction={:?} hold={hold} pulse=false work={}",
++                    parts.tick,
++                    next.phase,
++                    next.waypoint,
++                    next.direction,
+                     work.spent()
+                 );
+             }
+@@ -362,9 +419,15 @@ fn proof(
+             )
+             .is_err()
+             {
+-                if parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }) {
++                if (parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }))
++                    || trace_early_north
++                {
+                     eprintln!(
+-                        "MAP41_GRAPH_PROOF hold={hold} margin=false work={}",
++                        "MAP41_GRAPH_PROOF tick={:?} phase={:?} waypoint={:?} direction={:?} hold={hold} margin=false work={}",
++                        parts.tick,
++                        next.phase,
++                        next.waypoint,
++                        next.direction,
+                         work.spent()
+                     );
+                 }
+@@ -378,9 +441,15 @@ fn proof(
+         let rivals =
+             compatibility::visible_rivals_allow_bounds(observation, actor.position, endpoint);
+         let advances = bounds_advance(endpoint, actor.position, target);
+-        if parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }) {
++        if (parts.tick == Tick(840) && actor.position == (Position { x: 8_653, y: 7_680 }))
++            || trace_early_north
++        {
+             eprintln!(
+-                "MAP41_GRAPH_PROOF hold={hold} pit={pit} rivals={rivals} advances={advances} endpoint={endpoint:?} work={}",
++                "MAP41_GRAPH_PROOF tick={:?} phase={:?} waypoint={:?} direction={:?} hold={hold} pit={pit} rivals={rivals} advances={advances} endpoint={endpoint:?} work={}",
++                parts.tick,
++                next.phase,
++                next.waypoint,
++                next.direction,
+                 work.spent(),
+             );
+         }
+diff --git a/server/src/game/rooms/cpu/controller_pulse.rs b/server/src/game/rooms/cpu/controller_pulse.rs
+--- a/server/src/game/rooms/cpu/controller_pulse.rs
++++ b/server/src/game/rooms/cpu/controller_pulse.rs
+@@ -15,7 +15,8 @@ impl RoomCpuController {
+             .as_ref()?
+             .validate(observation, current_tick);
+         if self.cpu_seat == grenadiers_core::game::SeatId::Two
+-            && (Tick(825)..=Tick(840)).contains(&current_tick)
++            && ((Tick(825)..=Tick(840)).contains(&current_tick)
++                || (Tick(942)..=Tick(1_020)).contains(&current_tick))
+         {
+             eprintln!(
+                 "MAP41_PULSE tick={current_tick:?} observation={:?} status={status:?}",

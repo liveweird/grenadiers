@@ -1,0 +1,663 @@
+diff --git a/core/src/cpu/survival/lair_v23.rs b/core/src/cpu/survival/lair_v23.rs
+index d44b1591..2504a686 100644
+--- a/core/src/cpu/survival/lair_v23.rs
++++ b/core/src/cpu/survival/lair_v23.rs
+@@ -111,5 +111,7 @@ pub(super) fn opening(
+ #[path = "lair_v23_diagnostic.rs"]
+ mod diagnostic;
+ pub use diagnostic::{
+-    DemolitionCounterfactual, HardPlantDiagnostic, HardPlantOutcome, diagnose_hard_v61_plant,
++    CurrentBlastGeometryDiagnostic, DemolitionCounterfactual, HardPlantDiagnostic,
++    HardPlantOutcome, HardPlantStoppedGate, diagnose_current_blast_geometry,
++    diagnose_hard_v61_plant,
+ };
+diff --git a/core/src/cpu/survival/lair_v23_diagnostic.rs b/core/src/cpu/survival/lair_v23_diagnostic.rs
+index bc41d6fe..48d4d4cb 100644
+--- a/core/src/cpu/survival/lair_v23_diagnostic.rs
++++ b/core/src/cpu/survival/lair_v23_diagnostic.rs
+@@ -1,8 +1,11 @@
+ use crate::cpu::forecast::{ForecastLimits, ObservedHazardMemory, TickWindow, forecast};
+ use crate::cpu::policy::{GoalModes, PolicyError, UtilityMemory};
+ use crate::cpu::routing::{PlannedBomb, PulseRequest, RouteFailure, RouteMode, certify_lair_pulse};
+-use crate::cpu::{CpuRng, MobContactLease, Observation, WorkBudget};
+-use crate::game::{CellId, PunchActivationPolicy, Tick};
++use crate::cpu::{BombKnowledge, CpuRng, MobContactLease, Observation, ObservedActor, WorkBudget};
++use crate::game::{
++    BlastKind, CellId, EffectKind, OilBarrelState, PunchActivationPolicy, SeatId, SpecialWeapon,
++    Terrain, Tick,
++};
+
+ use super::super::plant_tactic::{
+     PlantCandidateDiagnostic, PlantCandidateOutcome, PlantSupport, diagnose_candidates,
+@@ -24,6 +27,8 @@ pub struct HardPlantDiagnostic {
+     pub candidates: Vec<PlantCandidateDiagnostic>,
+     pub demolition: Option<DemolitionCounterfactual>,
+     pub outcome: HardPlantOutcome,
++    pub ordinary_movement: Option<crate::cpu::MovementIntent>,
++    pub stopped_gate: Option<HardPlantStoppedGate>,
+ }
+
+ #[doc(hidden)]
+@@ -52,6 +57,143 @@ pub enum HardPlantOutcome {
+     Productive,
+ }
+
++#[doc(hidden)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum HardPlantStoppedGate {
++    Validation,
++    Forecast,
++    TickOverflow,
++    FarmOrRecovering {
++        farm: bool,
++        recovering: bool,
++    },
++    Fallback {
++        pulse_certified: bool,
++        pulse_pit_clear: bool,
++        handoff_available: bool,
++    },
++}
++
++#[doc(hidden)]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct CurrentBlastGeometryDiagnostic {
++    pub plant_cell: Option<CellId>,
++    pub legal_origin: bool,
++    pub range: Option<u16>,
++    pub blast: Option<BlastKind>,
++    pub rival_hits: Vec<SeatId>,
++    pub soft_block_hits: Vec<CellId>,
++    pub work_spent: u32,
++}
++
++/// Reports current, public blast geometry only. This does not certify planting,
++/// predict rival motion, or grant any action authority.
++#[doc(hidden)]
++pub fn diagnose_current_blast_geometry(
++    observation: &Observation,
++) -> CurrentBlastGeometryDiagnostic {
++    let mut work = WorkBudget::new(65_536);
++    let parts = observation.parts();
++    let Some(actor) = parts.actors.iter().find_map(|observed| match observed {
++        ObservedActor::Visible(actor) if actor.seat == parts.recipient => Some(actor),
++        _ => None,
++    }) else {
++        return CurrentBlastGeometryDiagnostic {
++            plant_cell: None,
++            legal_origin: false,
++            range: None,
++            blast: None,
++            rival_hits: Vec::new(),
++            soft_block_hits: Vec::new(),
++            work_spent: work.spent(),
++        };
++    };
++    let cell = actor.position.cell();
++    let legal_origin = cell.is_some_and(|cell| {
++        parts
++            .arena
++            .index(cell)
++            .and_then(|index| parts.arena.terrain.get(index))
++            == Some(&Terrain::Floor)
++            && !parts.arena.blocks.contains(&cell)
++            && !parts
++                .oil
++                .iter()
++                .any(|oil| oil.cell == cell && oil.state == OilBarrelState::Unlit)
++            && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if !bombs.iter().any(|bomb| bomb.cell == cell))
++    });
++    let execution_delay = 7;
++    let active = |kind| {
++        actor.effects.iter().any(|effect| {
++            effect.kind == kind && u64::from(effect.remaining_ticks) > execution_delay
++        })
++    };
++    let range = crate::game::effects::effective_bomb_range(actor.bomb_range, active);
++    let blast = match actor.weapon {
++        None => Some(BlastKind::Standard),
++        Some(SpecialWeapon::Piercing)
++            if parts
++                .rules
++                .settings
++                .enabled_items()
++                .contains_piercing_bomb() =>
++        {
++            Some(BlastKind::Piercing)
++        }
++        Some(SpecialWeapon::Power)
++            if parts.rules.settings.enabled_items().contains_power_bomb() =>
++        {
++            Some(BlastKind::Power)
++        }
++        Some(
++            SpecialWeapon::Remote
++            | SpecialWeapon::Landmine
++            | SpecialWeapon::Piercing
++            | SpecialWeapon::Power,
++        ) => None,
++    };
++    let mut rival_hits = Vec::new();
++    let mut soft_block_hits = Vec::new();
++    if legal_origin
++        && actor.alive
++        && !actor.voluntary_actions_frozen
++        && actor.live_bomb_count < actor.bomb_capacity
++        && !active(EffectKind::Diarrhea)
++        && !active(EffectKind::Stopwatch)
++        && let (Some(cell), Some(blast)) = (cell, blast)
++        && let Some(geometry) =
++            super::super::plant_value::ObservedBlastGeometry::new(observation, &mut work)
++    {
++        for observed in &parts.actors {
++            if let ObservedActor::Visible(rival) = observed
++                && rival.id != actor.id
++                && rival.alive
++                && geometry.threatens_position(cell, range, blast, rival.position, &mut work)
++                    == Some(true)
++            {
++                rival_hits.push(rival.seat);
++            }
++        }
++        for &block in &parts.arena.blocks {
++            if geometry
++                .visible_block_yield(cell, range, blast, block, &mut work)
++                .is_some()
++            {
++                soft_block_hits.push(block);
++            }
++        }
++    }
++    CurrentBlastGeometryDiagnostic {
++        plant_cell: cell,
++        legal_origin,
++        range: Some(range),
++        blast,
++        rival_hits,
++        soft_block_hits,
++        work_spent: work.spent(),
++    }
++}
++
+ /// Replays the hard-v61 pre-opening pipeline without granting authority or
+ /// changing live planner state. Its allowance is the worker allowance after
+ /// any server-side continuation prepass.
+@@ -80,7 +222,12 @@ pub fn diagnose_hard_v61_plant(
+         || settled_stop_tick > parts.tick
+         || actor(observation).is_none_or(|actor| !actor.alive || actor.voluntary_actions_frozen)
+     {
+-        return Ok(not_attempted(initial_allowance, &work));
++        return Ok(not_attempted(
++            initial_allowance,
++            &work,
++            None,
++            HardPlantStoppedGate::Validation,
++        ));
+     }
+     let ordinary = super::super::ordinary_planner::plan(
+         observation,
+@@ -111,14 +258,29 @@ pub fn diagnose_hard_v61_plant(
+                     work.spent(),
+                 );
+             }
+-            return Ok(not_attempted(initial_allowance, &work));
++            return Ok(not_attempted(
++                initial_allowance,
++                &work,
++                Some(ordinary.intent.movement),
++                HardPlantStoppedGate::Forecast,
++            ));
+         }
+     };
+     let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
+-        return Ok(not_attempted(initial_allowance, &work));
++        return Ok(not_attempted(
++            initial_allowance,
++            &work,
++            Some(ordinary.intent.movement),
++            HardPlantStoppedGate::TickOverflow,
++        ));
+     };
+     let Some(first) = parts.tick.0.checked_add(1) else {
+-        return Ok(not_attempted(initial_allowance, &work));
++        return Ok(not_attempted(
++            initial_allowance,
++            &work,
++            Some(ordinary.intent.movement),
++            HardPlantStoppedGate::TickOverflow,
++        ));
+     };
+     let start_window = TickWindow {
+         start: Tick(first),
+@@ -158,7 +320,15 @@ pub fn diagnose_hard_v61_plant(
+                 work.spent(),
+             );
+         }
+-        return Ok(not_attempted(initial_allowance, &work));
++        return Ok(not_attempted(
++            initial_allowance,
++            &work,
++            Some(ordinary.intent.movement),
++            HardPlantStoppedGate::FarmOrRecovering {
++                farm: farm.is_some(),
++                recovering,
++            },
++        ));
+     }
+     let opening_spent_before = work.spent();
+     let opening_remaining_before = work.remaining();
+@@ -210,7 +380,16 @@ pub fn diagnose_hard_v61_plant(
+         );
+     }
+     if !fallback_available {
+-        return Ok(not_attempted(initial_allowance, &work));
++        return Ok(not_attempted(
++            initial_allowance,
++            &work,
++            Some(ordinary.intent.movement),
++            HardPlantStoppedGate::Fallback {
++                pulse_certified,
++                pulse_pit_clear,
++                handoff_available,
++            },
++        ));
+     }
+     let tactic_allowance = work.remaining().saturating_mul(7) / 8;
+     let work_before_tactic = work;
+@@ -260,10 +439,17 @@ pub fn diagnose_hard_v61_plant(
+         candidates: probe.candidates,
+         demolition,
+         outcome,
++        ordinary_movement: Some(ordinary.intent.movement),
++        stopped_gate: None,
+     })
+ }
+
+-fn not_attempted(initial_allowance: u32, work: &WorkBudget) -> HardPlantDiagnostic {
++fn not_attempted(
++    initial_allowance: u32,
++    work: &WorkBudget,
++    ordinary_movement: Option<crate::cpu::MovementIntent>,
++    stopped_gate: HardPlantStoppedGate,
++) -> HardPlantDiagnostic {
+     HardPlantDiagnostic {
+         initial_allowance,
+         total_spent: work.spent(),
+@@ -276,6 +462,8 @@ fn not_attempted(initial_allowance: u32, work: &WorkBudget) -> HardPlantDiagnost
+         candidates: Vec::new(),
+         demolition: None,
+         outcome: HardPlantOutcome::NotAttempted,
++        ordinary_movement,
++        stopped_gate: Some(stopped_gate),
+     }
+ }
+
+diff --git a/core/src/cpu/survival/mod.rs b/core/src/cpu/survival/mod.rs
+index 8c030023..3aa1f366 100644
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -106,7 +106,9 @@ pub use finite_wait::FiniteStopAuthority;
+ pub use lair_planner::{LairSurvivalPlan, plan_lairs, plan_lairs_with_origin};
+ #[doc(hidden)]
+ pub use lair_v23::{
+-    DemolitionCounterfactual, HardPlantDiagnostic, HardPlantOutcome, diagnose_hard_v61_plant,
++    CurrentBlastGeometryDiagnostic, DemolitionCounterfactual, HardPlantDiagnostic,
++    HardPlantOutcome, HardPlantStoppedGate, diagnose_current_blast_geometry,
++    diagnose_hard_v61_plant,
+ };
+ pub use manual_execution::ExecutionCertificate;
+ pub use origin::PlantEscapeOrigin;
+diff --git a/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs b/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs
+index f29f06d4..94c05e9e 100644
+--- a/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs
+@@ -4,7 +4,10 @@ use grenadiers_core::{
+     cpu::{
+         ManualIntent, ObservedActor,
+         policy::{StrategicIntent, StrategicTarget},
+-        survival::{HardPlantDiagnostic, WORK_ALLOWANCE, diagnose_hard_v61_plant},
++        survival::{
++            CurrentBlastGeometryDiagnostic, HardPlantDiagnostic, WORK_ALLOWANCE,
++            diagnose_current_blast_geometry, diagnose_hard_v61_plant,
++        },
+     },
+     game::{SeatId, Tick},
+     room::BoardSize,
+@@ -20,13 +23,26 @@ use super::{
+     live_cpu_evaluation_types::ReferenceScript,
+ };
+
+-const PRE_MOB_WINDOW: std::ops::RangeInclusive<u64> = 705..=779;
+-const MOB_WINDOW: std::ops::RangeInclusive<u64> = 780..=860;
+-const MARKER: &str = "GRENADIERS_HARD74_MAP67_PRESSURE=";
++const MARKER: &str = "GRENADIERS_HARD74_MAP67_PRESSURE_CENSUS=";
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++struct Counts {
++    paid: u32,
++    capacity_free: u32,
++    visible_live_rival: u32,
++    opponent_target_intent: u32,
++    legal_origin: u32,
++    current_rival_overlap: u32,
++    current_target_overlap: u32,
++    current_block_overlap: u32,
++    current_any_overlap: u32,
++    current_overlap_unspent: u32,
++    current_overlap_unspent_stopped: u32,
++    actual_plant: u32,
++}
+
+ #[derive(Debug)]
+-struct BasisEvidence {
+-    class: &'static str,
++struct WindowEvidence {
+     tick: Tick,
+     settled_stop_tick: Tick,
+     actor: String,
+@@ -35,21 +51,25 @@ struct BasisEvidence {
+     bombs: String,
+     incoming: Option<StrategicIntent>,
+     outgoing: Option<StrategicIntent>,
+-    actual_plan: String,
++    geometry: CurrentBlastGeometryDiagnostic,
++    actual_movement: grenadiers_core::cpu::MovementIntent,
++    actual_has_lease: bool,
++    actual_has_execution: bool,
+     actual_has_contact: bool,
+     actual_work: u32,
+-    reconstructed_prefix: Option<u32>,
+-    diagnostic: Option<HardPlantDiagnostic>,
++    reconstructed_prefix: u32,
++    diagnostic: HardPlantDiagnostic,
+ }
+
+ #[derive(Debug, Default)]
+ struct Active {
+     inspect: bool,
+-    positive: Option<BasisEvidence>,
+-    pre_mob: Option<BasisEvidence>,
+-    with_mobs: Option<BasisEvidence>,
+-    pre_mob_eligible: u32,
+-    mob_eligible: u32,
++    counts: Counts,
++    windows: Vec<WindowEvidence>,
++    captured_block_window: bool,
++    captured_rival_windows: u8,
++    last_rival_tick: Option<Tick>,
++    credible_stopped_ticks: Vec<Tick>,
+ }
+
+ thread_local! {
+@@ -75,67 +95,70 @@ fn observe_plan(witness: PlannedResultWitness<'_>) {
+     if parts.recipient != SeatId::Four {
+         return;
+     }
+-    let Some(plan) = witness.plan else {
+-        return;
+-    };
+-    let actor = parts.actors.iter().find_map(|actor| match actor {
+-        ObservedActor::Visible(actor) if actor.seat == SeatId::Four => Some(actor),
++    let Some(plan) = witness.plan else { return };
++    let Some(actor) = parts.actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(actor) if actor.seat == SeatId::Four && actor.alive => Some(actor),
+         _ => None,
+-    });
+-    let Some(actor) = actor.filter(|actor| actor.alive) else {
++    }) else {
+         return;
+     };
++    let visible_live_rival = parts.actors.iter().any(|observed| {
++        matches!(observed, ObservedActor::Visible(rival) if rival.id != actor.id && rival.alive)
++    });
+     let incoming = witness.basis.memory.strategic_intent();
+     let outgoing = plan.control.next_memory.strategic_intent().or(incoming);
+     let opponent_target =
+         outgoing.is_some_and(|intent| matches!(intent.target, StrategicTarget::Opponent { .. }));
+     let capacity_free = actor.live_bomb_count < actor.bomb_capacity;
+-    let mobs = observation
+-        .respawn_lairs()
+-        .map_or(&[][..], |lairs| lairs.mobs());
+     let actual_plant = plan
+         .execution
+         .as_ref()
+         .is_some_and(|execution| execution.manual_intent() == Some(ManualIntent::Bomb));
++    let geometry = diagnose_current_blast_geometry(observation);
++    let rival_overlap = !geometry.rival_hits.is_empty();
++    let target_overlap = outgoing.is_some_and(|intent| match intent.target {
++        StrategicTarget::Opponent { seat } => geometry.rival_hits.contains(&seat),
++        _ => false,
++    });
++    let block_overlap = !geometry.soft_block_hits.is_empty();
++    let any_overlap = rival_overlap || block_overlap;
++    let stopped = plan.control.intent.movement == grenadiers_core::cpu::MovementIntent::Stop;
+
+     ACTIVE.with(|active| {
+         let mut active = active.borrow_mut();
+-        let state = active.as_mut().expect("active Hard74 pressure audit");
+-        if actual_plant && state.positive.is_none() {
+-            state.positive = Some(snapshot("accepted-plant-control", &witness, None, None));
+-        }
+-        if !actual_plant
+-            && capacity_free
+-            && opponent_target
+-            && mobs.is_empty()
+-            && PRE_MOB_WINDOW.contains(&parts.tick.0)
+-        {
+-            state.pre_mob_eligible = state.pre_mob_eligible.saturating_add(1);
+-            if state.pre_mob.is_none() {
+-                let (prefix, diagnostic) = audit(&witness);
+-                state.pre_mob = Some(snapshot(
+-                    "first-pre-mob-opponent-target",
+-                    &witness,
+-                    Some(prefix),
+-                    Some(diagnostic),
+-                ));
++        let state = active.as_mut().expect("active Hard74 pressure census");
++        state.counts.paid += 1;
++        state.counts.capacity_free += u32::from(capacity_free);
++        state.counts.visible_live_rival += u32::from(visible_live_rival);
++        state.counts.opponent_target_intent += u32::from(opponent_target);
++        state.counts.legal_origin += u32::from(geometry.legal_origin);
++        state.counts.current_rival_overlap += u32::from(rival_overlap);
++        state.counts.current_target_overlap += u32::from(target_overlap);
++        state.counts.current_block_overlap += u32::from(block_overlap);
++        state.counts.current_any_overlap += u32::from(any_overlap);
++        state.counts.actual_plant += u32::from(actual_plant);
++        if !actual_plant && capacity_free && any_overlap {
++            state.counts.current_overlap_unspent += 1;
++            state.counts.current_overlap_unspent_stopped += u32::from(stopped);
++            if stopped {
++                state.credible_stopped_ticks.push(parts.tick);
+             }
+-        }
+-        if !actual_plant
+-            && capacity_free
+-            && opponent_target
+-            && !mobs.is_empty()
+-            && MOB_WINDOW.contains(&parts.tick.0)
+-        {
+-            state.mob_eligible = state.mob_eligible.saturating_add(1);
+-            if state.with_mobs.is_none() {
++            let capture_block = block_overlap && !rival_overlap && !state.captured_block_window;
++            let distinct_rival = rival_overlap
++                && state
++                    .last_rival_tick
++                    .is_none_or(|last| parts.tick.0.saturating_sub(last.0) > 12)
++                && state.captured_rival_windows < 2;
++            if (capture_block || distinct_rival) && state.windows.len() < 3 {
+                 let (prefix, diagnostic) = audit(&witness);
+-                state.with_mobs = Some(snapshot(
+-                    "first-mob-present-opponent-target",
+-                    &witness,
+-                    Some(prefix),
+-                    Some(diagnostic),
++                state.windows.push(snapshot(
++                    &witness, incoming, outgoing, geometry, prefix, diagnostic,
+                 ));
++                state.captured_block_window |= capture_block;
++                state.captured_rival_windows += u8::from(distinct_rival);
++            }
++            if rival_overlap {
++                state.last_rival_tick = Some(parts.tick);
+             }
+         }
+     });
+@@ -167,11 +190,13 @@ fn audit(witness: &PlannedResultWitness<'_>) -> (u32, HardPlantDiagnostic) {
+ }
+
+ fn snapshot(
+-    class: &'static str,
+     witness: &PlannedResultWitness<'_>,
+-    reconstructed_prefix: Option<u32>,
+-    diagnostic: Option<HardPlantDiagnostic>,
+-) -> BasisEvidence {
++    incoming: Option<StrategicIntent>,
++    outgoing: Option<StrategicIntent>,
++    geometry: CurrentBlastGeometryDiagnostic,
++    reconstructed_prefix: u32,
++    diagnostic: HardPlantDiagnostic,
++) -> WindowEvidence {
+     let observation = witness.basis.observation;
+     let parts = observation.parts();
+     let actor = parts
+@@ -188,19 +213,24 @@ fn snapshot(
+     let mobs = observation
+         .respawn_lairs()
+         .map_or(&[][..], |lairs| lairs.mobs());
+-    BasisEvidence {
+-        class,
++    WindowEvidence {
+         tick: parts.tick,
+         settled_stop_tick: witness.basis.settled_stop_tick,
+         actor: format!("{actor:?}"),
+         opponents: format!("{opponents:?}"),
+         mobs: format!("{mobs:?}"),
+         bombs: format!("{:?}", parts.bombs),
+-        incoming: witness.basis.memory.strategic_intent(),
+-        outgoing: witness
++        incoming,
++        outgoing,
++        geometry,
++        actual_movement: witness
+             .plan
+-            .and_then(|plan| plan.control.next_memory.strategic_intent()),
+-        actual_plan: format!("{:?}", witness.plan),
++            .expect("snapshot has plan")
++            .control
++            .intent
++            .movement,
++        actual_has_lease: witness.plan.expect("snapshot has plan").lease.is_some(),
++        actual_has_execution: witness.plan.expect("snapshot has plan").execution.is_some(),
+         actual_has_contact: witness.has_contact,
+         actual_work: witness.work_spent,
+         reconstructed_prefix,
+@@ -208,8 +238,24 @@ fn snapshot(
+     }
+ }
+
++fn longest_contiguous_basis_span(ticks: &[Tick]) -> u64 {
++    let mut longest = 0;
++    let mut current = 0;
++    let mut prior = None;
++    for tick in ticks {
++        if prior.is_some_and(|prior: Tick| tick.0 == prior.0 + 3) {
++            current += 3;
++        } else {
++            current = 1;
++        }
++        longest = longest.max(current);
++        prior = Some(*tick);
++    }
++    longest
++}
++
+ #[test]
+-fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
++fn hard74_map67_seat_four_pressure_census_is_reporting_only() {
+     let case = case(67, 113, 71, ReferenceScript::BombRetreat);
+     let (control, expected) = capture(|| {
+         run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::ThirteenByEleven)
+@@ -230,7 +276,7 @@ fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
+         run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::ThirteenByEleven)
+             .expect("Replay47 Map67 observed")
+     });
+-    let audit = ACTIVE.with(|active| active.borrow_mut().take().expect("active audit"));
++    let audit = ACTIVE.with(|active| active.borrow_mut().take().expect("active census"));
+
+     assert_round(&control, 74);
+     assert_round(&observed, 74);
+@@ -255,15 +301,70 @@ fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
+             ..
+         } if *tick == Tick(204)
+     )));
+-    assert!(audit.positive.is_some(), "accepted Bomb204 planning basis");
+-
+     let report = &observed.measurement.deterministic;
+     assert_eq!(report.round_result.as_deref(), Some("Winner(Three)"));
+     assert_eq!(report.mobility[SeatId::Four.index()].alive_updates, 1_102);
+     assert_eq!(report.mobility[SeatId::Four.index()].cell_transitions, 22);
+     assert_eq!(report.accepted_cpu_actions.bombs[2], 1);
+     assert_eq!(report.events.bomb_placed[SeatId::Four.index()], 1);
++    let stationary_span = longest_contiguous_basis_span(&audit.credible_stopped_ticks);
++    eprintln!(
++        "{MARKER}counts={:?} credible_stopped_longest_basis_span={stationary_span}",
++        audit.counts
++    );
++    for window in &audit.windows {
++        let candidates = window
++            .diagnostic
++            .candidates
++            .iter()
++            .map(|candidate| {
++                format!(
++                    "{:?}:out={:?}:use={:?}:spent={}",
++                    candidate.movement,
++                    candidate.outcome,
++                    candidate.derived_exact_usefulness,
++                    candidate.spent,
++                )
++            })
++            .collect::<Vec<_>>();
++        eprintln!(
++            "{MARKER}window tick={:?} settled={:?} actor={} opponents={} mobs={} bombs={} incoming={:?} outgoing={:?} geometry={:?} actual_movement={:?} lease={} execution={} contact={} actual_work={} prefix={} diagnostic_total={} diagnostic_ordinary={:?} diagnostic_gate={:?} diagnostic_outcome={:?} candidates={:?}",
++            window.tick,
++            window.settled_stop_tick,
++            window.actor,
++            window.opponents,
++            window.mobs,
++            window.bombs,
++            window.incoming,
++            window.outgoing,
++            window.geometry,
++            window.actual_movement,
++            window.actual_has_lease,
++            window.actual_has_execution,
++            window.actual_has_contact,
++            window.actual_work,
++            window.reconstructed_prefix,
++            window.diagnostic.total_spent,
++            window.diagnostic.ordinary_movement,
++            window.diagnostic.stopped_gate,
++            window.diagnostic.outcome,
++            candidates,
++        );
++    }
+     eprintln!(
+-        "{MARKER}{audit:#?}\nNATIVE={report:#?}\nSCOPE=current observed blast overlap only; no predicted opponent hit, authority, RNG draw, or candidate work is reused",
++        "{MARKER}native running={} result={:?} alive={} transitions={} bombs={} placed={} queue_work={} queue_max={} queue_failed={} queue_dropped={} queue_outstanding={} shadow={} replay={} terminal=true scope=current public blast geometry only; overlap is not predicted hit or safe plant authority",
++        report.running_updates,
++        report.round_result,
++        report.mobility[SeatId::Four.index()].alive_updates,
++        report.mobility[SeatId::Four.index()].cell_transitions,
++        report.accepted_cpu_actions.bombs[2],
++        report.events.bomb_placed[SeatId::Four.index()],
++        report.queue.total_work,
++        report.queue.max_work,
++        report.queue.failed,
++        report.queue.dropped,
++        report.queue.outstanding,
++        report.shadow_exact,
++        report.replay_exact,
+     );
+ }

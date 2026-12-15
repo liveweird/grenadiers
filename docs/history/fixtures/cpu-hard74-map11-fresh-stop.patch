@@ -1,0 +1,565 @@
+diff --git a/core/src/cpu/survival/mod.rs b/core/src/cpu/survival/mod.rs
+index 8c030023..47ad4ce6 100644
+--- a/core/src/cpu/survival/mod.rs
++++ b/core/src/cpu/survival/mod.rs
+@@ -129,7 +129,7 @@ pub use plant_tactic::{
+ pub(crate) use plant_value::ObservedBlastGeometry;
+ pub use plant_value::strategic_plant_still_targets;
+ pub use reactive_escape::ReactiveRouteCertificate;
+-pub use reactive_plant::ReactivePlantCertificate;
++pub use reactive_plant::{ReactivePlantCertificate, set_map11_full_west_probe};
+ pub use reactive_plant_policy::{
+     plan_hard_junction_sightline_v74_with_origin, plan_hard_mob_egress_v71_with_origin,
+     plan_hard_opportunity_v70_with_origin, plan_hard_pickup_v66_with_origin,
+diff --git a/core/src/cpu/survival/plant_tactic.rs b/core/src/cpu/survival/plant_tactic.rs
+index 767b1ce2..7316da92 100644
+--- a/core/src/cpu/survival/plant_tactic.rs
++++ b/core/src/cpu/survival/plant_tactic.rs
+@@ -5,7 +5,7 @@ use crate::cpu::routing::{
+     plan_ordinary_plant, plan_timed_weapon_plant,
+ };
+ use crate::cpu::{BombKnowledge, Intent, ManualIntent, MovementIntent, Observation, WorkBudget};
+-use crate::game::{Direction, OilBarrelState, PickupKind, Tick};
++use crate::game::{Direction, OilBarrelState, PickupKind, SeatId, Tick};
+
+ use super::compatibility::actor;
+ use super::{ExecutionCertificate, SurvivalPlan};
+@@ -169,6 +169,15 @@ pub(super) fn certified_plant_candidates(
+     let mut prefilter_work = WorkBudget::new(prefilter_allowance);
+     let useful = super::plant_value::could_be_useful(observation, &mut prefilter_work);
+     work.try_take(prefilter_work.spent()).ok()?;
++    let map11_probe =
++        observation.parts().tick == Tick(309) && observation.parts().recipient == SeatId::Two;
++    if map11_probe {
++        eprintln!(
++            "MAP11_CANDIDATES prefilter allowance={prefilter_allowance} spent={} useful={useful} remaining={}",
++            prefilter_work.spent(),
++            work.remaining(),
++        );
++    }
+     if !useful {
+         return None;
+     }
+@@ -192,6 +201,11 @@ pub(super) fn certified_plant_candidates(
+     let total = work.remaining();
+     let count = u32::try_from(movements.len()).ok()?;
+     let reserve = total / count.saturating_mul(2);
++    if map11_probe {
++        eprintln!(
++            "MAP11_CANDIDATES movements={movements:?} total={total} count={count} reserve={reserve}"
++        );
++    }
+     for (index, movement) in movements.into_iter().enumerate() {
+         let slice = if index == 0 {
+             total.saturating_sub(reserve.saturating_mul(count.saturating_sub(1)))
+@@ -216,6 +230,13 @@ pub(super) fn certified_plant_candidates(
+             support,
+             &mut child,
+         );
++        if map11_probe {
++            eprintln!(
++                "MAP11_CANDIDATES index={index} movement={movement:?} slice={slice} spent={} planned={}",
++                child.spent(),
++                planned.is_some(),
++            );
++        }
+         work.try_take(child.spent()).ok()?;
+         if let Some(mut planned) = planned {
+             planned.control.next_memory = planned
+@@ -292,8 +313,21 @@ pub(super) fn certified_plant_inner_prefiltered(
+         plan_lair_ordinary_plant(observation, history, request, work)
+     } else {
+         plan_ordinary_plant(observation, history, request, work)
+-    }
+-    .ok()?;
++    };
++    let certificate = match certificate {
++        Ok(certificate) => certificate,
++        Err(error) => {
++            if observation.parts().tick == Tick(309) && observation.parts().recipient == SeatId::Two
++            {
++                eprintln!(
++                    "MAP11_STRICT_CANDIDATE movement={:?} route_error={error:?} spent={}",
++                    ordinary.intent.movement,
++                    work.spent(),
++                );
++            }
++            return None;
++        }
++    };
+     let strategic_intent = ordinary
+         .next_memory
+         .strategic_intent()
+diff --git a/core/src/cpu/survival/reactive_plant.rs b/core/src/cpu/survival/reactive_plant.rs
+index ce7b7fb5..20d036e3 100644
+--- a/core/src/cpu/survival/reactive_plant.rs
++++ b/core/src/cpu/survival/reactive_plant.rs
+@@ -4,7 +4,8 @@ use crate::cpu::routing::{
+     PlantCertificate, PlantRequest, RouteAssurance, RouteLimits, plan_lair_reactive_ordinary_plant,
+ };
+ use crate::cpu::{CpuRng, Intent, ManualIntent, MovementIntent, Observation, WorkBudget};
+-use crate::game::{Direction, Tick};
++use crate::game::{Direction, SeatId, Tick};
++use std::sync::atomic::{AtomicBool, Ordering};
+
+ use super::reactive_assumptions::ReactivePlantAssumptions;
+ use super::reactive_purpose::{ReactivePlantPurpose, ReactivePurposeContext};
+@@ -12,6 +13,13 @@ use super::{ExecutionCertificate, LairSurvivalPlan, PlantEscapeOrigin, SurvivalP
+
+ pub(super) use super::reactive_assumptions::REACTIVE_GUARD_ALLOWANCE;
+
++static MAP11_FULL_WEST_PROBE: AtomicBool = AtomicBool::new(false);
++
++#[doc(hidden)]
++pub fn set_map11_full_west_probe(enabled: bool) -> bool {
++    MAP11_FULL_WEST_PROBE.swap(enabled, Ordering::SeqCst)
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct ReactivePlantCertificate {
+     plant: PlantCertificate,
+@@ -99,6 +107,8 @@ pub(super) fn plan_hard_reactive_with_modes(
+     work: &mut WorkBudget,
+     goal_modes: GoalModes,
+ ) -> Result<LairSurvivalPlan, PolicyError> {
++    let map11_probe =
++        observation.parts().tick == Tick(309) && observation.parts().recipient == SeatId::Two;
+     if origin.is_some() {
+         return fallback(
+             observation,
+@@ -126,6 +136,15 @@ pub(super) fn plan_hard_reactive_with_modes(
+     } else {
+         false
+     };
++    if map11_probe {
++        eprintln!(
++            "MAP11_REACTIVE_BRANCH guard_spent={} assumptions={} escape_preflight={} parent_remaining_before_charge={}",
++            guard_work.spent(),
++            assumptions.is_some(),
++            escape_preflight,
++            work.remaining(),
++        );
++    }
+     work.try_take(guard_work.spent())
+         .map_err(|_| PolicyError::InvalidObservation)?;
+     if assumptions.is_none() && !escape_preflight {
+@@ -153,6 +172,18 @@ pub(super) fn plan_hard_reactive_with_modes(
+         &mut fallback_work,
+         goal_modes,
+     )?;
++    if map11_probe {
++        eprintln!(
++            "MAP11_REACTIVE_BRANCH fallback_allowance={fallback_allowance} fallback_spent={} intent={:?} execution={:?}",
++            fallback_work.spent(),
++            fallback.survival.control.intent,
++            fallback
++                .survival
++                .execution
++                .as_ref()
++                .map(ExecutionCertificate::manual_intent),
++        );
++    }
+     work.try_take(fallback_work.spent())
+         .map_err(|_| PolicyError::InvalidObservation)?;
+     *rng = fallback_rng.clone();
+@@ -183,6 +214,9 @@ pub(super) fn plan_hard_reactive_with_modes(
+         super::reactive_escape::ReactiveEscapeAttempt::Ineligible => {}
+     }
+     let Some(assumptions) = assumptions.take() else {
++        if map11_probe {
++            eprintln!("MAP11_REACTIVE_BRANCH no_assumptions_return_fallback");
++        }
+         return Ok(fallback);
+     };
+     let mut candidate = fallback.survival.clone();
+@@ -223,14 +257,55 @@ pub(super) fn plan_hard_reactive_with_modes(
+             .map_err(|_| PolicyError::InvalidObservation)?;
+     }
+     let Some(target) = target else {
++        if map11_probe {
++            eprintln!("MAP11_REACTIVE_BRANCH no_target_return_fallback");
++        }
+         return Ok(fallback);
+     };
+     let Some(purpose_context) = ReactivePurposeContext::new(observation, target, work) else {
++        if map11_probe {
++            eprintln!("MAP11_REACTIVE_BRANCH no_purpose_context target={target:?}");
++        }
+         return Ok(fallback);
+     };
+     let movements = candidate_movements(candidate.control.intent.movement);
+     let total = work.remaining();
+     let reserve = total / 10;
++    if map11_probe {
++        eprintln!(
++            "MAP11_REACTIVE_BRANCH target={target:?} movements={movements:?} total={total} reserve={reserve}"
++        );
++    }
++    if map11_probe && MAP11_FULL_WEST_PROBE.load(Ordering::SeqCst) {
++        let movement = movements[0];
++        let mut child = WorkBudget::new(total);
++        let planned = certify_candidate(
++            observation,
++            history,
++            settled_stop_tick,
++            &candidate,
++            movement,
++            &purpose_context,
++            assumptions,
++            &mut child,
++        );
++        eprintln!(
++            "MAP11_REACTIVE_FULL_WEST movement={movement:?} allowance={total} spent={} planned={}",
++            child.spent(),
++            planned.is_some(),
++        );
++        if work.try_take(child.spent()).is_err() {
++            return Ok(fallback);
++        }
++        if let Some((survival, contact)) = planned {
++            *rng = success_rng;
++            return Ok(LairSurvivalPlan {
++                survival,
++                contact: Some(contact),
++            });
++        }
++        return Ok(fallback);
++    }
+     for (index, movement) in movements.into_iter().enumerate() {
+         let allowance = if index == 0 {
+             total.saturating_sub(reserve.saturating_mul(4))
+@@ -248,6 +323,13 @@ pub(super) fn plan_hard_reactive_with_modes(
+             assumptions.clone(),
+             &mut child,
+         );
++        if map11_probe {
++            eprintln!(
++                "MAP11_REACTIVE_BRANCH index={index} movement={movement:?} allowance={allowance} spent={} planned={}",
++                child.spent(),
++                planned.is_some(),
++            );
++        }
+         if work.try_take(child.spent()).is_err() {
+             return Ok(fallback);
+         }
+@@ -332,6 +414,8 @@ fn certify_candidate(
+     assumptions: ReactivePlantAssumptions,
+     work: &mut WorkBudget,
+ ) -> Option<(SurvivalPlan, crate::cpu::MobContactLease)> {
++    let map11_probe =
++        observation.parts().tick == Tick(309) && observation.parts().recipient == SeatId::Two;
+     let execution_tick = observation.parts().tick.0.checked_add(7).map(Tick)?;
+     let plant = plan_lair_reactive_ordinary_plant(
+         observation,
+@@ -343,8 +427,19 @@ fn certify_candidate(
+             limits: RouteLimits::default(),
+         },
+         work,
+-    )
+-    .ok()?;
++    );
++    let plant = match plant {
++        Ok(plant) => plant,
++        Err(error) => {
++            if map11_probe {
++                eprintln!(
++                    "MAP11_REACTIVE_CANDIDATE movement={movement:?} route_error={error:?} spent={}",
++                    work.spent(),
++                );
++            }
++            return None;
++        }
++    };
+     let placement = *plant.placement();
+     let purpose = ReactivePlantPurpose::select(
+         observation,
+@@ -352,9 +447,29 @@ fn certify_candidate(
+         placement,
+         plant.route().evolution(),
+         work,
+-    )?;
+-    let contact =
+-        crate::cpu::MobContactLease::certify_route(observation, plant.route(), work).ok()?;
++    );
++    let Some(purpose) = purpose else {
++        if map11_probe {
++            eprintln!(
++                "MAP11_REACTIVE_CANDIDATE movement={movement:?} purpose_rejected spent={}",
++                work.spent(),
++            );
++        }
++        return None;
++    };
++    let contact = crate::cpu::MobContactLease::certify_route(observation, plant.route(), work);
++    let contact = match contact {
++        Ok(contact) => contact,
++        Err(error) => {
++            if map11_probe {
++                eprintln!(
++                    "MAP11_REACTIVE_CANDIDATE movement={movement:?} contact_error={error:?} spent={}",
++                    work.spent(),
++                );
++            }
++            return None;
++        }
++    };
+     let certificate =
+         ReactivePlantCertificate::new(plant, assumptions.with_contact(contact.clone()), purpose)?;
+     let mut next_memory = fallback.control.next_memory;
+diff --git a/server/src/game/rooms/roster_owner/driver/cpu.rs b/server/src/game/rooms/roster_owner/driver/cpu.rs
+index 5d60e902..fecbceb7 100644
+--- a/server/src/game/rooms/roster_owner/driver/cpu.rs
++++ b/server/src/game/rooms/roster_owner/driver/cpu.rs
+@@ -11,6 +11,20 @@ use crate::game::rooms::{
+ };
+
+ impl Driver {
++    #[cfg(test)]
++    pub(in crate::game::rooms::roster_owner) fn authorize_map11_recovery_stop_for_test(
++        &mut self,
++        seat: SeatId,
++    ) -> Result<(), RosterRuntimeError> {
++        let index = self
++            .cpus
++            .iter()
++            .position(|cpu| cpu.seat() == seat)
++            .expect("Map 11 recovery CPU seat");
++        self.cpu_stop_at[seat.index()] = Some(self.runtime.lifecycle().tick());
++        self.apply_stop(index)
++    }
++
+     pub(super) fn apply_continuation(&mut self, index: usize) -> Result<bool, RosterRuntimeError> {
+         let tick = self.runtime.lifecycle().tick();
+         let epoch = self.runtime.lifecycle().round_attempt();
+diff --git a/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs b/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
+index 18e5166b..77744479 100644
+--- a/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
+@@ -22,6 +22,8 @@ const MARKER: &str = "GRENADIERS_HARD74_MAP11_OPENING=";
+ enum Arm {
+     FixedIdle,
+     BombRetreat,
++    Recovery,
++    FullWest,
+ }
+
+ #[allow(dead_code)]
+@@ -45,6 +47,9 @@ struct Active {
+     arm: Arm,
+     opening: Option<BasisEvidence>,
+     actual_plant: Option<BasisEvidence>,
++    fresh_basis: Option<BasisEvidence>,
++    recovery_plant: Option<BasisEvidence>,
++    recovery_stop_authorized: bool,
+     early: Vec<String>,
+ }
+
+@@ -92,6 +97,18 @@ fn observe_plan(witness: PlannedResultWitness<'_>) {
+         {
+             state.actual_plant = Some(snapshot("actual-plant", &witness));
+         }
++        if matches!(state.arm, Arm::Recovery | Arm::FullWest) && parts.tick >= Tick(309) {
++            if state.fresh_basis.is_none() {
++                state.fresh_basis = Some(snapshot("fresh-basis-after-stop", &witness));
++            }
++            if state.recovery_plant.is_none()
++                && plan.execution.as_ref().is_some_and(|execution| {
++                    execution.manual_intent() == Some(ManualIntent::Bomb)
++                })
++            {
++                state.recovery_plant = Some(snapshot("recovery-plant", &witness));
++            }
++        }
+         let _ = state.arm;
+     });
+ }
+@@ -150,6 +167,9 @@ fn run_arm(
+                     arm,
+                     opening: None,
+                     actual_plant: None,
++                    fresh_basis: None,
++                    recovery_plant: None,
++                    recovery_stop_authorized: false,
+                     early: Vec::new(),
+                 })
+                 .is_none()
+@@ -164,6 +184,31 @@ fn run_arm(
+     (evidence, operations, audit)
+ }
+
++pub(super) fn authorize_recovery_stop(driver: &mut super::driver::Driver) -> Result<(), String> {
++    let should_authorize = ACTIVE.with(|active| {
++        active.borrow().as_ref().is_some_and(|active| {
++            matches!(active.arm, Arm::Recovery | Arm::FullWest)
++                && !active.recovery_stop_authorized
++                && driver.runtime.lifecycle().tick() == Tick(307)
++        })
++    });
++    if !should_authorize {
++        return Ok(());
++    }
++    driver
++        .authorize_map11_recovery_stop_for_test(SeatId::Two)
++        .map_err(|error| format!("authorize Map 11 recovery Stop: {error:?}"))?;
++    ACTIVE.with(|active| {
++        active
++            .borrow_mut()
++            .as_mut()
++            .expect("active Map 11 recovery")
++            .recovery_stop_authorized = true;
++    });
++    eprintln!("MAP11_RECOVERY authorized Stop at tick=307 through owner dispatch");
++    Ok(())
++}
++
+ fn assert_exact(control: &EpisodeEvidence, observed: &EpisodeEvidence) {
+     assert_eq!(
+         control.measurement.deterministic,
+@@ -230,3 +275,135 @@ fn hard74_map11_opening_bomb_divergence_is_reporting_only() {
+         fixed.measurement.deterministic, retreat.measurement.deterministic,
+     );
+ }
++
++#[test]
++fn hard74_map11_replans_after_an_owner_confirmed_stop() {
++    let case = case(11, 113, 71, ReferenceScript::BombRetreat);
++    let (control, expected) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 recovery control")
++    });
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    arm: Arm::Recovery,
++                    opening: None,
++                    actual_plant: None,
++                    fresh_basis: None,
++                    recovery_plant: None,
++                    recovery_stop_authorized: false,
++                    early: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    let (candidate, actual) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 recovery candidate")
++    });
++    let audit = ACTIVE.with(|active| active.borrow_mut().take().expect("active recovery audit"));
++
++    assert_round(&control, 74);
++    assert_round(&candidate, 74);
++    assert!(audit.recovery_stop_authorized);
++    let common = expected
++        .iter()
++        .zip(&actual)
++        .take_while(|(old, new)| old == new)
++        .count();
++    assert!(matches!(
++        actual.get(common),
++        Some((
++            Tick(307),
++            EvaluationOperation::CpuAction {
++                seat: SeatId::Two,
++                action: RosterAction::Movement(None),
++                ..
++            }
++        ))
++    ));
++    assert!(actual.iter().any(|(tick, operation)| matches!(operation,
++        EvaluationOperation::CpuAction {
++            seat: SeatId::Two,
++            action: RosterAction::Movement(None),
++            ..
++        } if *tick == Tick(307)
++    )));
++    assert!(
++        audit.fresh_basis.is_some(),
++        "fresh basis after confirmed Stop"
++    );
++    assert!(candidate.measurement.deterministic.shadow_exact);
++    assert!(candidate.measurement.deterministic.replay_exact);
++    assert!(candidate.measurement.deterministic.terminal);
++    eprintln!(
++        "GRENADIERS_HARD74_MAP11_RECOVERY={audit:#?}\nCONTROL={:#?}\nCANDIDATE={:#?}",
++        control.measurement.deterministic, candidate.measurement.deterministic,
++    );
++}
++
++#[test]
++fn hard74_map11_reproves_west_with_the_shared_remaining_allowance() {
++    let case = case(11, 113, 71, ReferenceScript::BombRetreat);
++    let (control, expected) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 full-West control")
++    });
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    arm: Arm::FullWest,
++                    opening: None,
++                    actual_plant: None,
++                    fresh_basis: None,
++                    recovery_plant: None,
++                    recovery_stop_authorized: false,
++                    early: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    assert!(!grenadiers_core::cpu::survival::set_map11_full_west_probe(
++        true
++    ));
++    let (candidate, actual) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 full-West candidate")
++    });
++    assert!(grenadiers_core::cpu::survival::set_map11_full_west_probe(
++        false
++    ));
++    let audit = ACTIVE.with(|active| active.borrow_mut().take().expect("active full-West audit"));
++
++    assert_round(&control, 74);
++    assert_round(&candidate, 74);
++    assert!(audit.recovery_stop_authorized);
++    let common = expected
++        .iter()
++        .zip(&actual)
++        .take_while(|(old, new)| old == new)
++        .count();
++    assert!(matches!(
++        actual.get(common),
++        Some((
++            Tick(307),
++            EvaluationOperation::CpuAction {
++                seat: SeatId::Two,
++                action: RosterAction::Movement(None),
++                ..
++            }
++        ))
++    ));
++    assert!(audit.fresh_basis.is_some());
++    assert!(candidate.measurement.deterministic.shadow_exact);
++    assert!(candidate.measurement.deterministic.replay_exact);
++    assert!(candidate.measurement.deterministic.terminal);
++    eprintln!(
++        "GRENADIERS_HARD74_MAP11_FULL_WEST={audit:#?}\nCONTROL={:#?}\nCANDIDATE={:#?}",
++        control.measurement.deterministic, candidate.measurement.deterministic,
++    );
++}
+diff --git a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+index 8dcb8411..2a2fd338 100644
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation.rs
+@@ -260,6 +260,7 @@ fn run_with_recording(
+                 driver.cpus[0].controller_state_for_test(),
+             );
+         }
++        super::hard74_map11_opening_tests::authorize_recovery_stop(&mut driver)?;
+         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
+         let state = driver.runtime.state_for_test().unwrap();
+         let (_, report) = driver.runtime.last_step_trace_for_test().unwrap();

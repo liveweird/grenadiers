@@ -170,7 +170,7 @@ impl PublicGraph {
             .respawn_lairs()
             .map_or(&[][..], |lairs| lairs.mobs());
         let units = cells
-            .checked_mul(32)?
+            .checked_mul(PUBLIC_GRAPH_CELL_WORK)?
             .checked_add(parts.arena.blocks.len())?
             .checked_add(parts.oil.len())?
             .checked_add(pits.len())?

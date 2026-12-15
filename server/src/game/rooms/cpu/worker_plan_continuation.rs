@@ -44,6 +44,7 @@ pub(super) fn plan(
             | CpuPolicy::UtilityV71
             | CpuPolicy::UtilityV72
             | CpuPolicy::UtilityV73
+            | CpuPolicy::UtilityV74
     );
     let origin = supports_continuation
         .then_some(job.escape_origin.as_ref())
@@ -62,6 +63,7 @@ pub(super) fn plan(
             | CpuPolicy::UtilityV71
             | CpuPolicy::UtilityV72
             | CpuPolicy::UtilityV73
+            | CpuPolicy::UtilityV74
     ) {
         grenadiers_core::cpu::survival::plan_continuation_lairs_v62
     } else if matches!(

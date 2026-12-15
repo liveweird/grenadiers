@@ -162,10 +162,11 @@ fn terminal_stop_with_new_block(
 }
 
 #[test]
-fn only_hard73_retains_guidance_after_a_fresh_confirmed_terminal_stop() {
+fn only_retained_guidance_profiles_accept_a_fresh_confirmed_terminal_stop() {
     for (profile, expected) in [
         (grenadiers_core::room::CpuProfile::HARD_V72, false),
         (grenadiers_core::room::CpuProfile::HARD_V73, true),
+        (grenadiers_core::room::CpuProfile::HARD_V74, true),
     ] {
         let (mut controller, basis, final_pose) = committed_terminal_pulse(profile);
         controller.on_stop_admitted(Tick(32));
@@ -180,52 +181,56 @@ fn only_hard73_retains_guidance_after_a_fresh_confirmed_terminal_stop() {
 }
 
 #[test]
-fn hard73_retention_still_revokes_pulse_pending_and_execution_authority() {
-    let (mut controller, basis, final_pose) =
-        committed_terminal_pulse(grenadiers_core::room::CpuProfile::HARD_V73);
-    controller.on_stop_admitted(Tick(32));
-    let stopped = terminal_stop_with_new_block(&basis, final_pose);
-    assert!(controller.accept_observation(&stopped));
-    assert!(controller.committed_contact.is_some());
-    assert_eq!(
-        controller.validate_contact(&stopped, Tick(33)),
-        Some(super::super::contact::ContactStatus::Continue)
-    );
-    let (sender, receiver) = sync_channel(1);
-    controller.pending = Some(Pending {
-        decision: grenadiers_core::cpu::DecisionId {
-            world: stopped.parts().world,
-            command_epoch: 4,
-            observation_tick: Tick(33),
-            checked_request_serial: 2,
-        },
-        receiver,
-        live: Arc::new(AtomicBool::new(true)),
-        completed: None,
-        refuge_handoff: None,
-        continuation: None,
-    });
-    assert!(controller.retains_terminal_graph_guidance(&stopped, Tick(33)));
-    assert_eq!(
-        controller.validate_pulse(&stopped, Tick(33)),
-        Some(PulseStatus::Invalidated)
-    );
-    assert!(controller.committed_pulse.is_none());
-    assert!(controller.committed_contact.is_none());
-    assert!(!controller.has_pending());
-    assert_eq!(
-        controller.memory.unwrap().strategic_intent(),
-        Some(test_strategy())
-    );
-    assert!(
-        controller
-            .memory
-            .unwrap()
-            .route()
-            .iter()
-            .all(Option::is_none)
-    );
-    drop(sender);
+fn retained_guidance_profiles_still_revoke_pulse_pending_and_execution_authority() {
+    for profile in [
+        grenadiers_core::room::CpuProfile::HARD_V73,
+        grenadiers_core::room::CpuProfile::HARD_V74,
+    ] {
+        let (mut controller, basis, final_pose) = committed_terminal_pulse(profile);
+        controller.on_stop_admitted(Tick(32));
+        let stopped = terminal_stop_with_new_block(&basis, final_pose);
+        assert!(controller.accept_observation(&stopped));
+        assert!(controller.committed_contact.is_some());
+        assert_eq!(
+            controller.validate_contact(&stopped, Tick(33)),
+            Some(super::super::contact::ContactStatus::Continue)
+        );
+        let (sender, receiver) = sync_channel(1);
+        controller.pending = Some(Pending {
+            decision: grenadiers_core::cpu::DecisionId {
+                world: stopped.parts().world,
+                command_epoch: 4,
+                observation_tick: Tick(33),
+                checked_request_serial: 2,
+            },
+            receiver,
+            live: Arc::new(AtomicBool::new(true)),
+            completed: None,
+            refuge_handoff: None,
+            continuation: None,
+        });
+        assert!(controller.retains_terminal_graph_guidance(&stopped, Tick(33)));
+        assert_eq!(
+            controller.validate_pulse(&stopped, Tick(33)),
+            Some(PulseStatus::Invalidated)
+        );
+        assert!(controller.committed_pulse.is_none());
+        assert!(controller.committed_contact.is_none());
+        assert!(!controller.has_pending());
+        assert_eq!(
+            controller.memory.unwrap().strategic_intent(),
+            Some(test_strategy())
+        );
+        assert!(
+            controller
+                .memory
+                .unwrap()
+                .route()
+                .iter()
+                .all(Option::is_none)
+        );
+        drop(sender);
+    }
 }
 
 #[test]

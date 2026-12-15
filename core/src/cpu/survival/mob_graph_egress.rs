@@ -7,9 +7,11 @@ use crate::cpu::{Observation, VisibleActor, WorkBudget};
 use crate::game::{Position, Tick};
 
 use super::mob_graph_egress_proof::certify_graph_egress;
+use super::mob_graph_egress_selector::GraphEgressSelector;
 use super::mob_graph_geometry::{
     GraphWaypoint, bend_graph_egress, initial_graph_egress, waypoint_is_walkable,
 };
+use super::mob_graph_junction_sightline::select_junction_sightline;
 use super::mob_graph_stopped_corridor::{
     perpendicular_graph_egress, stopped_corridor_graph_egress,
 };
@@ -83,28 +85,8 @@ pub(super) fn prefer_retained_stopped_corridor_egress(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GraphEgressSelector {
-    MovingBranch,
-    MovingBranchAndStoppedOneTurn,
-    RetainedStoppedOneTurn,
-}
-
-impl GraphEgressSelector {
-    const fn permits_stopped_one_turn(self) -> bool {
-        matches!(
-            self,
-            Self::MovingBranchAndStoppedOneTurn | Self::RetainedStoppedOneTurn
-        )
-    }
-
-    const fn retries_retained_guidance(self, intent: MobGraphIntent) -> bool {
-        matches!(self, Self::RetainedStoppedOneTurn) && intent.retry_shorter_after_invalidation
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-fn prefer_graph_egress_with_selector(
+pub(super) fn prefer_graph_egress_with_selector(
     observation: &Observation,
     memory: &UtilityMemory,
     history: &ObservedHazardMemory,
@@ -137,6 +119,35 @@ fn prefer_graph_egress_with_selector(
         return plan;
     };
     let mut extra = WorkBudget::new(work.remaining().min(MAX_EXTRA_WORK));
+    if selector.selects_junction_sightline()
+        && memory
+            .mob_graph_intent()
+            .is_none_or(|intent| intent.phase == MobGraphPhase::Completed)
+    {
+        let selected = select_junction_sightline(
+            observation,
+            actor,
+            completed,
+            plan.survival.control.intent.movement,
+            history,
+            settled_stop_tick,
+            &mut extra,
+        );
+        if let Some((next, lease, contact)) = selected
+            && work.try_take(extra.spent()).is_ok()
+        {
+            plan.survival.control.intent.movement = MovementIntent::Direction(next.direction);
+            plan.survival.control.hold_ticks = lease.hold_ticks();
+            plan.survival.control.next_memory = plan
+                .survival
+                .control
+                .next_memory
+                .with_mob_graph_intent(Some(next));
+            plan.survival.lease = Some(lease);
+            plan.contact = Some(contact);
+            return plan;
+        }
+    }
     let next = waypoint(
         observation,
         actor,
@@ -217,7 +228,7 @@ fn waypoint(
         if active.expires <= tick {
             return None;
         }
-        if selector == GraphEgressSelector::RetainedStoppedOneTurn
+        if selector.retains_guidance()
             && active.retry_shorter_after_invalidation
             && !retained_mob_remains(observation, &active, work)
         {

@@ -142,8 +142,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     refuses all four independently tested durations. Close this north route
     at the current margin. The [controlled west exit](docs/history/cpu-hard73-map41-west-exit-2026-12-15.md)
     reaches another junction through fresh leases and prolongs Seat Two's
-    survival by 509 updates. Test whether public pursuit geometry can
-    select that alternate corridor without changing established controls.
+    survival by 509 updates. The [topology-checked sightline rule](docs/history/cpu-hard74-junction-sightline-2026-12-15.md)
+    reproduces the west exit and rejects the Map 53 fork while preserving
+    the other 70 of 72 trajectories. Use human playtesting to assess
+    pressure and defense beyond these scripted pursuit cases.
     Keep ordinary certification before changing scoring.
     The [Map 23 approach audit](docs/history/cpu-current-mob-map23-approach-2026-12-14.md)
     finds a safe East renewal before Seat Four reverses into the pursuit

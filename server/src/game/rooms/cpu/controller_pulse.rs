@@ -10,14 +10,13 @@ impl CpuController {
         observation: &Observation,
         current_tick: Tick,
     ) -> bool {
-        self.profile == grenadiers_core::room::CpuProfile::HARD_V73
-            && self.committed_pulse.as_ref().is_some_and(|pulse| {
-                pulse.terminal_graph_guidance_matches(
-                    observation,
-                    current_tick,
-                    self.settled_stop_tick,
-                )
-            })
+        matches!(
+            self.profile,
+            grenadiers_core::room::CpuProfile::HARD_V73
+                | grenadiers_core::room::CpuProfile::HARD_V74
+        ) && self.committed_pulse.as_ref().is_some_and(|pulse| {
+            pulse.terminal_graph_guidance_matches(observation, current_tick, self.settled_stop_tick)
+        })
     }
 
     pub(in crate::game::rooms) fn validate_pulse(

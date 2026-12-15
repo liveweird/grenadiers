@@ -45,6 +45,9 @@ remain safe.
 A short departure that stays in the same tile must also pass an extra stopped-safety check.
 After finishing a movement and stopping, Hard can recheck the same escape waypoint if the
 arena changes. Any further move requires a fresh safety check.
+With a mob close behind, Hard can keep going toward another nearby junction if turning
+would bring it into a second mob's sightline. The onward corridor and movement still
+have to pass the safety checks.
 
 ## Settings, start and rematch
 

@@ -1,0 +1,430 @@
+--- a/core/src/cpu/experimental/hard70_protected_egress.rs
++++ b/core/src/cpu/experimental/hard70_protected_egress.rs
+@@ -35 +35 @@
+-        || plan.survival.control.intent.movement != MovementIntent::Stop
++        || (!route_enabled && plan.survival.control.intent.movement != MovementIntent::Stop)
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -17,3 +17,3 @@
+-    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_turn_witness,
+-    with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
+-    with_hard70_protected_turn_window_witness,
++    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_junction_exit_witness,
++    with_hard70_protected_aligned_turn_witness, with_hard70_protected_route_witness,
++    with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
+@@ -57,2 +57 @@
+-    let Some((south_legs, start_count, second_east_updates)) = shape(parts.recipient, parts.tick)
+-    else {
++    let Some(shape) = shape(parts.recipient, parts.tick) else {
+@@ -61 +60,5 @@
+-    let terminal_padding = if south_legs < 3 { 7 - start_count } else { 0 };
++    let terminal_padding = if shape.east_legs == 2 && shape.south_legs < 3 {
++        7 - shape.start_count
++    } else {
++        0
++    };
+@@ -65,3 +68,3 @@
+-        south_legs,
+-        start_count,
+-        second_east_updates,
++        south_legs: shape.south_legs,
++        start_count: shape.start_count,
++        second_east_updates: shape.second_east_updates,
+@@ -68,0 +72,3 @@
++        east_legs: shape.east_legs,
++        north_legs: shape.north_legs,
++        north_tail_updates: shape.north_tail_updates,
+@@ -70,0 +77 @@
++        final_position: None,
+@@ -82,3 +89 @@
+-            south_legs,
+-            start_count,
+-            second_east_updates,
++            shape,
+@@ -98 +103,6 @@
+-            selected.survival.control.intent.movement = MovementIntent::Direction(Direction::East);
++            selected.survival.control.intent.movement =
++                MovementIntent::Direction(if shape.east_legs > 0 {
++                    Direction::East
++                } else {
++                    Direction::North
++                });
+@@ -121,3 +131 @@
+-    south_legs: u8,
+-    start_count: u8,
+-    second_east_updates: u8,
++    shape: scope::Shape,
+@@ -142,6 +150,8 @@
+-        .checked_add(1)
+-        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
+-    let row_offset = match south_legs {
+-        0 => 0,
+-        2 => 1,
+-        3 => 2,
++        .checked_add(u16::from(shape.east_legs / 2))
++        .ok_or(Hard70ProtectedRouteWitnessFailure::InvalidHint)?;
++    let row_offset: i16 = match (shape.south_legs, shape.north_legs) {
++        (0, 0) => 0,
++        (0, 2) => -1,
++        (0, 3) => -2,
++        (2, 0) => 1,
++        (3, 0) => 2,
+@@ -150,3 +160,3 @@
+-    let destination_row = cell
+-        .row
+-        .checked_add(row_offset)
++    let destination_row = i32::from(cell.row)
++        .checked_add(i32::from(row_offset))
++        .and_then(|row| u16::try_from(row).ok())
+@@ -167 +177 @@
+-        .checked_add(1 + u64::from(start_count))
++        .checked_add(1 + u64::from(shape.start_count))
+@@ -172,2 +182,2 @@
+-    let mut steps = vec![
+-        RouteStep::Move {
++    let mut steps = (0..shape.east_legs)
++        .map(|index| RouteStep::Move {
+@@ -175,8 +185,8 @@
+-            updates: 12,
+-        },
+-        RouteStep::Move {
+-            direction: Direction::East,
+-            updates: second_east_updates,
+-        },
+-    ];
+-    steps.extend((0..south_legs).map(|_| RouteStep::Move {
++            updates: if index % 2 == 0 {
++                12
++            } else {
++                shape.second_east_updates
++            },
++        })
++        .collect::<Vec<_>>();
++    steps.extend((0..shape.south_legs).map(|_| RouteStep::Move {
+@@ -186 +196,11 @@
+-    if south_legs < 3 {
++    steps.extend((0..shape.north_legs).map(|_| RouteStep::Move {
++        direction: Direction::North,
++        updates: 12,
++    }));
++    if shape.north_tail_updates > 0 {
++        steps.push(RouteStep::Move {
++            direction: Direction::North,
++            updates: shape.north_tail_updates,
++        });
++    }
++    if shape.east_legs == 2 && shape.south_legs < 3 {
+@@ -205,0 +226 @@
++            attempt.final_position = assessment.final_positions.first().map(|pose| pose.position);
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -3 +3 @@
+-use crate::game::{CellId, SeatId, Tick};
++use crate::game::{CellId, Position, SeatId, Tick};
+@@ -23,0 +24,3 @@
++    pub east_legs: u8,
++    pub north_legs: u8,
++    pub north_tail_updates: u8,
+@@ -25,0 +29 @@
++    pub final_position: Option<Position>,
+@@ -44,0 +49,2 @@
++    junction: Option<Junction>,
++    north_junction: Option<Junction>,
+@@ -45,0 +52,18 @@
++}
++
++#[derive(Clone, Copy)]
++struct Junction {
++    basis: Tick,
++    east_legs: u8,
++    north_legs: u8,
++    north_tail_updates: u8,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Shape {
++    pub south_legs: u8,
++    pub start_count: u8,
++    pub second_east_updates: u8,
++    pub east_legs: u8,
++    pub north_legs: u8,
++    pub north_tail_updates: u8,
+@@ -116,0 +141,42 @@
++pub fn with_hard70_protected_aligned_junction_exit_witness<T>(
++    seat: SeatId,
++    turn_basis: Tick,
++    junction_basis: Tick,
++    north_basis: Tick,
++    east_legs: u8,
++    north_legs: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    assert_eq!(
++        east_legs, 4,
++        "junction exit uses the bounded col13 approach"
++    );
++    assert!(
++        matches!(north_legs, 0 | 2 | 3),
++        "junction exit uses zero, two, or three north legs"
++    );
++    with_active(
++        Active {
++            seat,
++            basis: turn_basis,
++            south_legs: 3,
++            start_count: 1,
++            second_east_updates: 11,
++            junction: Some(Junction {
++                basis: junction_basis,
++                east_legs,
++                north_legs: 0,
++                north_tail_updates: 0,
++            }),
++            north_junction: Some(Junction {
++                basis: north_basis,
++                east_legs: 0,
++                north_legs,
++                north_tail_updates: 1,
++            }),
++            summary: Hard70ProtectedRouteWitnessSummary::default(),
++        },
++        operation,
++    )
++}
++
+@@ -122,0 +189,19 @@
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    with_active(
++        Active {
++            seat,
++            basis,
++            south_legs,
++            start_count,
++            second_east_updates,
++            junction: None,
++            north_junction: None,
++            summary: Hard70ProtectedRouteWitnessSummary::default(),
++        },
++        operation,
++    )
++}
++
++fn with_active<T>(
++    configured: Active,
+@@ -131,8 +216 @@
+-        *active = Some(Active {
+-            seat,
+-            basis,
+-            south_legs,
+-            start_count,
+-            second_east_updates,
+-            summary: Hard70ProtectedRouteWitnessSummary::default(),
+-        });
++        *active = Some(configured);
+@@ -147 +225 @@
+-pub(super) fn shape(seat: SeatId, basis: Tick) -> Option<(u8, u8, u8)> {
++pub(super) fn shape(seat: SeatId, basis: Tick) -> Option<Shape> {
+@@ -148,0 +227,12 @@
++        let active = active.borrow();
++        let active = active.as_ref().filter(|active| active.seat == seat)?;
++        if active.basis == basis {
++            return Some(Shape {
++                south_legs: active.south_legs,
++                start_count: active.start_count,
++                second_east_updates: active.second_east_updates,
++                east_legs: 2,
++                north_legs: 0,
++                north_tail_updates: 0,
++            });
++        }
+@@ -150,9 +240,22 @@
+-            .borrow()
+-            .as_ref()
+-            .filter(|active| active.seat == seat && active.basis == basis)
+-            .map(|active| {
+-                (
+-                    active.south_legs,
+-                    active.start_count,
+-                    active.second_east_updates,
+-                )
++            .junction
++            .filter(|junction| junction.basis == basis)
++            .map(|junction| Shape {
++                south_legs: 0,
++                start_count: 1,
++                second_east_updates: 11,
++                east_legs: junction.east_legs,
++                north_legs: junction.north_legs,
++                north_tail_updates: junction.north_tail_updates,
++            })
++            .or_else(|| {
++                active
++                    .north_junction
++                    .filter(|junction| junction.basis == basis)
++                    .map(|junction| Shape {
++                        south_legs: 0,
++                        start_count: 1,
++                        second_east_updates: 11,
++                        east_legs: junction.east_legs,
++                        north_legs: junction.north_legs,
++                        north_tail_updates: junction.north_tail_updates,
++                    })
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -55,3 +55,3 @@
+-    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_turn_witness,
+-    with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
+-    with_hard70_protected_turn_window_witness,
++    Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_junction_exit_witness,
++    with_hard70_protected_aligned_turn_witness, with_hard70_protected_route_witness,
++    with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_route_trial.rs
+@@ -118,0 +119,4 @@
++            "eastLegs": attempt.east_legs,
++            "southLegs": attempt.south_legs,
++            "northLegs": attempt.north_legs,
++            "northTailUpdates": attempt.north_tail_updates,
+@@ -119,0 +124,5 @@
++            "finalPosition": attempt.final_position.map(|position| json!({
++                "x": position.x,
++                "y": position.y,
++                "cell": position.cell().map(|cell| [cell.column, cell.row]),
++            })),
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -4,3 +4,4 @@
+-        Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_turn_witness,
+-        with_hard70_protected_egress, with_hard70_protected_route_witness,
+-        with_hard70_protected_turn_route_witness, with_hard70_protected_turn_window_witness,
++        Hard70ProtectedRouteWitnessSummary, with_hard70_protected_aligned_junction_exit_witness,
++        with_hard70_protected_aligned_turn_witness, with_hard70_protected_egress,
++        with_hard70_protected_route_witness, with_hard70_protected_turn_route_witness,
++        with_hard70_protected_turn_window_witness,
+@@ -18,0 +20,2 @@
++const JUNCTION_BASIS: Tick = Tick(1_800);
++const NORTH_BASIS: Tick = Tick(1_869);
+@@ -169,0 +173,122 @@
++#[test]
++#[ignore = "opt-in bounded east exit and north turn from the aligned row11 junction"]
++fn selected_current_mob_map29_aligned_junction_exit_trial() {
++    let (((control_evidence, control), _), control_route) =
++        with_hard70_protected_aligned_turn_witness(SeatId::Four, BASIS, 3, 1, pulse_capture);
++    assert_faithful_replay(&control_evidence);
++    assert_eq!(control_route.selected, 1);
++    assert_eq!(eliminated_at(&control), Some(1_883));
++
++    let (((trial_evidence, trial), _), route) = with_hard70_protected_aligned_junction_exit_witness(
++        SeatId::Four,
++        BASIS,
++        JUNCTION_BASIS,
++        NORTH_BASIS,
++        4,
++        3,
++        pulse_capture,
++    );
++    assert_faithful_replay(&trial_evidence);
++    assert_eq!(route.attempted, 3, "missing a genuine staged worker basis");
++    assert_eq!(route.attempts[0].tick, BASIS);
++    assert!(route.attempts[0].selected);
++    assert_eq!(route.attempts[1].tick, JUNCTION_BASIS);
++    assert_eq!(route.attempts[1].east_legs, 4);
++    assert_eq!(route.attempts[1].north_legs, 0);
++    assert_eq!(route.attempts[2].tick, NORTH_BASIS);
++    assert_eq!(route.attempts[2].east_legs, 0);
++    assert_eq!(route.attempts[2].north_legs, 3);
++    assert_eq!(route.attempts[2].north_tail_updates, 1);
++    assert_eq!(
++        route.attempts[2].destination,
++        Some(grenadiers_core::game::CellId::new(13, 9))
++    );
++    assert!(matches!(
++        route.attempts[2].failure,
++        Some(Hard70ProtectedRouteWitnessFailure::Certification(failure))
++            if failure.stage == FiniteRouteStage::Teleporter
++    ));
++    assert_eq!(eliminated_at(&trial), Some(1_908));
++
++    let prefix = |active: &Active| {
++        active
++            .actions
++            .iter()
++            .take_while(|action| {
++                action["preOperationLifecycleTick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick < JUNCTION_BASIS.0)
++            })
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(prefix(&trial), prefix(&control));
++
++    let junction_actions = trial
++        .actions
++        .iter()
++        .filter(|action| {
++            action["preOperationLifecycleTick"]
++                .as_u64()
++                .is_some_and(|tick| tick > JUNCTION_BASIS.0)
++        })
++        .cloned()
++        .collect::<Vec<_>>();
++    let first_ordinary = route.attempts[1]
++        .survive_until
++        .and_then(|until| {
++            trial.actions.iter().find(|action| {
++                action["preOperationLifecycleTick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick > until.0)
++            })
++        })
++        .cloned();
++
++    if route.attempts[1].selected {
++        assert!(
++            junction_actions
++                .iter()
++                .any(|action| action["action"] == "Movement(Some(East))")
++        );
++        let east_ticks = junction_actions
++            .iter()
++            .filter_map(|action| {
++                (action["action"] == "Movement(Some(East))")
++                    .then(|| action["preOperationLifecycleTick"].as_u64())
++                    .flatten()
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(east_ticks, [1_815, 1_829, 1_844]);
++        assert_eq!(
++            first_ordinary.as_ref().unwrap()["action"],
++            "Movement(Some(West))"
++        );
++        assert_eq!(
++            first_ordinary.as_ref().unwrap()["preOperationLifecycleTick"],
++            1_869
++        );
++        assert!(
++            !junction_actions
++                .iter()
++                .any(|action| action["action"] == "Movement(Some(North))")
++        );
++    } else {
++        assert_eq!(trial.actions, control.actions);
++        assert_eq!(trial.terminal, control.terminal);
++    }
++
++    println!(
++        "GRENADIERS_CPU_CURRENT_MOB_MAP29_ALIGNED_JUNCTION_EXIT={}",
++        json!({
++            "control": projection_value(control, control_evidence),
++            "controlRouteWitness": protected_route_trial::route_value(&control_route),
++            "trial": projection_value(trial, trial_evidence),
++            "trialRouteWitness": protected_route_trial::route_value(&route),
++            "junctionActions": junction_actions,
++            "firstOrdinaryAction": first_ordinary,
++            "scopeBoundary": "test-only bounded strict paid route via ordinary owner; exact aligned three-south control",
++        })
++    );
++}
++

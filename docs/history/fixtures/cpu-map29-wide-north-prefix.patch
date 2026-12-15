@@ -1,0 +1,147 @@
+--- a/core/src/cpu/experimental/hard70_protected_route_witness.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness.rs
+@@ -19,0 +20 @@
++    with_hard70_protected_wide_north_prefix_witness,
+--- a/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
++++ b/core/src/cpu/experimental/hard70_protected_route_witness_scope.rs
+@@ -56,0 +57 @@
++    start_count: u8,
+@@ -166,0 +168 @@
++                start_count: 1,
+@@ -172,0 +175 @@
++                start_count: 1,
+@@ -175,0 +179,34 @@
++            }),
++            summary: Hard70ProtectedRouteWitnessSummary::default(),
++        },
++        operation,
++    )
++}
++
++pub fn with_hard70_protected_wide_north_prefix_witness<T>(
++    seat: SeatId,
++    turn_basis: Tick,
++    junction_basis: Tick,
++    north_basis: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, Hard70ProtectedRouteWitnessSummary) {
++    with_active(
++        Active {
++            seat,
++            basis: turn_basis,
++            south_legs: 3,
++            start_count: 1,
++            second_east_updates: 11,
++            junction: Some(Junction {
++                basis: junction_basis,
++                start_count: 1,
++                east_legs: 4,
++                north_legs: 0,
++                north_tail_updates: 0,
++            }),
++            north_junction: Some(Junction {
++                basis: north_basis,
++                start_count: 7,
++                east_legs: 0,
++                north_legs: 1,
++                north_tail_updates: 5,
+@@ -244 +281 @@
+-                start_count: 1,
++                start_count: junction.start_count,
+@@ -256 +293 @@
+-                        start_count: 1,
++                        start_count: junction.start_count,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -57,0 +58 @@
++    with_hard70_protected_wide_north_prefix_witness,
+--- a/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_protected_turn_trial.rs
+@@ -7 +7 @@
+-        with_hard70_protected_turn_window_witness,
++        with_hard70_protected_turn_window_witness, with_hard70_protected_wide_north_prefix_witness,
+@@ -286,0 +287,81 @@
++    let (((wide_evidence, wide), _), wide_route) = with_hard70_protected_wide_north_prefix_witness(
++        SeatId::Four,
++        BASIS,
++        JUNCTION_BASIS,
++        NORTH_BASIS,
++        pulse_capture,
++    );
++    assert_faithful_replay(&wide_evidence);
++    assert_eq!(wide_route.attempted, 3);
++    assert_eq!(wide_route.attempts[2].tick, NORTH_BASIS);
++    assert_eq!(wide_route.attempts[2].start_count, 7);
++    assert_eq!(wide_route.attempts[2].north_legs, 1);
++    assert_eq!(wide_route.attempts[2].north_tail_updates, 5);
++    assert!(wide_route.attempts[2].selected);
++    assert_eq!(wide_route.attempts[2].survive_until, Some(Tick(1_906)));
++    assert_eq!(wide_route.attempts[2].work, 5_348);
++    assert_eq!(eliminated_at(&wide), Some(2_608));
++    assert_eq!(
++        wide.actions
++            .iter()
++            .take_while(|action| {
++                action["preOperationLifecycleTick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick < NORTH_BASIS.0)
++            })
++            .collect::<Vec<_>>(),
++        trial
++            .actions
++            .iter()
++            .take_while(|action| {
++                action["preOperationLifecycleTick"]
++                    .as_u64()
++                    .is_some_and(|tick| tick < NORTH_BASIS.0)
++            })
++            .collect::<Vec<_>>()
++    );
++    let wide_prefix_actions = wide
++        .actions
++        .iter()
++        .filter(|action| {
++            action["preOperationLifecycleTick"]
++                .as_u64()
++                .is_some_and(|tick| (1_869..=1_906).contains(&tick))
++        })
++        .map(|action| {
++            (
++                action["preOperationLifecycleTick"].as_u64().unwrap(),
++                action["action"].as_str().unwrap(),
++            )
++        })
++        .collect::<Vec<_>>();
++    assert_eq!(
++        wide_prefix_actions,
++        [
++            (1_869, "Movement(Some(North))"),
++            (1_881, "Movement(None)"),
++            (1_884, "Movement(Some(North))"),
++            (1_889, "Movement(None)"),
++            (1_905, "Movement(None)"),
++        ]
++    );
++    let wide_settled = wide
++        .steps
++        .iter()
++        .find(|step| step["tick"] == 1_906)
++        .unwrap();
++    assert_eq!(wide_settled["focal"]["position"]["x"], 13_824);
++    assert_eq!(wide_settled["focal"]["position"]["y"], 10_993);
++    assert_eq!(wide_settled["focal"]["position"]["cell"], json!([13, 10]));
++    let wide_ordinary = wide
++        .actions
++        .iter()
++        .find(|action| {
++            action["preOperationLifecycleTick"]
++                .as_u64()
++                .is_some_and(|tick| tick > 1_906)
++        })
++        .unwrap();
++    assert_eq!(wide_ordinary["preOperationLifecycleTick"], 1_908);
++    assert_eq!(wide_ordinary["action"], "Movement(None)");
++
+@@ -295,0 +377,2 @@
++            "wide": projection_value(wide, wide_evidence),
++            "wideRouteWitness": protected_route_trial::route_value(&wide_route),

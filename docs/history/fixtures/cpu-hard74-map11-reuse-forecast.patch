@@ -1,0 +1,557 @@
+diff --git a/core/src/cpu/forecast/mod.rs b/core/src/cpu/forecast/mod.rs
+index db37151b..3408f543 100644
+--- a/core/src/cpu/forecast/mod.rs
++++ b/core/src/cpu/forecast/mod.rs
+@@ -6,6 +6,7 @@ mod history;
+ mod intervals;
+ mod model;
+ mod punch;
++mod reuse_probe;
+ #[cfg(feature = "cpu-experiments")]
+ pub(crate) mod scenario;
+ #[cfg(feature = "cpu-experiments")]
+@@ -24,6 +25,12 @@ pub use engine::forecast;
+ pub use evolution::ForecastEvolution;
+ pub use history::{HazardMemoryError, ObservedHazardMemory};
+ pub(crate) use punch::forecast_punch_branch;
++#[doc(hidden)]
++pub use reuse_probe::set_map11_absent_reuse_probe;
++pub(crate) use reuse_probe::{
++    arm_map11_absent_reuse, begin_map11_absent_reuse, capture_map11_lair_absent,
++    clear_map11_absent_reuse, try_map11_lair_absent,
++};
+ pub const MAX_FORECAST_HORIZON_TICKS: u16 = 840;
+ pub const MAX_INTERVALS_PER_CELL: u8 = 32;
+
+diff --git a/target/cpu-hard74-map11-opening/reuse-modified/core/src/cpu/forecast/reuse_probe.rs b/core/src/cpu/forecast/reuse_probe.rs
+new file mode 100644
+index 00000000..020afb5c
+--- /dev/null
++++ b/core/src/cpu/forecast/reuse_probe.rs
+@@ -0,0 +1,111 @@
++use std::cell::RefCell;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use crate::cpu::{Observation, WorkBudget};
++use crate::game::{SeatId, Tick};
++
++use super::{ForecastLimits, HazardForecast, ObservedHazardMemory};
++
++static ENABLED: AtomicBool = AtomicBool::new(false);
++
++struct Slot {
++    observation: usize,
++    history: usize,
++    forecast: HazardForecast,
++    original_spent: u32,
++    armed: bool,
++}
++
++thread_local! {
++    static SLOT: RefCell<Option<Slot>> = const { RefCell::new(None) };
++}
++
++#[doc(hidden)]
++pub fn set_map11_absent_reuse_probe(enabled: bool) -> bool {
++    if !enabled {
++        clear_map11_absent_reuse();
++    }
++    ENABLED.swap(enabled, Ordering::SeqCst)
++}
++
++fn eligible(observation: &Observation) -> bool {
++    ENABLED.load(Ordering::SeqCst)
++        && observation.parts().tick == Tick(309)
++        && observation.parts().recipient == SeatId::Two
++}
++
++pub(crate) fn begin_map11_absent_reuse(observation: &Observation) {
++    if eligible(observation) {
++        clear_map11_absent_reuse();
++    }
++}
++
++pub(crate) fn capture_map11_lair_absent(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    forecast: &HazardForecast,
++    original_spent: u32,
++) {
++    if !eligible(observation) {
++        return;
++    }
++    SLOT.with(|slot| {
++        *slot.borrow_mut() = Some(Slot {
++            observation: observation as *const Observation as usize,
++            history: history as *const ObservedHazardMemory as usize,
++            forecast: forecast.clone(),
++            original_spent,
++            armed: false,
++        });
++    });
++    eprintln!("MAP11_ABSENT_REUSE captured original_spent={original_spent} armed=false");
++}
++
++pub(crate) fn arm_map11_absent_reuse(observation: &Observation) {
++    if !eligible(observation) {
++        return;
++    }
++    SLOT.with(|slot| {
++        if let Some(slot) = slot.borrow_mut().as_mut() {
++            slot.armed = true;
++            eprintln!(
++                "MAP11_ABSENT_REUSE armed original_spent={}",
++                slot.original_spent
++            );
++        }
++    });
++}
++
++pub(crate) fn try_map11_lair_absent(
++    observation: &Observation,
++    history: &ObservedHazardMemory,
++    limits: ForecastLimits,
++    work: &mut WorkBudget,
++) -> Option<HazardForecast> {
++    if !eligible(observation) || limits != ForecastLimits::default() {
++        return None;
++    }
++    SLOT.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let cached = slot.as_ref()?;
++        if !cached.armed
++            || cached.observation != observation as *const Observation as usize
++            || cached.history != history as *const ObservedHazardMemory as usize
++        {
++            return None;
++        }
++        work.try_take(1).ok()?;
++        let cached = slot.take().expect("matching Map11 absent forecast slot");
++        eprintln!(
++            "MAP11_ABSENT_REUSE hit lookup_spent=1 original_spent={}",
++            cached.original_spent
++        );
++        Some(cached.forecast)
++    })
++}
++
++pub(crate) fn clear_map11_absent_reuse() {
++    SLOT.with(|slot| {
++        slot.borrow_mut().take();
++    });
++}
+diff --git a/core/src/cpu/routing/plant.rs b/core/src/cpu/routing/plant.rs
+index c1900b09..1aff9c15 100644
+--- a/core/src/cpu/routing/plant.rs
++++ b/core/src/cpu/routing/plant.rs
+@@ -201,7 +201,25 @@ fn plan_timed_plant(
+         return Err(PlantFailure::Unsupported);
+     }
+
+-    let absent = forecast(observation, memory, None, ForecastLimits::default(), work)?;
++    let absent_start = work.spent();
++    let reused_absent = crate::cpu::forecast::try_map11_lair_absent(
++        observation,
++        memory,
++        ForecastLimits::default(),
++        work,
++    );
++    let absent_reused = reused_absent.is_some();
++    let absent = if let Some(absent) = reused_absent {
++        absent
++    } else {
++        forecast(observation, memory, None, ForecastLimits::default(), work)?
++    };
++    if parts.tick == Tick(309) && parts.recipient == crate::game::SeatId::Two {
++        eprintln!(
++            "MAP11_PLANT_COST absent_reused={absent_reused} absent_spent={}",
++            work.spent().saturating_sub(absent_start),
++        );
++    }
+     if absent.evolution().expected_live_bombs(actor.id, parts.tick) != Some(actor.live_bomb_count)
+         || absent
+             .evolution()
+@@ -259,6 +277,7 @@ fn plan_timed_plant(
+         blast: weapon.map_or(BlastKind::Standard, |(_, blast)| blast),
+         detonates_at,
+     };
++    let present_start = work.spent();
+     let present = forecast(
+         observation,
+         memory,
+@@ -273,6 +292,12 @@ fn plan_timed_plant(
+         ForecastLimits::default(),
+         work,
+     )?;
++    if parts.tick == Tick(309) && parts.recipient == crate::game::SeatId::Two {
++        eprintln!(
++            "MAP11_PLANT_COST present_spent={}",
++            work.spent().saturating_sub(present_start),
++        );
++    }
+     let hypothetical_id = present
+         .hypothetical_id()
+         .ok_or(PlantFailure::InvalidRequest)?;
+@@ -290,6 +315,7 @@ fn plan_timed_plant(
+         mode,
+         limits: request.limits,
+     };
++    let route_start = work.spent();
+     let route = if let Some(refuge) = refuge {
+         plan_route_to_refuge(
+             observation,
+@@ -310,7 +336,15 @@ fn plan_timed_plant(
+             None,
+             work,
+         )
+-    }?;
++    };
++    if parts.tick == Tick(309) && parts.recipient == crate::game::SeatId::Two {
++        eprintln!(
++            "MAP11_PLANT_COST route_spent={} result={:?}",
++            work.spent().saturating_sub(route_start),
++            route.as_ref().map(|_| ()).map_err(Clone::clone),
++        );
++    }
++    let route = route?;
+     Ok(PlantCertificate::new(
+         route,
+         placement,
+diff --git a/core/src/cpu/survival/lair_planner.rs b/core/src/cpu/survival/lair_planner.rs
+index e036a0f8..bdae8927 100644
+--- a/core/src/cpu/survival/lair_planner.rs
++++ b/core/src/cpu/survival/lair_planner.rs
+@@ -116,9 +116,16 @@ pub(super) fn plan_lairs_inner(
+             avoid_pits,
+         )?
+     };
++    let forecast_start = work.spent();
+     let Ok(hazards) = forecast(observation, history, None, ForecastLimits::default(), work) else {
+         return Ok(stop());
+     };
++    crate::cpu::forecast::capture_map11_lair_absent(
++        observation,
++        history,
++        &hazards,
++        work.spent().saturating_sub(forecast_start),
++    );
+     let Some(end) = parts.tick.0.checked_add(MAX_PLAN_AGE_TICKS + 2) else {
+         return Ok(stop());
+     };
+diff --git a/core/src/cpu/survival/reactive_plant.rs b/core/src/cpu/survival/reactive_plant.rs
+index 20d036e3..943d8b20 100644
+--- a/core/src/cpu/survival/reactive_plant.rs
++++ b/core/src/cpu/survival/reactive_plant.rs
+@@ -109,6 +109,7 @@ pub(super) fn plan_hard_reactive_with_modes(
+ ) -> Result<LairSurvivalPlan, PolicyError> {
+     let map11_probe =
+         observation.parts().tick == Tick(309) && observation.parts().recipient == SeatId::Two;
++    crate::cpu::forecast::begin_map11_absent_reuse(observation);
+     if origin.is_some() {
+         return fallback(
+             observation,
+@@ -276,6 +277,7 @@ pub(super) fn plan_hard_reactive_with_modes(
+             "MAP11_REACTIVE_BRANCH target={target:?} movements={movements:?} total={total} reserve={reserve}"
+         );
+     }
++    crate::cpu::forecast::arm_map11_absent_reuse(observation);
+     if map11_probe && MAP11_FULL_WEST_PROBE.load(Ordering::SeqCst) {
+         let movement = movements[0];
+         let mut child = WorkBudget::new(total);
+@@ -295,15 +297,18 @@ pub(super) fn plan_hard_reactive_with_modes(
+             planned.is_some(),
+         );
+         if work.try_take(child.spent()).is_err() {
++            crate::cpu::forecast::clear_map11_absent_reuse();
+             return Ok(fallback);
+         }
+         if let Some((survival, contact)) = planned {
++            crate::cpu::forecast::clear_map11_absent_reuse();
+             *rng = success_rng;
+             return Ok(LairSurvivalPlan {
+                 survival,
+                 contact: Some(contact),
+             });
+         }
++        crate::cpu::forecast::clear_map11_absent_reuse();
+         return Ok(fallback);
+     }
+     for (index, movement) in movements.into_iter().enumerate() {
+@@ -441,6 +446,7 @@ fn certify_candidate(
+         }
+     };
+     let placement = *plant.placement();
++    let purpose_start = work.spent();
+     let purpose = ReactivePlantPurpose::select(
+         observation,
+         purpose_context,
+@@ -457,6 +463,13 @@ fn certify_candidate(
+         }
+         return None;
+     };
++    if map11_probe {
++        eprintln!(
++            "MAP11_REACTIVE_CANDIDATE movement={movement:?} purpose_spent={}",
++            work.spent().saturating_sub(purpose_start),
++        );
++    }
++    let contact_start = work.spent();
+     let contact = crate::cpu::MobContactLease::certify_route(observation, plant.route(), work);
+     let contact = match contact {
+         Ok(contact) => contact,
+@@ -470,6 +483,12 @@ fn certify_candidate(
+             return None;
+         }
+     };
++    if map11_probe {
++        eprintln!(
++            "MAP11_REACTIVE_CANDIDATE movement={movement:?} contact_spent={}",
++            work.spent().saturating_sub(contact_start),
++        );
++    }
+     let certificate =
+         ReactivePlantCertificate::new(plant, assumptions.with_contact(contact.clone()), purpose)?;
+     let mut next_memory = fallback.control.next_memory;
+diff --git a/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs b/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
+index 77744479..0075e27b 100644
+--- a/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
++++ b/server/src/game/rooms/roster_owner/hard74_map11_opening_tests.rs
+@@ -2,7 +2,7 @@ use std::cell::RefCell;
+
+ use grenadiers_core::{
+     cpu::{ManualIntent, ObservedActor, policy::StrategicIntent},
+-    game::{SeatId, Tick},
++    game::{CellId, EntityId, SeatId, StepEventKind, StepReport, Tick},
+     room::BoardSize,
+ };
+
+@@ -24,6 +24,7 @@ enum Arm {
+     BombRetreat,
+     Recovery,
+     FullWest,
++    ReuseWest,
+ }
+
+ #[allow(dead_code)]
+@@ -50,6 +51,7 @@ struct Active {
+     fresh_basis: Option<BasisEvidence>,
+     recovery_plant: Option<BasisEvidence>,
+     recovery_stop_authorized: bool,
++    physical: Vec<String>,
+     early: Vec<String>,
+ }
+
+@@ -57,6 +59,35 @@ thread_local! {
+     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+ }
+
++pub(super) fn observe_physical(report: &StepReport) {
++    ACTIVE.with(|active| {
++        let mut active = active.borrow_mut();
++        let Some(active) = active
++            .as_mut()
++            .filter(|active| active.arm == Arm::ReuseWest)
++        else {
++            return;
++        };
++        for event in &report.events {
++            if matches!(
++                event.kind,
++                StepEventKind::BombPlaced(bomb) | StepEventKind::BombDetonated(bomb)
++                    if bomb.owner == EntityId(2)
++            ) || matches!(
++                event.kind,
++                StepEventKind::ActorEliminated {
++                    id: EntityId(2),
++                    ..
++                }
++            ) {
++                active
++                    .physical
++                    .push(format!("{:?} {:?}", event.tick, event.kind));
++            }
++        }
++    });
++}
++
+ pub(super) fn pump(planner: &CpuPlanner) -> PumpReport {
+     if ACTIVE.with(|active| active.borrow().is_some()) {
+         planner.pump_for_test_witnessing(usize::MAX, observe_plan)
+@@ -97,7 +128,9 @@ fn observe_plan(witness: PlannedResultWitness<'_>) {
+         {
+             state.actual_plant = Some(snapshot("actual-plant", &witness));
+         }
+-        if matches!(state.arm, Arm::Recovery | Arm::FullWest) && parts.tick >= Tick(309) {
++        if matches!(state.arm, Arm::Recovery | Arm::FullWest | Arm::ReuseWest)
++            && parts.tick >= Tick(309)
++        {
+             if state.fresh_basis.is_none() {
+                 state.fresh_basis = Some(snapshot("fresh-basis-after-stop", &witness));
+             }
+@@ -170,6 +203,7 @@ fn run_arm(
+                     fresh_basis: None,
+                     recovery_plant: None,
+                     recovery_stop_authorized: false,
++                    physical: Vec::new(),
+                     early: Vec::new(),
+                 })
+                 .is_none()
+@@ -187,7 +221,7 @@ fn run_arm(
+ pub(super) fn authorize_recovery_stop(driver: &mut super::driver::Driver) -> Result<(), String> {
+     let should_authorize = ACTIVE.with(|active| {
+         active.borrow().as_ref().is_some_and(|active| {
+-            matches!(active.arm, Arm::Recovery | Arm::FullWest)
++            matches!(active.arm, Arm::Recovery | Arm::FullWest | Arm::ReuseWest)
+                 && !active.recovery_stop_authorized
+                 && driver.runtime.lifecycle().tick() == Tick(307)
+         })
+@@ -294,6 +328,7 @@ fn hard74_map11_replans_after_an_owner_confirmed_stop() {
+                     fresh_basis: None,
+                     recovery_plant: None,
+                     recovery_stop_authorized: false,
++                    physical: Vec::new(),
+                     early: Vec::new(),
+                 })
+                 .is_none()
+@@ -362,6 +397,7 @@ fn hard74_map11_reproves_west_with_the_shared_remaining_allowance() {
+                     fresh_basis: None,
+                     recovery_plant: None,
+                     recovery_stop_authorized: false,
++                    physical: Vec::new(),
+                     early: Vec::new(),
+                 })
+                 .is_none()
+@@ -407,3 +443,121 @@ fn hard74_map11_reproves_west_with_the_shared_remaining_allowance() {
+         control.measurement.deterministic, candidate.measurement.deterministic,
+     );
+ }
++
++#[test]
++fn hard74_map11_reuses_the_paid_absent_forecast_for_full_west() {
++    let case = case(11, 113, 71, ReferenceScript::BombRetreat);
++    let (control, expected) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 absent-reuse control")
++    });
++    ACTIVE.with(|active| {
++        assert!(
++            active
++                .borrow_mut()
++                .replace(Active {
++                    arm: Arm::ReuseWest,
++                    opening: None,
++                    actual_plant: None,
++                    fresh_basis: None,
++                    recovery_plant: None,
++                    recovery_stop_authorized: false,
++                    physical: Vec::new(),
++                    early: Vec::new(),
++                })
++                .is_none()
++        );
++    });
++    assert!(!grenadiers_core::cpu::survival::set_map11_full_west_probe(
++        true
++    ));
++    assert!(!grenadiers_core::cpu::forecast::set_map11_absent_reuse_probe(true));
++    let (candidate, actual) = capture(|| {
++        run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::FifteenByThirteen)
++            .expect("Replay47 Map 11 absent-reuse candidate")
++    });
++    assert!(grenadiers_core::cpu::forecast::set_map11_absent_reuse_probe(false));
++    assert!(grenadiers_core::cpu::survival::set_map11_full_west_probe(
++        false
++    ));
++    let audit = ACTIVE.with(|active| active.borrow_mut().take().expect("active reuse audit"));
++
++    assert_round(&control, 74);
++    assert_round(&candidate, 74);
++    assert!(audit.recovery_stop_authorized);
++    let common = expected
++        .iter()
++        .zip(&actual)
++        .take_while(|(old, new)| old == new)
++        .count();
++    assert!(matches!(
++        actual.get(common),
++        Some((
++            Tick(307),
++            EvaluationOperation::CpuAction {
++                seat: SeatId::Two,
++                action: RosterAction::Movement(None),
++                ..
++            }
++        ))
++    ));
++    assert!(audit.fresh_basis.is_some());
++    assert!(candidate.measurement.deterministic.shadow_exact);
++    assert!(candidate.measurement.deterministic.replay_exact);
++    assert!(candidate.measurement.deterministic.terminal);
++    eprintln!(
++        "MAP11_REUSE_ACTIONS={:#?}",
++        actual
++            .iter()
++            .filter(|(tick, operation)| {
++                *tick >= Tick(307)
++                    && *tick <= Tick(320)
++                    && matches!(
++                        operation,
++                        EvaluationOperation::CpuAction {
++                            seat: SeatId::Two,
++                            ..
++                        }
++                    )
++            })
++            .collect::<Vec<_>>()
++    );
++    let final_public = candidate
++        .final_inspection
++        .simulation
++        .as_ref()
++        .map(|simulation| simulation.state.public_view());
++    eprintln!(
++        "MAP11_REUSE_PHYSICAL target_11_2_remaining={} final_owner2_bombs={:?} events={:#?}",
++        final_public
++            .as_ref()
++            .is_some_and(|state| state.arena.blocks.contains(&CellId::new(11, 2))),
++        final_public.as_ref().map(|state| state
++            .bombs
++            .iter()
++            .filter(|bomb| bomb.owner == EntityId(2))
++            .collect::<Vec<_>>()),
++        candidate
++            .final_inspection
++            .reports
++            .iter()
++            .flat_map(|report| &report.events)
++            .filter(|event| matches!(
++                event.kind,
++                StepEventKind::BombPlaced(bomb) | StepEventKind::BombDetonated(bomb)
++                    if bomb.owner == EntityId(2)
++            ) || matches!(
++                event.kind,
++                StepEventKind::ActorEliminated {
++                    id: EntityId(2),
++                    ..
++                }
++            ))
++            .map(|event| (event.tick, &event.kind))
++            .collect::<Vec<_>>(),
++    );
++    eprintln!(
++        "GRENADIERS_HARD74_MAP11_REUSE_WEST={audit:#?}\nCONTROL={:#?}\nCANDIDATE={:#?}",
++        control.measurement.deterministic, candidate.measurement.deterministic,
++    );
++}
+diff --git a/server/src/game/rooms/roster_owner/live_cpu_evaluation_metrics.rs b/server/src/game/rooms/roster_owner/live_cpu_evaluation_metrics.rs
+index c032aa25..f2058088 100644
+--- a/server/src/game/rooms/roster_owner/live_cpu_evaluation_metrics.rs
++++ b/server/src/game/rooms/roster_owner/live_cpu_evaluation_metrics.rs
+@@ -48,6 +48,7 @@ impl MetricsCollector {
+         cpus: &[CpuController],
+         world: WorldId,
+     ) {
++        super::hard74_map11_opening_tests::observe_physical(report);
+         self.minimum_blocks = self
+             .minimum_blocks
+             .min(state.world().arena().blocks().len());

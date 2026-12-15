@@ -1,0 +1,200 @@
+--- a/core/src/cpu/experimental/lair_lateral_witness.rs
++++ b/core/src/cpu/experimental/lair_lateral_witness.rs
+@@ -62,7 +62,7 @@
+     steps: &[LairMovementWitnessStep],
+     operation: impl FnOnce() -> T,
+ ) -> (T, LairLateralWitness) {
+-    assert!((1..=3).contains(&steps.len()));
++    assert!((1..=4).contains(&steps.len()));
+     assert!(steps.iter().all(|step| {
+         (1..=12).contains(&step.hold)
+             && step
+--- a/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
++++ b/server/src/game/rooms/roster_owner/current_mob_map23_continuation_tests.rs
+@@ -182,6 +182,47 @@
+     }
+ }
+ 
++#[test]
++#[ignore = "opt-in authorized Map23 first post-exit renewal screen"]
++fn selected_current_mob_map23_post_exit_renewal_screen() {
++    let baseline_steps = [
++        step(927, 942, Direction::East),
++        step(957, 1_005, Direction::South),
++        step(1_029, 1_029, Direction::East),
++    ];
++    let (baseline, baseline_trace, baseline_witness) =
++        candidate_evidence("post-exit-baseline", &baseline_steps);
++    assert_common(&baseline);
++    emit(&baseline, &baseline_trace, Some(baseline_witness));
++    for (direction, hold, label) in [
++        (Direction::East, 1, "post-exit-east1-at-1053"),
++        (Direction::East, 3, "post-exit-east3-at-1053"),
++        (Direction::East, 6, "post-exit-east6-at-1053"),
++        (Direction::East, 9, "post-exit-east9-at-1053"),
++        (Direction::East, 12, "post-exit-east12-at-1053"),
++        (Direction::North, 1, "post-exit-north1-at-1053"),
++        (Direction::North, 3, "post-exit-north3-at-1053"),
++        (Direction::North, 6, "post-exit-north6-at-1053"),
++        (Direction::North, 9, "post-exit-north9-at-1053"),
++        (Direction::North, 12, "post-exit-north12-at-1053"),
++    ] {
++        let steps = [
++            step(927, 942, Direction::East),
++            step(957, 1_005, Direction::South),
++            step(1_029, 1_029, Direction::East),
++            step_hold(1_053, direction, hold),
++        ];
++        if label == "post-exit-east9-at-1053" {
++            let (evidence, trace, witness) = candidate_evidence(label, &steps);
++            assert_common(&evidence);
++            assert_post_exit_east9(&baseline_trace, &evidence, &trace, &witness);
++            emit(&evidence, &trace, Some(witness));
++        } else {
++            run_candidate(label, &steps);
++        }
++    }
++}
++
+ fn step(first: u64, last: u64, direction: Direction) -> LairMovementWitnessStep {
+     LairMovementWitnessStep {
+         first: Tick(first),
+@@ -191,6 +232,15 @@
+     }
+ }
+ 
++fn step_hold(tick: u64, direction: Direction, hold: u8) -> LairMovementWitnessStep {
++    LairMovementWitnessStep {
++        first: Tick(tick),
++        last: Tick(tick),
++        direction,
++        hold,
++    }
++}
++
+ fn run_control() {
+     let (evidence, trace) = capture("control", || run(case(), FULL_ROUND_CAP));
+     let evidence = evidence.expect("fixed native control");
+@@ -210,12 +260,120 @@
+ }
+ 
+ fn run_candidate(label: &'static str, steps: &[LairMovementWitnessStep]) {
++    let (evidence, trace, witness) = candidate_evidence(label, steps);
++    assert_common(&evidence);
++    emit(&evidence, &trace, Some(witness));
++}
++
++fn candidate_evidence(
++    label: &'static str,
++    steps: &[LairMovementWitnessStep],
++) -> (EpisodeEvidence, Trace, LairLateralWitness) {
+     let ((evidence, witness), trace) = capture(label, || {
+         with_lair_movement_witness(SeatId::Four, steps, || run(case(), FULL_ROUND_CAP))
+     });
+     let evidence = evidence.expect("fixed native candidate");
+-    assert_common(&evidence);
+-    emit(&evidence, &trace, Some(witness));
++    (evidence, trace, witness)
++}
++
++fn assert_post_exit_east9(
++    baseline: &Trace,
++    evidence: &EpisodeEvidence,
++    trace: &Trace,
++    witness: &LairLateralWitness,
++) {
++    assert!(witness.attempted.contains(&Tick(1_053)));
++    assert!(witness.certified.contains(&Tick(1_053)));
++    let before = |actions: &[Value]| {
++        actions
++            .iter()
++            .filter(|action| action["preOperationLifecycleTick"].as_u64() < Some(1_053))
++            .cloned()
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(before(&baseline.actions), before(&trace.actions));
++    let action_at = |actions: &[Value], tick| {
++        actions
++            .iter()
++            .find(|action| action["preOperationLifecycleTick"] == tick)
++            .and_then(|action| action["action"].as_str().map(str::to_owned))
++    };
++    assert_eq!(
++        action_at(&baseline.actions, 1_053),
++        Some("Movement(Some(West))".to_owned())
++    );
++    assert_eq!(
++        action_at(&trace.actions, 1_053),
++        Some("Movement(Some(East))".to_owned())
++    );
++    assert_eq!(
++        action_at(&trace.actions, 1_062),
++        Some("Movement(None)".to_owned())
++    );
++
++    let step_at = |tick| {
++        trace
++            .steps
++            .iter()
++            .find(|step| step["tick"] == tick)
++            .expect("captured native step")
++    };
++    assert_eq!(
++        step_at(1_053)["focal"]["position"],
++        json!({"cell": [12, 11], "x": 12_543, "y": 11_776})
++    );
++    assert_eq!(
++        step_at(1_062)["focal"]["position"],
++        json!({"cell": [12, 11], "x": 13_003, "y": 11_776})
++    );
++    assert_eq!(
++        step_at(1_062)["activeMovementReceipt"]["admissionTick"],
++        1_053
++    );
++    assert_eq!(
++        step_at(1_062)["activeMovementReceipt"]["movement"],
++        "Direction(East)"
++    );
++    assert_eq!(
++        step_at(1_063)["activeMovementReceipt"]["admissionTick"],
++        1_062
++    );
++    assert_eq!(step_at(1_063)["activeMovementReceipt"]["movement"], "Stop");
++    assert_eq!(
++        step_at(1_083)["focal"]["position"],
++        json!({"cell": [12, 11], "x": 13_003, "y": 11_776})
++    );
++    assert_eq!(
++        action_at(&trace.actions, 1_083),
++        Some("Movement(Some(West))".to_owned())
++    );
++    assert_eq!(
++        step_at(1_084)["focal"]["position"],
++        json!({"cell": [12, 11], "x": 12_952, "y": 11_776})
++    );
++    assert_eq!(
++        step_at(1_084)["activeMovementReceipt"]["admissionTick"],
++        1_083
++    );
++    assert_eq!(
++        step_at(1_084)["activeMovementReceipt"]["movement"],
++        "Direction(West)"
++    );
++
++    let terminal = trace.terminals.last().expect("Seat Four terminal");
++    assert_eq!(terminal["tick"], 1_145);
++    assert_eq!(terminal["sourceClassification"], "exactMobFootprintOverlap");
++    assert_eq!(
++        terminal["actor"]["position"],
++        json!({"cell": [12, 11], "x": 12_543, "y": 11_776})
++    );
++    assert_eq!(evidence.measurement.deterministic.running_updates, 965);
++    assert_eq!(
++        evidence.measurement.deterministic.round_result.as_deref(),
++        Some("Winner(Three)")
++    );
++    assert!(evidence.measurement.deterministic.shadow_exact);
++    assert!(evidence.measurement.deterministic.replay_exact);
+ }
+ 
+ fn case() -> EvaluationCase {

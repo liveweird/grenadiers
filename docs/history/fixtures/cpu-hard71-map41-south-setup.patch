@@ -1,0 +1,367 @@
+--- a/core/src/cpu/experimental/map67_east_setup.rs
++++ b/core/src/cpu/experimental/map67_east_setup.rs
+@@ -31,0 +32 @@
++    direction: Direction,
+@@ -52,0 +54,10 @@
++    with_directional_setup(seat, basis, Direction::East, maximum_hold, operation)
++}
++
++pub fn with_directional_setup<T>(
++    seat: SeatId,
++    basis: Tick,
++    direction: Direction,
++    maximum_hold: u8,
++    operation: impl FnOnce() -> T,
++) -> (T, Map67EastSetupWitness) {
+@@ -53,0 +65 @@
++    assert!(matches!(direction, Direction::East | Direction::South));
+@@ -61,0 +74 @@
++                        direction,
+@@ -77 +90 @@
+-pub(crate) fn try_map67_east_setup(
++pub(crate) fn try_directional_setup(
+@@ -138 +151 @@
+-            movement: MovementIntent::Direction(Direction::East),
++            movement: MovementIntent::Direction(trial.direction),
+@@ -148 +161,4 @@
+-        let (lease, contact) = match certify_lair_pulse(observation, &hazards, request, work) {
++        let (pulse, trace) = crate::cpu::routing::route_hints_trace::capture(|| {
++            certify_lair_pulse(observation, &hazards, request, work)
++        });
++        let (lease, contact) = match pulse {
+@@ -151 +167,6 @@
+-                record(hold, &format!("pulse {failure:?}"), before, work.spent());
++                let result = if trial.direction == Direction::South {
++                    format!("pulse {failure:?} {trace:?}")
++                } else {
++                    format!("pulse {failure:?}")
++                };
++                record(hold, &result, before, work.spent());
+@@ -165 +186 @@
+-        if !visible_rivals_allow_bounds(observation, actor, endpoint) {
++        if !visible_rivals_allow_bounds(observation, trial.direction, actor, endpoint) {
+@@ -169,2 +190,2 @@
+-        if endpoint.min().x <= actor.x {
+-            record(hold, "no East progress", before, work.spent());
++        if displacement(trial.direction, actor, endpoint.min()).unwrap_or_default() <= 0 {
++            record(hold, "no directional progress", before, work.spent());
+@@ -174 +195 @@
+-        plan.survival.control.intent.movement = MovementIntent::Direction(Direction::East);
++        plan.survival.control.intent.movement = MovementIntent::Direction(trial.direction);
+@@ -186,0 +208 @@
++    direction: Direction,
+@@ -192,6 +214,19 @@
+-        .all(|end| visible_rivals_allow_segment(observation, start, end))
+-}
+-
+-fn visible_rivals_allow_segment(observation: &Observation, start: Position, end: Position) -> bool {
+-    let requested = end.x - start.x;
+-    if requested < 0 || end.y != start.y {
++        .all(|end| visible_rivals_allow_segment(observation, direction, start, end))
++}
++
++fn displacement(direction: Direction, start: Position, end: Position) -> Option<i32> {
++    match direction {
++        Direction::East if start.y == end.y => Some(end.x - start.x),
++        Direction::South if start.x == end.x => Some(end.y - start.y),
++        _ => None,
++    }
++}
++
++fn visible_rivals_allow_segment(
++    observation: &Observation,
++    direction: Direction,
++    start: Position,
++    end: Position,
++) -> bool {
++    let Some(requested) = displacement(direction, start, end).filter(|distance| *distance >= 0)
++    else {
+@@ -199 +234 @@
+-    }
++    };
+@@ -219 +254 @@
+-        Direction::East,
++        direction,
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -42,2 +42,4 @@
+-pub(crate) use map67_east_setup::try_map67_east_setup;
+-pub use map67_east_setup::{Map67EastSetupAttempt, Map67EastSetupWitness, with_map67_east_setup};
++pub(crate) use map67_east_setup::try_directional_setup;
++pub use map67_east_setup::{
++    Map67EastSetupAttempt, Map67EastSetupWitness, with_directional_setup, with_map67_east_setup,
++};
+--- a/core/src/cpu/routing/pulse.rs
++++ b/core/src/cpu/routing/pulse.rs
+@@ -56 +56,3 @@
+-    let envelope = contact_envelope(observation, request, work)?;
++    let envelope = pulse_check(contact_envelope(observation, request, work), || {
++        "build contact envelope or evaluate Teleporter threat".into()
++    })?;
+@@ -69,0 +72,11 @@
++}
++
++fn pulse_check<T>(
++    result: Result<T, RouteFailure>,
++    _stage: impl FnOnce() -> String,
++) -> Result<T, RouteFailure> {
++    #[cfg(feature = "cpu-experiments")]
++    if let Err(failure) = result.as_ref() {
++        super::route_hints_trace::note(|| format!("{}: {failure:?}", _stage()));
++    }
++    result
+@@ -138,9 +151,12 @@
+-    certify_wait_before_start(
+-        &context,
+-        forecast,
+-        request,
+-        origin,
+-        pickup_safety != PickupSafety::Reject,
+-        contact.is_some(),
+-        work,
+-        &mut assumptions,
++    pulse_check(
++        certify_wait_before_start(
++            &context,
++            forecast,
++            request,
++            origin,
++            pickup_safety != PickupSafety::Reject,
++            contact.is_some(),
++            work,
++            &mut assumptions,
++        ),
++        || "pre-start stationary hazard or Teleporter".into(),
+@@ -162,0 +179,2 @@
++            #[cfg(feature = "cpu-experiments")]
++            super::route_hints_trace::note(|| format!("pre-start mob contact by {last_start:?}"));
+@@ -174 +192,4 @@
+-            pits.advance(tick, segments[0].start(), &segments, work)?;
++            pulse_check(
++                pits.advance(tick, segments[0].start(), &segments, work),
++                || format!("pre-start spike hazard at {tick:?} for {segments:?}"),
++            )?;
+@@ -210 +231,4 @@
+-            pits.advance(tick, segments[0].start(), &segments, work)?;
++            pulse_check(
++                pits.advance(tick, segments[0].start(), &segments, work),
++                || format!("movement spike hazard at {tick:?} for {segments:?}"),
++            )?;
+@@ -213 +237,4 @@
+-                guard_teleporter_collection(observation, one_tick(tick)?, &segments, work)?;
++                pulse_check(
++                    guard_teleporter_collection(observation, one_tick(tick)?, &segments, work),
++                    || format!("movement Teleporter hazard at {tick:?} for {segments:?}"),
++                )?;
+@@ -228,0 +256,4 @@
++                #[cfg(feature = "cpu-experiments")]
++                super::route_hints_trace::note(|| {
++                    format!("moving mob contact at {tick:?} for {segments:?}")
++                });
+@@ -234,7 +265,10 @@
+-            assumptions.extend(super::safety::check_segments_with_grace(
+-                forecast,
+-                &segments,
+-                one_tick(tick)?,
+-                request.mode,
+-                origin.filter(|_| origin_active).map(|value| value.cell),
+-                None,
++            assumptions.extend(pulse_check(
++                super::safety::check_segments_with_grace(
++                    forecast,
++                    &segments,
++                    one_tick(tick)?,
++                    request.mode,
++                    origin.filter(|_| origin_active).map(|value| value.cell),
++                    None,
++                ),
++                || format!("movement forecast at {tick:?} for {segments:?}"),
+@@ -256,14 +290,17 @@
+-    certify_stopped_suffix(
+-        &context,
+-        forecast,
+-        request,
+-        origin,
+-        &scenarios,
+-        &pit_scenarios,
+-        SuffixEvidence {
+-            work,
+-            storm_deadlines: &mut storm_deadlines,
+-            spike_pit_guards: &mut spike_pit_guards,
+-            assumptions: &mut assumptions,
+-            guard_teleport: contact.is_some(),
+-        },
++    pulse_check(
++        certify_stopped_suffix(
++            &context,
++            forecast,
++            request,
++            origin,
++            &scenarios,
++            &pit_scenarios,
++            SuffixEvidence {
++                work,
++                storm_deadlines: &mut storm_deadlines,
++                spike_pit_guards: &mut spike_pit_guards,
++                assumptions: &mut assumptions,
++                guard_teleport: contact.is_some(),
++            },
++        ),
++        || "stopped suffix hazard or Teleporter".into(),
+@@ -282,0 +320,7 @@
++                #[cfg(feature = "cpu-experiments")]
++                super::route_hints_trace::note(|| {
++                    format!(
++                        "stopped mob contact by {last_safe_update:?} at {:?}",
++                        motion.position
++                    )
++                });
+--- a/core/src/cpu/survival/reactive_plant_policy.rs
++++ b/core/src/cpu/survival/reactive_plant_policy.rs
+@@ -128 +128 @@
+-        let plan = crate::cpu::experimental::try_map67_east_setup(
++        let plan = crate::cpu::experimental::try_directional_setup(
+--- a/server/src/game/rooms/roster_owner/map67_east_setup_tests.rs
++++ b/server/src/game/rooms/roster_owner/map67_east_setup_tests.rs
+@@ -7 +7,2 @@
+-            audit_east_first_refuges, audit_hard71_mob_defense_plant, with_map67_east_setup,
++            audit_east_first_refuges, audit_hard71_mob_defense_plant, with_directional_setup,
++            with_map67_east_setup,
+@@ -28,2 +28,0 @@
+-const TRACE_TICKS: std::ops::RangeInclusive<u64> = 800..=850;
+-
+@@ -31,0 +31 @@
++    basis: Tick,
+@@ -33,0 +34 @@
++    operation_stream: Vec<(Tick, EvaluationOperation)>,
+@@ -35,0 +37,6 @@
++}
++
++impl Active {
++    fn traces_tick(&self, tick: Tick) -> bool {
++        (self.basis.0 - 7..=self.basis.0 + 43).contains(&tick.0)
++    }
+@@ -54,15 +61,13 @@
+-    let value = match operation {
+-        EvaluationOperation::CpuAction {
+-            seat: SeatId::Two,
+-            action,
+-            ..
+-        } if TRACE_TICKS.contains(&tick.0) => Some(json!({
+-            "tick": tick.0,
+-            "action": format!("{action:?}"),
+-        })),
+-        _ => None,
+-    };
+-    if let Some(value) = value {
+-        ACTIVE.with(|active| {
+-            if let Some(active) = active.borrow_mut().as_mut() {
+-                active.operations.push(value);
++    ACTIVE.with(|active| {
++        if let Some(active) = active.borrow_mut().as_mut() {
++            active.operation_stream.push((tick, operation));
++            if let EvaluationOperation::CpuAction {
++                seat: SeatId::Two,
++                action,
++                ..
++            } = operation
++                && active.traces_tick(tick)
++            {
++                active
++                    .operations
++                    .push(json!({"tick": tick.0, "action": format!("{action:?}")}));
+@@ -70,2 +75,2 @@
+-        });
+-    }
++        }
++    });
+@@ -76,3 +80,0 @@
+-    if !TRACE_TICKS.contains(&tick.0) {
+-        return;
+-    }
+@@ -81 +83 @@
+-        let Some(active) = active.as_mut() else {
++        let Some(active) = active.as_mut().filter(|active| active.traces_tick(tick)) else {
+@@ -110 +112 @@
+-    if parts.recipient != SeatId::Two || !(807..=840).contains(&parts.tick.0) {
++    if parts.recipient != SeatId::Two {
+@@ -116,0 +119,3 @@
++        if !(active.basis.0..=active.basis.0 + 33).contains(&parts.tick.0) {
++            return;
++        }
+@@ -135 +140 @@
+-        if parts.tick.0 >= 819 && active.fresh_diagnostic.is_none() {
++        if active.basis == Tick(807) && parts.tick.0 >= 819 && active.fresh_diagnostic.is_none() {
+@@ -184,2 +189,2 @@
+-    let (control, control_trace) = capture(false, || run_v71(case(), FULL_ROUND_CAP));
+-    let ((candidate, setup), candidate_trace) = capture(true, || {
++    let (control, control_trace) = capture(false, Tick(807), || run_v71(case(), FULL_ROUND_CAP));
++    let ((candidate, setup), candidate_trace) = capture(true, Tick(807), || {
+@@ -212,0 +218,60 @@
++#[test]
++#[ignore = "reporting-only genuine Hard71 Map41 South setup"]
++fn selected_hard71_map41_south_setup() {
++    for basis in [Tick(795), Tick(831), Tick(837)] {
++        run_map41_south_setup(basis);
++    }
++}
++
++fn run_map41_south_setup(basis: Tick) {
++    let case = EvaluationCase {
++        label: "hard71-map41-south-setup",
++        arena_seed: 41,
++        ..case()
++    };
++    let (control, control_trace) = capture(true, basis, || run_v71(case, FULL_ROUND_CAP));
++    let ((candidate, setup), candidate_trace) = capture(true, basis, || {
++        with_directional_setup(SeatId::Two, basis, Direction::South, 12, || {
++            run_v71(case, FULL_ROUND_CAP)
++        })
++    });
++    let control = control.expect("fixed Replay44 control");
++    let candidate = candidate.expect("fixed Replay44 candidate");
++    assert_common(&control);
++    assert_common(&candidate);
++    assert_eq!(
++        setup.basis,
++        Some(basis),
++        "expected genuine Map 41 worker basis"
++    );
++    let accepted_operations_exact =
++        control_trace.operation_stream == candidate_trace.operation_stream;
++    if matches!(basis.0, 831 | 837) {
++        assert!(accepted_operations_exact);
++        assert_eq!(
++            control.final_inspection.simulation,
++            candidate.final_inspection.simulation
++        );
++        assert_eq!(
++            control.final_inspection.reports,
++            candidate.final_inspection.reports
++        );
++    }
++    println!(
++        "GRENADIERS_CPU_HARD71_MAP41_SOUTH_SETUP={}",
++        json!({
++            "setupBasis": basis.0,
++            "setupProof": format!("{setup:?}"),
++            "control": control.measurement.deterministic,
++            "candidate": candidate.measurement.deterministic,
++            "controlTrace": trace_value(control_trace),
++            "candidateTrace": trace_value(candidate_trace),
++            "acceptedOperationsExact": accepted_operations_exact,
++            "finalSimulationExact": control.final_inspection.simulation
++                == candidate.final_inspection.simulation,
++            "roundReportsExact": control.final_inspection.reports
++                == candidate.final_inspection.reports,
++        })
++    );
++}
++
+@@ -224 +289 @@
+-fn capture<T>(inspect: bool, operation: impl FnOnce() -> T) -> (T, Active) {
++fn capture<T>(inspect: bool, basis: Tick, operation: impl FnOnce() -> T) -> (T, Active) {
+@@ -230,0 +296 @@
++                    basis,
+@@ -232,0 +299 @@
++                    operation_stream: Vec::new(),

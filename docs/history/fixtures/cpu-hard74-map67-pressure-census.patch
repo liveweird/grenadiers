@@ -308,7 +308,7 @@ index 8c030023..3aa1f366 100644
  pub use manual_execution::ExecutionCertificate;
  pub use origin::PlantEscapeOrigin;
 diff --git a/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs b/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs
-index f29f06d4..94c05e9e 100644
+index f29f06d4..51eab9f0 100644
 --- a/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs
 +++ b/server/src/game/rooms/roster_owner/hard74_map67_pressure_tests.rs
 @@ -4,7 +4,10 @@ use grenadiers_core::{
@@ -355,7 +355,7 @@ index f29f06d4..94c05e9e 100644
      tick: Tick,
      settled_stop_tick: Tick,
      actor: String,
-@@ -35,21 +51,25 @@ struct BasisEvidence {
+@@ -35,21 +51,44 @@ struct BasisEvidence {
      bombs: String,
      incoming: Option<StrategicIntent>,
      outgoing: Option<StrategicIntent>,
@@ -370,6 +370,24 @@ index f29f06d4..94c05e9e 100644
 -    diagnostic: Option<HardPlantDiagnostic>,
 +    reconstructed_prefix: u32,
 +    diagnostic: HardPlantDiagnostic,
++}
++
++#[derive(Debug)]
++struct SelectedOverlapEvidence {
++    tick: Tick,
++    actor: String,
++    target: String,
++    capacity_free: bool,
++    incoming: Option<StrategicIntent>,
++    outgoing: Option<StrategicIntent>,
++    movement: grenadiers_core::cpu::MovementIntent,
++    hold_ticks: u8,
++    lease: bool,
++    execution: Option<ManualIntent>,
++    contact: bool,
++    worker_work: u32,
++    bombs: String,
++    mobs: String,
  }
 
  #[derive(Debug, Default)]
@@ -386,10 +404,11 @@ index f29f06d4..94c05e9e 100644
 +    captured_rival_windows: u8,
 +    last_rival_tick: Option<Tick>,
 +    credible_stopped_ticks: Vec<Tick>,
++    selected_overlaps: Vec<SelectedOverlapEvidence>,
  }
 
  thread_local! {
-@@ -75,67 +95,70 @@ fn observe_plan(witness: PlannedResultWitness<'_>) {
+@@ -75,72 +114,135 @@ fn observe_plan(witness: PlannedResultWitness<'_>) {
      if parts.recipient != SeatId::Four {
          return;
      }
@@ -437,7 +456,23 @@ index f29f06d4..94c05e9e 100644
 -        let state = active.as_mut().expect("active Hard74 pressure audit");
 -        if actual_plant && state.positive.is_none() {
 -            state.positive = Some(snapshot("accepted-plant-control", &witness, None, None));
--        }
++        let state = active.as_mut().expect("active Hard74 pressure census");
++        state.counts.paid += 1;
++        state.counts.capacity_free += u32::from(capacity_free);
++        state.counts.visible_live_rival += u32::from(visible_live_rival);
++        state.counts.opponent_target_intent += u32::from(opponent_target);
++        state.counts.legal_origin += u32::from(geometry.legal_origin);
++        state.counts.current_rival_overlap += u32::from(rival_overlap);
++        state.counts.current_target_overlap += u32::from(target_overlap);
++        if target_overlap {
++            state.selected_overlaps.push(selected_overlap_snapshot(
++                &witness,
++                actor,
++                capacity_free,
++                incoming,
++                outgoing,
++            ));
+         }
 -        if !actual_plant
 -            && capacity_free
 -            && opponent_target
@@ -453,14 +488,6 @@ index f29f06d4..94c05e9e 100644
 -                    Some(prefix),
 -                    Some(diagnostic),
 -                ));
-+        let state = active.as_mut().expect("active Hard74 pressure census");
-+        state.counts.paid += 1;
-+        state.counts.capacity_free += u32::from(capacity_free);
-+        state.counts.visible_live_rival += u32::from(visible_live_rival);
-+        state.counts.opponent_target_intent += u32::from(opponent_target);
-+        state.counts.legal_origin += u32::from(geometry.legal_origin);
-+        state.counts.current_rival_overlap += u32::from(rival_overlap);
-+        state.counts.current_target_overlap += u32::from(target_overlap);
 +        state.counts.current_block_overlap += u32::from(block_overlap);
 +        state.counts.current_any_overlap += u32::from(any_overlap);
 +        state.counts.actual_plant += u32::from(actual_plant);
@@ -503,7 +530,63 @@ index f29f06d4..94c05e9e 100644
              }
          }
      });
-@@ -167,11 +190,13 @@ fn audit(witness: &PlannedResultWitness<'_>) -> (u32, HardPlantDiagnostic) {
+ }
+
++fn selected_overlap_snapshot(
++    witness: &PlannedResultWitness<'_>,
++    actor: &grenadiers_core::cpu::VisibleActor,
++    capacity_free: bool,
++    incoming: Option<StrategicIntent>,
++    outgoing: Option<StrategicIntent>,
++) -> SelectedOverlapEvidence {
++    let observation = witness.basis.observation;
++    let parts = observation.parts();
++    let plan = witness.plan.expect("selected overlap has plan");
++    let target_seat = outgoing.and_then(|intent| match intent.target {
++        StrategicTarget::Opponent { seat } => Some(seat),
++        _ => None,
++    });
++    let target = parts
++        .actors
++        .iter()
++        .find(|observed| target_seat.is_some_and(|seat| observed.seat() == seat));
++    let mobs = observation
++        .respawn_lairs()
++        .map_or(&[][..], |lairs| lairs.mobs());
++    SelectedOverlapEvidence {
++        tick: parts.tick,
++        actor: format!(
++            "position={:?} heading={:?} cap={} live={} range={} weapon={:?} effects={:?}",
++            actor.position,
++            actor.heading,
++            actor.bomb_capacity,
++            actor.live_bomb_count,
++            actor.bomb_range,
++            actor.weapon,
++            actor.effects
++        ),
++        target: format!("{target:?}"),
++        capacity_free,
++        incoming,
++        outgoing,
++        movement: plan.control.intent.movement,
++        hold_ticks: plan.control.hold_ticks,
++        lease: plan.lease.is_some(),
++        execution: plan
++            .execution
++            .as_ref()
++            .and_then(|execution| execution.manual_intent()),
++        contact: witness.has_contact,
++        worker_work: witness.work_spent,
++        bombs: format!("{:?}", parts.bombs),
++        mobs: format!("{mobs:?}"),
++    }
++}
++
+ fn audit(witness: &PlannedResultWitness<'_>) -> (u32, HardPlantDiagnostic) {
+     let mut prefix = 0;
+     let mut diagnostic = None;
+@@ -167,11 +269,13 @@ fn audit(witness: &PlannedResultWitness<'_>) -> (u32, HardPlantDiagnostic) {
  }
 
  fn snapshot(
@@ -521,7 +604,7 @@ index f29f06d4..94c05e9e 100644
      let observation = witness.basis.observation;
      let parts = observation.parts();
      let actor = parts
-@@ -188,19 +213,24 @@ fn snapshot(
+@@ -188,19 +292,24 @@ fn snapshot(
      let mobs = observation
          .respawn_lairs()
          .map_or(&[][..], |lairs| lairs.mobs());
@@ -552,7 +635,7 @@ index f29f06d4..94c05e9e 100644
          actual_has_contact: witness.has_contact,
          actual_work: witness.work_spent,
          reconstructed_prefix,
-@@ -208,8 +238,24 @@ fn snapshot(
+@@ -208,8 +317,24 @@ fn snapshot(
      }
  }
 
@@ -578,7 +661,7 @@ index f29f06d4..94c05e9e 100644
      let case = case(67, 113, 71, ReferenceScript::BombRetreat);
      let (control, expected) = capture(|| {
          run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::ThirteenByEleven)
-@@ -230,7 +276,7 @@ fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
+@@ -230,7 +355,7 @@ fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
          run_v74_for_board(case, FULL_ROUND_CAP, BoardSize::ThirteenByEleven)
              .expect("Replay47 Map67 observed")
      });
@@ -587,7 +670,7 @@ index f29f06d4..94c05e9e 100644
 
      assert_round(&control, 74);
      assert_round(&observed, 74);
-@@ -255,15 +301,70 @@ fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
+@@ -255,15 +380,74 @@ fn hard74_map67_seat_four_pressure_audit_is_reporting_only() {
              ..
          } if *tick == Tick(204)
      )));
@@ -599,6 +682,7 @@ index f29f06d4..94c05e9e 100644
      assert_eq!(report.mobility[SeatId::Four.index()].cell_transitions, 22);
      assert_eq!(report.accepted_cpu_actions.bombs[2], 1);
      assert_eq!(report.events.bomb_placed[SeatId::Four.index()], 1);
++    assert_eq!(audit.selected_overlaps.len(), 3);
 +    let stationary_span = longest_contiguous_basis_span(&audit.credible_stopped_ticks);
 +    eprintln!(
 +        "{MARKER}counts={:?} credible_stopped_longest_basis_span={stationary_span}",
@@ -642,6 +726,9 @@ index f29f06d4..94c05e9e 100644
 +            window.diagnostic.outcome,
 +            candidates,
 +        );
++    }
++    for selected in &audit.selected_overlaps {
++        eprintln!("{MARKER}selected_overlap={selected:?}");
 +    }
      eprintln!(
 -        "{MARKER}{audit:#?}\nNATIVE={report:#?}\nSCOPE=current observed blast overlap only; no predicted opponent hit, authority, RNG draw, or candidate work is reused",

@@ -63,3 +63,26 @@ through normal owner admission. [Map 41 reproduction command](cpu-hard72-map41-a
 | `cpu-hard72-map41-after-exit/native-map41-staged-north.log` | `dd0dead474f4ba40169be173272160550747b6475abd61831a4aba6704d9756a` |
 | `cpu-hard72-map41-after-exit/native-map41-early-north.log` | `0b8fe799914dab44554d108ca95af419036e59e4a52449e4da7f9f38c98c676d` |
 | `cpu-hard72-map41-after-exit/map41-b957-independent-holds.txt` | `c61a2a9dbd65e358aeeca36aea6c77bfdffff6505cc60ceb3bcfa06e01885eea` |
+
+## Release verification
+
+The v1.3.85 tag points to `321e01eb5e036d37114f15345f4ce59065e14766`.
+Its Git tree matches the tested candidate `9250ef2ba926bbb2acff40989433f20645b063eb`.
+The promoted local Linux arm64 image is `grenadiers-app:v1.3.85` with image ID
+`sha256:cb4e2fdffd46ed7aa2472fdfba130de99d1b9241cc2f4ef328adc186e883a234`.
+[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.85)
+
+- `scripts/gates.sh server-parallel` passed the 4,194,304 item configurations
+  in 32 partitions per profile in debug, release and instrumented coverage.
+  Line coverage was 93.07% against the 90% floor. The separate Linux job
+  passed its debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49441282326/job/152191061520)
+- The repository check passed. The web, static E2E, dependency audit and strict
+  Kubernetes schema checks reuse verified v1.3.84 inputs. Cargo lockfile changes
+  only update the two workspace package versions. The new image passed the
+  configured Trivy gate with zero fixable HIGH or CRITICAL findings.
+- Isolated Compose passed all 28 real browser scenarios. Isolated OrbStack
+  Kubernetes passed both browser smokes. Both ran the same tested image and
+  passed health, readiness and a WebSocket upgrade.
+- The integrated Hard73 planner matched all 72 opt-in development tapes. The
+  historical Hard72 planner also matched all 72 v1.3.84 tapes. Both comparisons
+  include accepted inputs, final states and reports.

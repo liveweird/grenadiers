@@ -46,6 +46,10 @@ accepted inputs, final simulations and reports. All 72 historical
 Hard73 tapes also match v1.3.85 exactly. Private Replay47 binds the
 new planner to the same arena, navigation and reward rules.
 
+The [Map 67 plant audit](cpu-hard74-map67-pressure-2026-12-15.md)
+records a separate Hard74 control with one accepted bomb and the
+ordinary checks at two other decisions.
+
 | Local evidence | SHA-256 |
 | --- | --- |
 | `cpu-hard73-junction-sightline/paired-charged.log` | `965ad8fffaadaef431accd207fb8a6b3287f3296427b5030ef0ca11dc9d2fa9d` |

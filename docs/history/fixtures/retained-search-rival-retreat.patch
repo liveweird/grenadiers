@@ -1,0 +1,644 @@
+diff --git a/core/src/cpu/experimental/evaluation.rs b/core/src/cpu/experimental/evaluation.rs
+--- a/core/src/cpu/experimental/evaluation.rs
++++ b/core/src/cpu/experimental/evaluation.rs
+@@ -339,0 +340,14 @@
++    let score = super::rival_retreat::correct_score(
++        observation,
++        scene,
++        empty,
++        execution_tick,
++        program,
++        retreat,
++        goal,
++        &branches,
++        cache,
++        work,
++        diagnostics,
++        score,
++    );
+diff --git a/core/src/cpu/experimental/map29_early_plant.rs b/core/src/cpu/experimental/map29_early_plant.rs
+--- a/core/src/cpu/experimental/map29_early_plant.rs
++++ b/core/src/cpu/experimental/map29_early_plant.rs
+@@ -28,0 +29 @@
++    RetreatAvoidsWin,
+@@ -144,0 +146,7 @@
++        Ok(Some(completed))
++            if super::rival_retreat::enabled() && score_diagnostic(completed.score)[0] == 0 =>
++        {
++            witness.outcome = Map29EarlyPlantOutcome::RetreatAvoidsWin;
++            witness.score = Some(score_diagnostic(completed.score));
++            EarlyPlantAttempt::PreserveStop
++        }
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -69,0 +70 @@
++mod rival_retreat;
+@@ -212,0 +214,5 @@
++};
++#[doc(hidden)]
++pub use rival_retreat::{
++    RivalRetreatEscapeWitness, RivalRetreatSummary, with_rival_retreat_trial,
++    with_rival_retreat_window,
+diff --git a/core/src/cpu/experimental/rival_retreat.rs b/core/src/cpu/experimental/rival_retreat.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/rival_retreat.rs
+@@ -0,0 +1,395 @@
++use std::cell::Cell;
++use std::collections::BTreeSet;
++
++use crate::cpu::forecast::scenario::ScenarioForecast;
++use crate::cpu::forecast::{HazardForecast, HypotheticalPlacement};
++use crate::cpu::{BombKnowledge, Observation, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, TICKS_PER_SECOND, UNITS_PER_CELL};
++use crate::game::{BlastKind, CellId, Direction, Position, Terrain, Tick};
++
++use super::Diagnostics;
++use super::approach_turn::actor_switch_timings;
++use super::navigation::StrategicGoal;
++use super::pair::MovementOrder;
++use super::program::{BendProgram, OwnProgram, RivalProgram};
++use super::rollout::{BranchResult, rollout_branch};
++use super::scenario_build::ScenarioCache;
++use super::scene::TacticalScene;
++use super::scoring::{Score, clear_attack_priority};
++
++const PROOF_CAP: u32 = 13_600;
++const MAX_JUNCTION_DISTANCE: usize = 4;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RivalRetreatEscapeWitness {
++    pub execution_tick: Tick,
++    pub root: Direction,
++    pub turn: Direction,
++    pub refuge: CellId,
++    pub endpoint_cells: [CellId; 2],
++    pub witness_work: u32,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct RivalRetreatSummary {
++    pub considered: u64,
++    pub checked: u64,
++    pub completed_orders: u64,
++    pub exhausted: u64,
++    pub escaped: u64,
++    pub extra_work: u64,
++    pub first_route: Option<(Tick, Direction, Direction, CellId)>,
++    pub first_escape: Option<RivalRetreatEscapeWitness>,
++}
++
++#[derive(Clone, Copy, Default)]
++struct Trial {
++    summary: RivalRetreatSummary,
++    last: Option<Tick>,
++    window: Option<(Tick, Tick)>,
++}
++
++thread_local! {
++    static TRIAL: Cell<Option<Trial>> = const { Cell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        TRIAL.set(None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_rival_retreat_trial<T>(operation: impl FnOnce() -> T) -> (T, RivalRetreatSummary) {
++    run(None, operation)
++}
++
++#[doc(hidden)]
++pub fn with_rival_retreat_window<T>(
++    start: Tick,
++    end: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, RivalRetreatSummary) {
++    assert!(start <= end);
++    run(Some((start, end)), operation)
++}
++
++fn run<T>(window: Option<(Tick, Tick)>, operation: impl FnOnce() -> T) -> (T, RivalRetreatSummary) {
++    assert!(TRIAL.get().is_none());
++    TRIAL.set(Some(Trial {
++        window,
++        ..Trial::default()
++    }));
++    let guard = Guard;
++    let result = operation();
++    let summary = TRIAL.get().unwrap().summary;
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn enabled() -> bool {
++    TRIAL.get().is_some()
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn correct_score(
++    observation: &Observation,
++    scene: &TacticalScene,
++    empty: &ScenarioForecast,
++    execution: Tick,
++    own: OwnProgram,
++    retreat: Direction,
++    goal: StrategicGoal,
++    branches: &[BranchResult],
++    cache: &mut ScenarioCache,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++    score: Score,
++) -> Score {
++    let Some(mut trial) = TRIAL.get() else {
++        return score;
++    };
++    if trial.last == Some(execution)
++        || trial
++            .window
++            .is_some_and(|(start, end)| execution < start || execution > end)
++        || !matches!(own, OwnProgram::Plant(_) | OwnProgram::BentPlant(_))
++        || branches.is_empty()
++        || branches.iter().any(|branch| !branch.win)
++    {
++        return score;
++    }
++    trial.last = Some(execution);
++    trial.summary.considered += 1;
++    let mut budget = WorkBudget::new(work.remaining().min(PROOF_CAP));
++    let mut proof_diagnostics = Diagnostics::default();
++    let witness = (|| {
++        budget.try_take(u32::try_from(branches.len()).ok()?).ok()?;
++        let first = branches.first()?;
++        let origin = first.own_bomb_cell?;
++        let range = first.own_bomb_range?;
++        let detonation = first.own_bomb_detonation?;
++        let agrees = |branch: &BranchResult| {
++            (
++                branch.own_bomb_cell,
++                branch.own_bomb_range,
++                branch.own_bomb_detonation,
++            ) == (Some(origin), Some(range), Some(detonation))
++        };
++        if !branches.iter().all(agrees) {
++            return None;
++        }
++        let placement = HypotheticalPlacement {
++            placed_at: execution,
++            owner: scene.own.id,
++            cell: origin,
++            range,
++            blast: BlastKind::Standard,
++            detonates_at: Tick(execution.0.checked_add(180)?),
++        };
++        let scenario = own_only_scenario(cache, placement, detonation, &mut budget)?;
++        if !threatens(
++            scenario.hazards(),
++            scene.rival.position,
++            detonation,
++            &mut budget,
++        )? {
++            return None;
++        }
++        let (bend, refuge) = find_turn(
++            observation,
++            scene,
++            origin,
++            detonation,
++            execution,
++            &mut budget,
++        )?;
++        trial.summary.checked += 1;
++        trial
++            .summary
++            .first_route
++            .get_or_insert((execution, bend.root, bend.turn, refuge));
++        let mut endpoint_cells = [refuge; 2];
++        for (index, order) in [MovementOrder::OwnFirst, MovementOrder::RivalFirst]
++            .into_iter()
++            .enumerate()
++        {
++            let result = rollout_branch(
++                observation,
++                scene,
++                empty,
++                execution,
++                own,
++                RivalProgram::Bend(bend),
++                retreat,
++                order,
++                false,
++                goal.target,
++                cache,
++                &mut budget,
++                &mut proof_diagnostics,
++            );
++            if matches!(result, Err(super::NoPlan::WorkExhausted)) {
++                trial.summary.exhausted += 1;
++            }
++            let branch = result.ok()??;
++            trial.summary.completed_orders += 1;
++            if branch.win || !agrees(&branch) {
++                return None;
++            }
++            endpoint_cells[index] = branch.rival_endpoint.cell()?;
++        }
++        Some(RivalRetreatEscapeWitness {
++            execution_tick: execution,
++            root: bend.root,
++            turn: bend.turn,
++            refuge,
++            endpoint_cells,
++            witness_work: budget.spent(),
++        })
++    })();
++    work.try_take(budget.spent())
++        .expect("retreat budget fits the decision allowance");
++    diagnostics.model_updates = diagnostics
++        .model_updates
++        .saturating_add(proof_diagnostics.model_updates);
++    trial.summary.extra_work += u64::from(budget.spent());
++    if let Some(witness) = witness {
++        trial.summary.escaped += 1;
++        trial.summary.first_escape.get_or_insert(witness);
++    }
++    TRIAL.set(Some(trial));
++    if witness.is_some() {
++        clear_attack_priority(score)
++    } else {
++        score
++    }
++}
++
++fn own_only_scenario<'a>(
++    cache: &'a ScenarioCache,
++    placement: HypotheticalPlacement,
++    detonation: Tick,
++    work: &mut WorkBudget,
++) -> Option<&'a ScenarioForecast> {
++    let scans = cache
++        .entries
++        .iter()
++        .map(|(key, _)| key.len() + 1)
++        .sum::<usize>();
++    work.try_take(u32::try_from(scans).ok()?).ok()?;
++    let (_, scenario) = cache
++        .entries
++        .iter()
++        .find(|(key, _)| key.as_slice() == [placement])?;
++    (scenario
++        .placement_detonation(placement.owner, placement.cell, work)
++        .ok()?
++        == Some(detonation))
++    .then_some(scenario)
++}
++
++fn threatens(
++    forecast: &HazardForecast,
++    position: Position,
++    tick: Tick,
++    work: &mut WorkBudget,
++) -> Option<bool> {
++    let first = Position {
++        x: position.x - HALF_FOOTPRINT,
++        y: position.y - HALF_FOOTPRINT,
++    }
++    .cell()?;
++    let last = Position {
++        x: position.x + HALF_FOOTPRINT - 1,
++        y: position.y + HALF_FOOTPRINT - 1,
++    }
++    .cell()?;
++    for row in first.row..=last.row {
++        for column in first.column..=last.column {
++            let forecast = forecast.cell(CellId::new(column, row))?;
++            work.try_take(u32::try_from(1 + forecast.lethal.len()).ok()?)
++                .ok()?;
++            if forecast.lethal.iter().any(|window| window.contains(tick)) {
++                return Some(true);
++            }
++        }
++    }
++    Some(false)
++}
++
++fn find_turn(
++    observation: &Observation,
++    scene: &TacticalScene,
++    origin: CellId,
++    detonation: Tick,
++    execution: Tick,
++    work: &mut WorkBudget,
++) -> Option<(BendProgram, CellId)> {
++    let parts = observation.parts();
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return None;
++    };
++    let scans = parts
++        .arena
++        .blocks
++        .len()
++        .checked_add(parts.oil.len())?
++        .checked_add(bombs.len())?;
++    work.try_take(u32::try_from(scans).ok()?).ok()?;
++    let blocked = parts
++        .arena
++        .blocks
++        .iter()
++        .copied()
++        .chain(parts.oil.iter().map(|oil| oil.cell))
++        .chain(bombs.iter().map(|bomb| bomb.cell))
++        .chain([origin])
++        .collect::<BTreeSet<_>>();
++    let rival = scene.rival.position.cell()?;
++    let root = away(origin, rival)?;
++    let turns = match root {
++        Direction::North | Direction::South => [Direction::East, Direction::West],
++        Direction::East | Direction::West => [Direction::South, Direction::North],
++    };
++    let open = |cell| {
++        parts
++            .arena
++            .index(cell)
++            .and_then(|index| parts.arena.terrain.get(index))
++            == Some(&Terrain::Floor)
++            && !blocked.contains(&cell)
++    };
++    let tolerance = parts.rules.settings.turn_assist_units().unsigned_abs();
++    let deadline = detonation.0.checked_sub(execution.0)?;
++    let traverse_updates = (UNITS_PER_CELL as u32 * u32::from(TICKS_PER_SECOND))
++        .div_ceil(u32::from(scene.rival.speed.units_per_second()));
++    let traverse_updates = u8::try_from(traverse_updates.next_multiple_of(3)).ok()?;
++    let mut junction = rival;
++    for _ in 0..MAX_JUNCTION_DISTANCE {
++        junction = adjacent(junction, root)?;
++        work.try_take(1).ok()?;
++        if !open(junction) {
++            return None;
++        }
++        work.try_take(3).ok()?;
++        let Some(switch_offset) = actor_switch_timings(
++            scene.rival.position,
++            scene.rival.speed,
++            0,
++            root,
++            junction,
++            tolerance,
++        )
++        .into_iter()
++        .flatten()
++        .min() else {
++            continue;
++        };
++        let end_offset = switch_offset.checked_add(traverse_updates)?;
++        if u64::from(end_offset) >= deadline {
++            return None;
++        }
++        if let Some((turn, refuge)) = turns
++            .into_iter()
++            .filter_map(|turn| Some((turn, adjacent(junction, turn)?)))
++            .find(|&(_, cell)| open(cell))
++        {
++            return Some((
++                BendProgram {
++                    root,
++                    turn,
++                    switch_offset,
++                    end_offset,
++                },
++                refuge,
++            ));
++        }
++    }
++    None
++}
++
++fn away(origin: CellId, rival: CellId) -> Option<Direction> {
++    match (rival.column.cmp(&origin.column), rival.row.cmp(&origin.row)) {
++        (std::cmp::Ordering::Equal, std::cmp::Ordering::Less) => Some(Direction::North),
++        (std::cmp::Ordering::Equal, std::cmp::Ordering::Greater) => Some(Direction::South),
++        (std::cmp::Ordering::Less, std::cmp::Ordering::Equal) => Some(Direction::West),
++        (std::cmp::Ordering::Greater, std::cmp::Ordering::Equal) => Some(Direction::East),
++        _ => None,
++    }
++}
++
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    let (column, row) = match direction {
++        Direction::North => (0, -1),
++        Direction::East => (1, 0),
++        Direction::South => (0, 1),
++        Direction::West => (-1, 0),
++    };
++    Some(CellId::new(
++        cell.column.checked_add_signed(column)?,
++        cell.row.checked_add_signed(row)?,
++    ))
++}
+diff --git a/core/src/cpu/experimental/scoring.rs b/core/src/cpu/experimental/scoring.rs
+--- a/core/src/cpu/experimental/scoring.rs
++++ b/core/src/cpu/experimental/scoring.rs
+@@ -14,0 +15,6 @@
++}
++
++pub(super) fn clear_attack_priority(mut score: Score) -> Score {
++    score.worst_terminal = 0;
++    score.winning_hypotheses = 0;
++    score
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs
+@@ -31,4 +31 @@
+-    if case.simulation_seed != 101
+-        || case.focal_seat != SeatId::Two
+-        || case.reference != ReferenceProfile::Standard62
+-    {
++    if !selected(case) {
+@@ -41,8 +38 @@
+-    let native = || {
+-        let ((report, capture), paid) =
+-            with_paid_interception(INITIAL_PLANT, Direction::North, || {
+-                with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::capture(case)).0
+-            });
+-        assert!(paid);
+-        (report, capture)
+-    };
++    let native = || replay_paid(case);
+@@ -214 +204,21 @@
+-fn assert_prefix(control: &Map41SurvivalCapture, trial: &Map41SurvivalCapture, tick: u64) {
++pub(super) fn selected(case: LeagueCase) -> bool {
++    case.simulation_seed == 101
++        && case.focal_seat == SeatId::Two
++        && case.reference == ReferenceProfile::Standard62
++}
++
++pub(super) fn replay_paid(
++    case: LeagueCase,
++) -> (super::super::super::LeagueReport, Map41SurvivalCapture) {
++    let (result, paid) = with_paid_interception(INITIAL_PLANT, Direction::North, || {
++        with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::capture(case)).0
++    });
++    assert!(paid);
++    result
++}
++
++pub(super) fn assert_prefix(
++    control: &Map41SurvivalCapture,
++    trial: &Map41SurvivalCapture,
++    tick: u64,
++) {
+@@ -329 +339 @@
+-fn events(capture: &Map41SurvivalCapture) -> Vec<Value> {
++pub(super) fn events(capture: &Map41SurvivalCapture) -> Vec<Value> {
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -226,0 +227,2 @@
++#[path = "cpu_challenger_league_rival_retreat.rs"]
++mod rival_retreat;
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_rival_retreat.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_rival_retreat.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_rival_retreat.rs
+@@ -0,0 +1,136 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Map29EarlyPlantOutcome, StallProgramOutcome, capture_stall_candidates_at,
++        with_follow_up_firing_row, with_map29_early_plant_trial,
++        with_quiet_firing_lane_stop_resume_trial, with_rival_retreat_trial,
++        with_rival_retreat_window,
++    },
++    game::{CellId, Direction, SeatId, Tick},
++};
++use serde_json::json;
++
++use super::super::super::super::search::follow_up_capture;
++use super::super::{LeagueCase, move_progress_development_tests};
++use super::{
++    close_attack_native,
++    interception_native::{commands, first_input_difference},
++    map29_earlier_firing as map29,
++};
++
++const ATTACK: u64 = 10_000;
++
++urgent_map_test!(
++    (selected_rival_retreat_native, 29, native),
++    (selected_rival_retreat_map_11, 11, league),
++    (selected_rival_retreat_map_17, 17, league),
++    (selected_rival_retreat_map_23, 23, league),
++    (selected_rival_retreat_map_29, 29, league),
++    (selected_rival_retreat_map_31, 31, league),
++    (selected_rival_retreat_map_37, 37, league),
++    (selected_rival_retreat_map_41, 41, league),
++    (selected_rival_retreat_map_43, 43, league),
++);
++
++fn league(case: LeagueCase) {
++    let ((trial, _), retreat) = with_rival_retreat_trial(|| {
++        with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::replay(case))
++    });
++    let focal = &trial.sides[usize::from(case.focal_seat == SeatId::Two)];
++    println!(
++        "GRENADIERS_CPU_RIVAL_RETREAT_CASE={}",
++        json!({
++            "trial":{
++                "arenaSeed":trial.arena_seed,"focalSeat":trial.focal_seat,"simulationSeed":trial.simulation_seed,"referenceIdentity":trial.reference_identity,
++                "shadowExact":trial.shadow_exact,"replayExact":trial.replay_exact,"roundResult":trial.round_result,"terminal":trial.terminal,"censored":trial.censored,
++                "physicalSubsetFingerprint":trial.physical_subset_fingerprint,"runningUpdates":trial.running_updates,
++            },
++            "focal":focal,"selection":format!("{retreat:?}"),
++        })
++    );
++}
++
++fn native(case: LeagueCase) {
++    if !map29::selected(case) {
++        return;
++    }
++    let probe = || {
++        with_map29_early_plant_trial(|| with_follow_up_firing_row(4, || map29::replay_paid(case)))
++    };
++    let (((control, baseline), _), baseline_attack) = probe();
++    let ticks = [ATTACK, 10003, 10120, 10123, 10126];
++    let ((((((trial, treatment), route), attack), retreat), public), proof) =
++        capture_stall_candidates_at(&ticks, || {
++            follow_up_capture::run(9997..=10330, || {
++                with_rival_retreat_window(Tick(ATTACK), Tick(10980), probe)
++            })
++        });
++    println!(
++        "GRENADIERS_CPU_RIVAL_RETREAT_NATIVE={}",
++        json!({
++            "control":{"result":control.round_result,"fingerprint":control.physical_subset_fingerprint,"attack":format!("{baseline_attack:?}"),"events":map29::events(&baseline)},
++            "trial":{"result":trial.round_result,"fingerprint":trial.physical_subset_fingerprint,"attack":format!("{attack:?}"),"route":format!("{route:?}"),"retreat":format!("{retreat:?}"),"events":map29::events(&treatment),"terminal":treatment.steps.last()},
++            "resumedCommands":commands(&treatment.inputs,ATTACK),
++            "firstRivalInputDifference":format!("{:?}",first_input_difference(&baseline.rival_inputs,&treatment.rival_inputs)),
++            "public":public,"proof":format!("{:?}",proof.decisions),
++        })
++    );
++    assert!(!proof.overflowed);
++    assert_eq!(control.physical_subset_fingerprint, "d02210f9dec23cfb");
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(
++        commands(&baseline.inputs, ATTACK),
++        [("movement", Some("South")), ("bomb", None)]
++    );
++    map29::assert_prefix(&baseline, &treatment, ATTACK);
++    assert_eq!(
++        retreat.first_route,
++        Some((
++            Tick(ATTACK),
++            Direction::North,
++            Direction::East,
++            CellId::new(8, 1)
++        ))
++    );
++    assert_eq!(
++        (
++            retreat.checked,
++            retreat.completed_orders,
++            retreat.exhausted,
++            retreat.escaped
++        ),
++        (1, 1, 1, 0)
++    );
++    assert_eq!(retreat.extra_work, 13_600);
++    assert_eq!(retreat.first_escape, None);
++    assert_eq!(attack.outcome, Map29EarlyPlantOutcome::Selected);
++    assert_eq!(attack.score.unwrap()[..2], [1, 6]);
++    assert_eq!(treatment.inputs, baseline.inputs);
++    assert_eq!(treatment.rival_inputs, baseline.rival_inputs);
++    assert!(treatment.steps.iter().eq(&baseline.steps));
++    assert_eq!(
++        trial.physical_subset_fingerprint,
++        control.physical_subset_fingerprint
++    );
++    let decision = proof
++        .decisions
++        .iter()
++        .find(|row| row.execution_tick == Tick(ATTACK))
++        .unwrap();
++    assert!(decision.work_spent <= 65_536);
++    let original_plant = decision
++        .programs
++        .iter()
++        .find(|row| row.program.kind == "bentPlant" && row.program.end_offset == Some(84))
++        .expect("all six branches of the original plant");
++    assert!(matches!(
++        original_plant.outcome,
++        StallProgramOutcome::Completed { .. }
++    ));
++    assert_eq!(original_plant.branches.len(), 6);
++    assert!(
++        original_plant
++            .branches
++            .iter()
++            .all(|branch| branch.outcome == "completed" && branch.win == Some(true))
++    );
++}

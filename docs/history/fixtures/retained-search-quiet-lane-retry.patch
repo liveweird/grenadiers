@@ -1,0 +1,958 @@
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -198 +198,4 @@
+-    QuietFiringLanePlantOutcome, QuietFiringLaneSummary, with_quiet_firing_lane_trial,
++    QuietFiringLaneAttemptEnd, QuietFiringLaneAttemptWitness, QuietFiringLanePlantOutcome,
++    QuietFiringLaneRetrySummary, QuietFiringLaneSummary, with_quiet_firing_lane_retry_control,
++    with_quiet_firing_lane_retry_trial, with_quiet_firing_lane_retry_window,
++    with_quiet_firing_lane_trial,
+@@ -426,0 +430,2 @@
++mod quiet_firing_lane_retry_tests;
++#[cfg(test)]
+diff --git a/core/src/cpu/experimental/ordinary_root_plant_first.rs b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -34,0 +35 @@
++    let collect_retry_lane = !occupied && super::quiet_firing_lane::retry_enabled();
+@@ -69 +70,3 @@
+-                if collect_quiet_lane && let OwnProgram::Move(direction) = program {
++                if (collect_quiet_lane || collect_retry_lane)
++                    && let OwnProgram::Move(direction) = program
++                {
+@@ -358,0 +362,87 @@
++            );
++        }
++    }
++    if collect_retry_lane && !exhausted && !work.exhausted() {
++        if let Some(program) = super::quiet_firing_lane::retry_plant_program(
++            observation,
++            scene,
++            execution_tick,
++            ordinary_bomb_completed,
++            work,
++        ) {
++            let result = evaluate(
++                observation,
++                scene,
++                empty,
++                execution_tick,
++                OwnProgram::BentPlant(program),
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            );
++            let (candidate, proof_exhausted) = match result {
++                Ok(Some(completed)) => {
++                    diagnostics.completed_candidates =
++                        diagnostics.completed_candidates.saturating_add(1);
++                    (Some(completed), false)
++                }
++                Ok(None) => (None, false),
++                Err(NoPlan::WorkExhausted) => (None, true),
++                Err(_) => {
++                    diagnostics.unsupported_branches =
++                        diagnostics.unsupported_branches.saturating_add(1);
++                    (None, false)
++                }
++            };
++            best = super::quiet_firing_lane::retry_finish_plant(
++                best,
++                candidate,
++                work,
++                proof_exhausted,
++            );
++        } else if let Some(toward) = super::quiet_firing_lane::retry_approach_direction(
++            observation,
++            scene,
++            execution_tick,
++            best,
++            work,
++        ) {
++            let mut candidate = paid_moves[toward as usize];
++            let mut proof_exhausted = false;
++            if candidate.is_none() {
++                match evaluate(
++                    observation,
++                    scene,
++                    empty,
++                    execution_tick,
++                    OwnProgram::BentMove(super::quiet_firing_lane::staged_program(toward)),
++                    retreat,
++                    goal,
++                    cache,
++                    terrain,
++                    work,
++                    diagnostics,
++                ) {
++                    Ok(Some(completed)) => {
++                        diagnostics.completed_candidates =
++                            diagnostics.completed_candidates.saturating_add(1);
++                        candidate = Some(completed);
++                    }
++                    Ok(None) => {}
++                    Err(NoPlan::WorkExhausted) => proof_exhausted = true,
++                    Err(_) => {
++                        diagnostics.unsupported_branches =
++                            diagnostics.unsupported_branches.saturating_add(1)
++                    }
++                }
++            }
++            best = super::quiet_firing_lane::retry_select_approach(
++                scene,
++                execution_tick,
++                best,
++                candidate,
++                work,
++                proof_exhausted,
+diff --git a/core/src/cpu/experimental/quiet_firing_lane.rs b/core/src/cpu/experimental/quiet_firing_lane.rs
+--- a/core/src/cpu/experimental/quiet_firing_lane.rs
++++ b/core/src/cpu/experimental/quiet_firing_lane.rs
+@@ -45,0 +46 @@
++    static RETRY: RefCell<Option<RetryState>> = const { RefCell::new(None) };
+@@ -52,0 +54,446 @@
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum QuietFiringLaneAttemptEnd {
++    ScopeEnded,
++    HazardObserved,
++    GeometryChanged,
++    NonContiguous,
++    NoProgress,
++    CandidateRejected,
++    TravelBound,
++    DestinationWithNativeBomb,
++    NoJunction,
++    PlantCompleted,
++    PlantRejected,
++    PlantNotWinning,
++    WorkExhausted,
++    OrdinaryFallbackUnsupported,
++    OutsideWindow,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct QuietFiringLaneAttemptWitness {
++    pub start_tick: Tick,
++    pub outlet: CellId,
++    pub selected_count: u8,
++    pub end: Option<QuietFiringLaneAttemptEnd>,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct QuietFiringLaneRetrySummary {
++    pub attempts: Vec<QuietFiringLaneAttemptWitness>,
++    pub starts: u64,
++    pub checks: u64,
++    pub selections: u64,
++    pub proof_attempts: u64,
++    pub extra_work: u64,
++    pub plant_count: u64,
++}
++
++struct RetryAttempt {
++    witness: QuietFiringLaneAttemptWitness,
++    toward: Direction,
++    rival: Position,
++    last_tick: Option<Tick>,
++    last_position: Option<Position>,
++    pending_work: u32,
++}
++
++struct RetryState {
++    summary: QuietFiringLaneRetrySummary,
++    active: Option<RetryAttempt>,
++    last_context: Option<(CellId, CellId)>,
++    saw_hazard: bool,
++    rearm: bool,
++    window: Option<(Tick, Tick)>,
++}
++
++struct RetryGuard;
++impl Drop for RetryGuard {
++    fn drop(&mut self) {
++        RETRY.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_quiet_firing_lane_retry_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFiringLaneRetrySummary) {
++    run_retry(true, None, operation)
++}
++
++#[doc(hidden)]
++pub fn with_quiet_firing_lane_retry_control<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFiringLaneRetrySummary) {
++    run_retry(false, None, operation)
++}
++
++#[doc(hidden)]
++pub fn with_quiet_firing_lane_retry_window<T>(
++    start: Tick,
++    end: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFiringLaneRetrySummary) {
++    assert!(start.0 <= end.0);
++    run_retry(true, Some((start, end)), operation)
++}
++
++fn run_retry<T>(
++    rearm: bool,
++    window: Option<(Tick, Tick)>,
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFiringLaneRetrySummary) {
++    RETRY.with(|slot| {
++        assert!(slot.borrow().is_none());
++        *slot.borrow_mut() = Some(RetryState {
++            summary: QuietFiringLaneRetrySummary::default(),
++            active: None,
++            last_context: None,
++            saw_hazard: false,
++            rearm,
++            window,
++        });
++    });
++    let guard = RetryGuard;
++    let result = operation();
++    let summary = RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut().expect("active retry trial");
++        if state.active.is_some() {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::ScopeEnded);
++        }
++        state.summary.clone()
++    });
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn retry_enabled() -> bool {
++    RETRY.with(|slot| slot.borrow().is_some())
++}
++
++pub(super) fn observe_retry(observation: &Observation) {
++    let hazard = matches!(
++        &observation.parts().bombs,
++        BombKnowledge::Visible(bombs) if !bombs.is_empty()
++    ) || !observation.parts().flames.is_empty();
++    if !hazard {
++        return;
++    }
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        state.saw_hazard = true;
++        if state.active.is_some() {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::HazardObserved);
++        }
++    });
++}
++
++pub(super) fn retry_approach_direction(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    work: &mut WorkBudget,
++) -> Option<Direction> {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut()?;
++        if !quiet(observation) {
++            return None;
++        }
++        if state.active.is_some()
++            && state
++                .window
++                .is_some_and(|(start, end)| execution.0 < start.0 || execution.0 > end.0)
++        {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::OutsideWindow);
++            return None;
++        }
++        let Some(original) = original else {
++            if state.active.is_some() {
++                finish_attempt(
++                    state,
++                    QuietFiringLaneAttemptEnd::OrdinaryFallbackUnsupported,
++                );
++            }
++            return None;
++        };
++        if state.active.is_some() && !projected_directional(original) {
++            finish_attempt(
++                state,
++                QuietFiringLaneAttemptEnd::OrdinaryFallbackUnsupported,
++            );
++            return None;
++        }
++        if state.active.is_none() {
++            if !projected(original, opposite(scene.own.heading))
++                || state
++                    .window
++                    .is_some_and(|(start, end)| execution.0 < start.0 || execution.0 > end.0)
++            {
++                return None;
++            }
++            let rival = scene.rival.position.cell()?;
++            state.summary.checks += 1;
++            let before = work.spent();
++            let found = opening(observation, scene, work);
++            state.summary.extra_work += u64::from(work.spent() - before);
++            let (outlet, toward) = found?;
++            let context = (rival, outlet);
++            if !projected(original, opposite(toward))
++                || scene.own.heading != toward
++                || !can_start(state, context)
++            {
++                return None;
++            }
++            begin_attempt(
++                state,
++                execution,
++                outlet,
++                toward,
++                scene.rival.position,
++                context,
++                work.spent(),
++            );
++        } else {
++            let attempt = state.active.as_mut()?;
++            state.summary.checks += 1;
++            let before = work.spent();
++            let observed = unique_outlet(observation, scene.rival.position.cell()?, work);
++            state.summary.extra_work += u64::from(work.spent() - before);
++            if attempt.rival != scene.rival.position || observed != Some(attempt.witness.outlet) {
++                finish_attempt(state, QuietFiringLaneAttemptEnd::GeometryChanged);
++                return None;
++            }
++            if attempt
++                .last_tick
++                .is_some_and(|tick| execution.0 != tick.0 + 3)
++            {
++                finish_attempt(state, QuietFiringLaneAttemptEnd::NonContiguous);
++                return None;
++            }
++            if let Some(position) = attempt.last_position
++                && !progressed(position, scene.own.position, attempt.toward)
++            {
++                finish_attempt(state, QuietFiringLaneAttemptEnd::NoProgress);
++                return None;
++            }
++            if attempt.witness.selected_count >= 12 {
++                finish_attempt(state, QuietFiringLaneAttemptEnd::TravelBound);
++                return None;
++            }
++        }
++        let attempt = state.active.as_mut()?;
++        if fully_inside(scene.own.position, attempt.witness.outlet) {
++            return None;
++        }
++        attempt.pending_work = work.spent();
++        Some(attempt.toward)
++    })
++}
++
++pub(super) fn retry_select_approach(
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    candidate: Option<Completed>,
++    work: &WorkBudget,
++    exhausted: bool,
++) -> Option<Completed> {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return original;
++        };
++        let Some(attempt) = state.active.as_mut() else {
++            return original;
++        };
++        state.summary.extra_work += u64::from(work.spent() - attempt.pending_work);
++        let Some(candidate) = candidate.filter(|candidate| projected(*candidate, attempt.toward))
++        else {
++            finish_attempt(
++                state,
++                if exhausted {
++                    QuietFiringLaneAttemptEnd::WorkExhausted
++                } else {
++                    QuietFiringLaneAttemptEnd::CandidateRejected
++                },
++            );
++            return original;
++        };
++        attempt.witness.selected_count = attempt.witness.selected_count.saturating_add(1);
++        attempt.last_tick = Some(execution);
++        attempt.last_position = Some(scene.own.position);
++        state.summary.selections += 1;
++        Some(candidate)
++    })
++}
++
++pub(super) fn retry_plant_program(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    ordinary_bomb_completed: bool,
++    work: &mut WorkBudget,
++) -> Option<BendProgram> {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut()?;
++        let attempt = state.active.as_ref()?;
++        if state
++            .window
++            .is_some_and(|(start, end)| execution.0 < start.0 || execution.0 > end.0)
++        {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::OutsideWindow);
++            return None;
++        }
++        if !quiet(observation)
++            || attempt
++                .last_tick
++                .is_none_or(|tick| execution.0 != tick.0 + 3)
++            || attempt.rival != scene.rival.position
++            || !fully_inside(scene.own.position, attempt.witness.outlet)
++        {
++            return None;
++        }
++        if ordinary_bomb_completed {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::DestinationWithNativeBomb);
++            return None;
++        }
++        let toward = attempt.toward;
++        let before = work.spent();
++        let units = observation
++            .parts()
++            .arena
++            .blocks
++            .len()
++            .checked_add(1)
++            .and_then(|units| units.checked_mul(24))
++            .and_then(|units| u32::try_from(units).ok());
++        if units.is_none_or(|units| work.try_take(units).is_err()) {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::WorkExhausted);
++            return None;
++        }
++        let program = junction_program(observation, scene, opposite(toward));
++        state.summary.extra_work += u64::from(work.spent() - before);
++        let Some(program) = program else {
++            finish_attempt(state, QuietFiringLaneAttemptEnd::NoJunction);
++            return None;
++        };
++        state.summary.proof_attempts += 1;
++        state.active.as_mut()?.pending_work = work.spent();
++        Some(program)
++    })
++}
++
++pub(super) fn retry_finish_plant(
++    original: Option<Completed>,
++    candidate: Option<Completed>,
++    work: &WorkBudget,
++    exhausted: bool,
++) -> Option<Completed> {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return original;
++        };
++        let Some(attempt) = state.active.as_ref() else {
++            return original;
++        };
++        state.summary.extra_work += u64::from(work.spent() - attempt.pending_work);
++        let winning = candidate.filter(|candidate| score_diagnostic(candidate.score)[0] == 1);
++        let reason = if winning.is_some() {
++            state.summary.plant_count += 1;
++            QuietFiringLaneAttemptEnd::PlantCompleted
++        } else if exhausted {
++            QuietFiringLaneAttemptEnd::WorkExhausted
++        } else if candidate.is_some() {
++            QuietFiringLaneAttemptEnd::PlantNotWinning
++        } else {
++            QuietFiringLaneAttemptEnd::PlantRejected
++        };
++        finish_attempt(state, reason);
++        winning.or(original)
++    })
++}
++
++fn finish_attempt(state: &mut RetryState, reason: QuietFiringLaneAttemptEnd) {
++    if let Some(mut attempt) = state.active.take() {
++        attempt.witness.end = Some(reason);
++        if state.summary.attempts.len() < 32 {
++            state.summary.attempts.push(attempt.witness);
++        }
++    }
++}
++
++fn can_start(state: &RetryState, context: (CellId, CellId)) -> bool {
++    state.summary.starts == 0
++        || (state.rearm && (state.saw_hazard || state.last_context != Some(context)))
++}
++
++fn begin_attempt(
++    state: &mut RetryState,
++    execution: Tick,
++    outlet: CellId,
++    toward: Direction,
++    rival: Position,
++    context: (CellId, CellId),
++    pending_work: u32,
++) {
++    state.saw_hazard = false;
++    state.summary.starts += 1;
++    state.active = Some(RetryAttempt {
++        witness: QuietFiringLaneAttemptWitness {
++            start_tick: execution,
++            outlet,
++            selected_count: 0,
++            end: None,
++        },
++        toward,
++        rival,
++        last_tick: None,
++        last_position: None,
++        pending_work,
++    });
++    state.last_context = Some(context);
++}
++
++#[cfg(test)]
++pub(super) fn retry_test_start(
++    observation: &Observation,
++    tick: Tick,
++    rival: CellId,
++    outlet: CellId,
++) -> bool {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut().expect("active retry test scope");
++        let context = (rival, outlet);
++        if !quiet(observation) || state.active.is_some() || !can_start(state, context) {
++            return false;
++        }
++        begin_attempt(
++            state,
++            tick,
++            outlet,
++            Direction::South,
++            Position::center(rival),
++            context,
++            0,
++        );
++        true
++    })
++}
++
++#[cfg(test)]
++pub(super) fn retry_test_end(reason: QuietFiringLaneAttemptEnd) {
++    RETRY.with(|slot| {
++        finish_attempt(
++            slot.borrow_mut().as_mut().expect("active retry test scope"),
++            reason,
++        );
++    });
+diff --git a/core/src/cpu/experimental/quiet_firing_lane_retry_tests.rs b/core/src/cpu/experimental/quiet_firing_lane_retry_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/quiet_firing_lane_retry_tests.rs
+@@ -0,0 +1,110 @@
++//! Synthetic state-machine coverage for retry rearming. These are not native replay claims.
++
++use crate::cpu::{
++    BombKnowledge, Observation, ObservedBomb, ObservedBombTrigger, ObservedEnvironment,
++    UnknownBombFacts,
++};
++use crate::game::{BlastKind, CellId, EntityId, StormCloudConfig, Tick};
++
++use super::quiet_firing_lane::{retry_test_end, retry_test_start};
++use super::{
++    QuietFiringLaneAttemptEnd, with_quiet_firing_lane_retry_control,
++    with_quiet_firing_lane_retry_trial,
++};
++
++const RIVAL: CellId = CellId::new(8, 7);
++const OUTLET: CellId = CellId::new(7, 7);
++
++fn observation(bombs: BombKnowledge) -> Observation {
++    let mut parts = super::tests::observation(30).parts().clone();
++    parts.bombs = bombs;
++    Observation::new_rules_v10(
++        parts,
++        ObservedEnvironment::new(StormCloudConfig::Disabled, None, vec![Some(0), Some(0)]),
++        None,
++        None,
++    )
++    .expect("synthetic retry observation is valid")
++}
++
++fn visible_bomb() -> BombKnowledge {
++    BombKnowledge::Visible(vec![ObservedBomb {
++        id: EntityId(10),
++        placed_at: Tick(20),
++        cell: CellId::new(4, 4),
++        owner: EntityId(1),
++        range: 2,
++        trigger: ObservedBombTrigger::Timed {
++            remaining_ticks: 60,
++            paused: false,
++        },
++        blast: BlastKind::Standard,
++        unknown: UnknownBombFacts::ALL,
++    }])
++}
++
++fn quiet_observation() -> Observation {
++    observation(BombKnowledge::Visible(Vec::new()))
++}
++
++#[test]
++fn retry_requires_public_state_change_and_consumes_hazard_rearm() {
++    let (_, summary) = with_quiet_firing_lane_retry_trial(|| {
++        let quiet = quiet_observation();
++        assert!(retry_test_start(&quiet, Tick(100), RIVAL, OUTLET));
++        retry_test_end(QuietFiringLaneAttemptEnd::CandidateRejected);
++        assert!(!retry_test_start(&quiet, Tick(103), RIVAL, OUTLET));
++
++        let unavailable = observation(BombKnowledge::Unavailable);
++        super::quiet_firing_lane::observe_retry(&unavailable);
++        assert!(!retry_test_start(&unavailable, Tick(106), RIVAL, OUTLET));
++
++        let hazard = observation(visible_bomb());
++        super::quiet_firing_lane::observe_retry(&hazard);
++        assert!(!retry_test_start(&hazard, Tick(109), RIVAL, OUTLET));
++        super::quiet_firing_lane::observe_retry(&quiet);
++        assert!(retry_test_start(&quiet, Tick(109), RIVAL, OUTLET));
++        retry_test_end(QuietFiringLaneAttemptEnd::CandidateRejected);
++        assert!(!retry_test_start(&quiet, Tick(112), RIVAL, OUTLET));
++
++        let changed_rival = CellId::new(9, 7);
++        let changed_outlet = CellId::new(8, 7);
++        assert!(retry_test_start(
++            &quiet,
++            Tick(115),
++            changed_rival,
++            changed_outlet
++        ));
++        retry_test_end(QuietFiringLaneAttemptEnd::CandidateRejected);
++    });
++
++    assert_eq!(summary.starts, 3);
++    assert_eq!(summary.attempts.len(), 3);
++    assert!(
++        summary
++            .attempts
++            .iter()
++            .all(|attempt| attempt.end == Some(QuietFiringLaneAttemptEnd::CandidateRejected))
++    );
++}
++
++#[test]
++fn permanent_stop_control_rejects_hazard_and_geometry_rearm() {
++    let (_, summary) = with_quiet_firing_lane_retry_control(|| {
++        let quiet = quiet_observation();
++        assert!(retry_test_start(&quiet, Tick(200), RIVAL, OUTLET));
++        retry_test_end(QuietFiringLaneAttemptEnd::CandidateRejected);
++
++        super::quiet_firing_lane::observe_retry(&observation(visible_bomb()));
++        assert!(!retry_test_start(&quiet, Tick(203), RIVAL, OUTLET));
++        assert!(!retry_test_start(
++            &quiet,
++            Tick(206),
++            CellId::new(9, 7),
++            CellId::new(8, 7)
++        ));
++    });
++
++    assert_eq!(summary.starts, 1);
++    assert_eq!(summary.attempts.len(), 1);
++}
+diff --git a/core/src/cpu/experimental/search.rs b/core/src/cpu/experimental/search.rs
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -26,0 +27 @@
++    super::quiet_firing_lane::observe_retry(observation);
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -219,0 +220,3 @@
++
++#[path = "cpu_challenger_league_quiet_lane_retry.rs"]
++mod quiet_lane_retry;
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_quiet_lane_retry.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_quiet_lane_retry.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_quiet_lane_retry.rs
+@@ -0,0 +1,264 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        QuietFiringLaneAttemptEnd, StallProgramOutcome, capture_stall_candidates_at,
++        with_paid_interception, with_quiet_firing_lane_retry_control,
++        with_quiet_firing_lane_retry_trial, with_quiet_firing_lane_retry_window,
++    },
++    game::{Direction, SeatId, Tick},
++};
++use serde_json::{Value, json};
++
++use super::super::super::super::search::follow_up_capture;
++use super::super::super::{LeagueReport, map41_survival_capture::Map41SurvivalCapture};
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::{
++    close_attack_native,
++    interception_native::{commands, prefix},
++};
++
++urgent_map_test!(
++    (selected_quiet_lane_retry_map_11, 11, league),
++    (selected_quiet_lane_retry_map_17, 17, league),
++    (selected_quiet_lane_retry_map_23, 23, league),
++    (selected_quiet_lane_retry_map_29, 29, league),
++    (selected_quiet_lane_retry_map_31, 31, league),
++    (selected_quiet_lane_retry_map_37, 37, league),
++    (selected_quiet_lane_retry_map_41, 41, league),
++    (selected_quiet_lane_retry_map_43, 43, league),
++    (selected_quiet_lane_retry_trace_map37, 37, trace),
++    (
++        selected_quiet_lane_retry_computed_attack,
++        37,
++        computed_attack
++    ),
++);
++
++fn league(case: LeagueCase) {
++    let (trial, selection) =
++        with_quiet_firing_lane_retry_trial(|| close_attack_native::replay(case));
++    let index = usize::from(case.focal_seat == SeatId::Two);
++    let side = &trial.sides[index];
++    println!(
++        "GRENADIERS_CPU_QUIET_LANE_RETRY_CASE={}",
++        json!({
++            "trial": {
++                "arenaSeed":trial.arena_seed,"focalSeat":trial.focal_seat,"simulationSeed":trial.simulation_seed,"referenceIdentity":trial.reference_identity,
++                "shadowExact":trial.shadow_exact,"replayExact":trial.replay_exact,"roundResult":trial.round_result,"terminal":trial.terminal,"censored":trial.censored,
++                "physicalSubsetFingerprint":trial.physical_subset_fingerprint,"runningUpdates":trial.running_updates,
++            },
++            "focal":side,"selection":format!("{selection:?}"),
++        })
++    );
++}
++
++fn selected(case: LeagueCase) -> bool {
++    case.simulation_seed == 101
++        && case.focal_seat == SeatId::One
++        && case.reference == ReferenceProfile::Hard70
++}
++
++fn trace(case: LeagueCase) {
++    if !selected(case) {
++        return;
++    }
++    for mode in ["control", "retry"] {
++        let run = || close_attack_native::capture(case);
++        let (((report, physical), summary), public) = follow_up_capture::run(8128..=9000, || {
++            if mode == "control" {
++                with_quiet_firing_lane_retry_control(run)
++            } else {
++                with_quiet_firing_lane_retry_trial(run)
++            }
++        });
++        if mode == "control" {
++            assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++            assert_eq!(report.physical_subset_fingerprint, "c1a307ed4fcd00ff");
++            assert_eq!(summary.starts, 1);
++            let attempt = &summary.attempts[0];
++            assert_eq!(attempt.start_tick.0, 8143);
++            assert_eq!(attempt.selected_count, 3);
++            assert_eq!(attempt.end, Some(QuietFiringLaneAttemptEnd::NonContiguous));
++            assert_eq!(
++                commands(&physical.inputs, 8152),
++                [("movement", Some("Stop"))]
++            );
++            assert!(public["decisions"].as_array().unwrap().iter().any(|row| row["observed"] == 8151 && row["proposal"] == "Err(UnconfirmedStop)"));
++        }
++        let inputs = physical
++            .inputs
++            .iter()
++            .filter(|input| (8127..=9000).contains(&input.drained_at_tick))
++            .collect::<Vec<_>>();
++        let rival_inputs = physical
++            .rival_inputs
++            .iter()
++            .filter(|input| (8127..=9000).contains(&input.drained_at_tick))
++            .collect::<Vec<_>>();
++        println!(
++            "GRENADIERS_CPU_QUIET_LANE_RETRY_TRACE={}",
++            json!({
++                "mode":mode,"result":report.round_result,"fingerprint":report.physical_subset_fingerprint,
++                "selection":format!("{summary:?}"),"public":public,"inputs":inputs,"rivalInputs":rival_inputs,
++                "events":events(&physical, 8100),
++            })
++        );
++    }
++}
++
++fn computed_attack(case: LeagueCase) {
++    if !selected(case) {
++        return;
++    }
++    let (matched, baseline) = interception(case);
++    let (((trial, sampled), summary), proof) =
++        capture_stall_candidates_at(&[9019, 9040, 9043, 9046], || {
++            with_quiet_firing_lane_retry_window(Tick(9019), Tick(9300), || interception(case))
++        });
++    assert!(!proof.overflowed);
++    assert_eq!(matched.physical_subset_fingerprint, "d95939ed4d05e4ca");
++    assert_eq!(
++        (
++            summary.starts,
++            summary.selections,
++            summary.proof_attempts,
++            summary.plant_count
++        ),
++        (1, 8, 1, 1)
++    );
++    assert_eq!(summary.attempts[0].start_tick.0, 9019);
++    assert_eq!(
++        summary.attempts[0].end,
++        Some(QuietFiringLaneAttemptEnd::PlantCompleted)
++    );
++    assert_eq!(
++        prefix(&baseline.inputs, 9019),
++        prefix(&sampled.inputs, 9019)
++    );
++    assert_eq!(
++        prefix(&baseline.rival_inputs, 9019),
++        prefix(&sampled.rival_inputs, 9019)
++    );
++    assert_eq!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 9019)
++            .collect::<Vec<_>>(),
++        sampled
++            .steps
++            .iter()
++            .take_while(|step| step.tick < 9019)
++            .collect::<Vec<_>>()
++    );
++    let decision = proof
++        .decisions
++        .iter()
++        .find(|decision| decision.execution_tick.0 == 9043)
++        .unwrap();
++    assert!(decision.work_spent <= 65_536);
++    let plant = decision
++        .programs
++        .iter()
++        .find(|program| {
++            program.program.kind == "bentPlant"
++                && program.program.root == Direction::North
++                && program.program.turn == Some(Direction::West)
++                && program.program.switch_offset == Some(39)
++                && program.program.end_offset == Some(66)
++        })
++        .unwrap();
++    assert!(matches!(
++        plant.outcome,
++        StallProgramOutcome::Completed { .. }
++    ));
++    assert_eq!(plant.branches.len(), 4);
++    assert!(
++        plant
++            .branches
++            .iter()
++            .all(|branch| branch.outcome == "completed" && branch.win == Some(true))
++    );
++    assert_eq!(
++        commands(&sampled.inputs, 9043),
++        [("movement", Some("North")), ("bomb", None)]
++    );
++    let placement = sampled
++        .steps
++        .iter()
++        .find(|step| step.tick == 9043)
++        .unwrap()
++        .events
++        .iter()
++        .find_map(|event| {
++            (event.kind == "bombPlaced")
++                .then_some(event.bomb.as_ref())
++                .flatten()
++                .filter(|bomb| bomb.owner == 1 && bomb.cell == [11, 7] && bomb.range == 3)
++        })
++        .expect("ordinary computed bomb placement");
++    let terminal = sampled.steps.last().unwrap();
++    assert_eq!(terminal.tick, 9223);
++    assert!(terminal.actors[0].alive && !terminal.actors[1].alive);
++    let detonated = terminal
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .collect::<Vec<_>>();
++    assert_eq!(detonated.len(), 1);
++    assert_eq!(
++        detonated[0].bomb.as_ref().map(|bomb| bomb.id),
++        Some(placement.id)
++    );
++    assert_eq!(trial.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.physical_subset_fingerprint, "3a7096a8964b3f6b");
++    let ((_, limited), window) =
++        with_quiet_firing_lane_retry_window(Tick(9019), Tick(9019), || interception(case));
++    assert_eq!(
++        (window.starts, window.selections, window.plant_count),
++        (1, 1, 0)
++    );
++    assert_eq!(
++        window.attempts[0].end,
++        Some(QuietFiringLaneAttemptEnd::OutsideWindow)
++    );
++    assert_eq!(
++        prefix(&baseline.inputs, 9019),
++        prefix(&limited.inputs, 9019)
++    );
++    println!(
++        "GRENADIERS_CPU_QUIET_LANE_COMPUTED_ATTACK={}",
++        json!({
++            "control":[matched.round_result.as_ref(),Some(&matched.physical_subset_fingerprint)],
++            "trial":[trial.round_result.as_ref(),Some(&trial.physical_subset_fingerprint)],
++            "selection":format!("{summary:?}"),"firstCommands":commands(&sampled.inputs,9019),
++        "events":events(&sampled,9019),"terminal":sampled.steps.last(),"proof":format!("{:?}",proof.decisions),"shortWindow":format!("{window:?}"),
++        })
++    );
++}
++
++fn interception(case: LeagueCase) -> (LeagueReport, Map41SurvivalCapture) {
++    let ((report, capture), applied) = with_paid_interception(Tick(8683), Direction::North, || {
++        close_attack_native::capture(case)
++    });
++    assert!(applied);
++    (report, capture)
++}
++
++fn events(capture: &Map41SurvivalCapture, from: u64) -> Vec<Value> {
++    capture
++        .steps
++        .iter()
++        .filter(|step| step.tick >= from)
++        .flat_map(|step| {
++            step.events
++                .iter()
++                .filter(|event| {
++                    matches!(
++                        event.kind,
++                        "bombPlaced" | "bombDetonated" | "actorEliminated" | "pickupCollected"
++                    )
++                })
++                .map(|event| json!({"event":event,"actors":step.actors}))
++        })
++        .collect()
++}

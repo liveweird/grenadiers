@@ -1,0 +1,1214 @@
+diff --git a/core/src/cpu/experimental/close_attack_trial.rs b/core/src/cpu/experimental/close_attack_trial.rs
+--- a/core/src/cpu/experimental/close_attack_trial.rs
++++ b/core/src/cpu/experimental/close_attack_trial.rs
+@@ -10 +10 @@
+-    static TICK: Cell<Option<Tick>> = const { Cell::new(None) };
++    static TARGET: Cell<Option<(Tick, Direction, bool)>> = const { Cell::new(None) };
+@@ -18 +18 @@
+-        TICK.set(None);
++        TARGET.set(None);
+@@ -25 +25,23 @@
+-    assert!(TICK.replace(Some(execution)).is_none());
++    run(execution, Direction::East, false, operation)
++}
++
++#[doc(hidden)]
++pub fn with_paid_interception<T>(
++    execution: Tick,
++    direction: Direction,
++    operation: impl FnOnce() -> T,
++) -> (T, bool) {
++    run(execution, direction, true, operation)
++}
++
++fn run<T>(
++    execution: Tick,
++    direction: Direction,
++    require_continuation: bool,
++    operation: impl FnOnce() -> T,
++) -> (T, bool) {
++    assert!(
++        TARGET
++            .replace(Some((execution, direction, require_continuation)))
++            .is_none()
++    );
+@@ -33,2 +55,5 @@
+-pub(super) fn active(execution: Tick) -> bool {
+-    TICK.get() == Some(execution) && !APPLIED.get()
++pub(super) fn target(execution: Tick) -> Option<Direction> {
++    TARGET
++        .get()
++        .filter(|(tick, _, _)| *tick == execution && !APPLIED.get())
++        .map(|(_, direction, _)| direction)
+@@ -45,8 +70,8 @@
+-    let initial_movement = MovementIntent::Direction(Direction::East);
+-    if original.proposal.intent.movement != initial_movement
+-        || original.proposal.intent.manual.is_some()
+-        || attack.proposal.intent.movement != initial_movement
+-        || attack.proposal.intent.manual != Some(ManualIntent::Bomb)
+-        || attack.selected.kind != SelectionKind::FreshTimedPlant
+-        || original.proposal.hold_ticks != attack.proposal.hold_ticks
+-        || original.proposal.execution_tick != attack.proposal.execution_tick
++    let Some((execution, direction, require_continuation)) = TARGET.get() else {
++        return Some(original);
++    };
++    if original.proposal.execution_tick != execution
++        || APPLIED.get()
++        || original.proposal.intent.movement != MovementIntent::Direction(direction)
++        || !same_opening(original, attack)
++        || (require_continuation && attack.continuation.is_none())
+@@ -64,0 +90,10 @@
++
++pub(super) fn same_opening(original: Completed, attack: Completed) -> bool {
++    original.proposal.intent.manual.is_none()
++        && original.selected.kind == SelectionKind::ProjectedMove
++        && attack.proposal.intent.movement == original.proposal.intent.movement
++        && attack.proposal.intent.manual == Some(ManualIntent::Bomb)
++        && attack.selected.kind == SelectionKind::FreshTimedPlant
++        && original.proposal.hold_ticks == attack.proposal.hold_ticks
++        && original.proposal.execution_tick == attack.proposal.execution_tick
++}
+diff --git a/core/src/cpu/experimental/interception_pressure.rs b/core/src/cpu/experimental/interception_pressure.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/interception_pressure.rs
+@@ -0,0 +1,149 @@
++use std::cell::Cell;
++
++use serde::Serialize;
++
++use crate::cpu::{
++    MovementIntent, Observation, ObservedActor, WorkBudget, survival::ObservedBlastGeometry,
++};
++use crate::game::{BlastKind, CellId, Position, Terrain};
++
++use super::{close_attack_trial::same_opening, evaluation::Completed};
++
++#[derive(Clone, Copy, Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct InterceptionPressureSummary {
++    pub checked: u64,
++    pub selected: u64,
++    pub first_tick: Option<u64>,
++    pub first_origin: Option<[u16; 2]>,
++    pub first_outlet: Option<[u16; 2]>,
++    pub extra_work: u64,
++}
++
++thread_local! {
++    static SUMMARY: Cell<Option<InterceptionPressureSummary>> = const { Cell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        SUMMARY.set(None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_interception_pressure<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, InterceptionPressureSummary) {
++    assert!(
++        SUMMARY
++            .replace(Some(InterceptionPressureSummary::default()))
++            .is_none()
++    );
++    let guard = Guard;
++    let result = operation();
++    let summary = SUMMARY.get().expect("active interception comparison");
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn enabled() -> bool {
++    SUMMARY.get().is_some()
++}
++
++pub(super) fn replace(
++    observation: &Observation,
++    original: Option<Completed>,
++    paid: [Option<Completed>; 4],
++    work: &mut WorkBudget,
++) -> Option<Completed> {
++    let original = original?;
++    let MovementIntent::Direction(direction) = original.proposal.intent.movement else {
++        return Some(original);
++    };
++    let Some(attack) = paid[direction as usize]
++        .filter(|attack| attack.continuation.is_some() && same_opening(original, *attack))
++    else {
++        return Some(original);
++    };
++    let Some(bomb) = attack.selected.bomb else {
++        return Some(original);
++    };
++    let (Some(origin), Some(range)) = (bomb.cell, bomb.range) else {
++        return Some(original);
++    };
++    let before = work.spent();
++    let outlet = sole_threatened_outlet(observation, origin, range, work);
++    SUMMARY.set(SUMMARY.get().map(|mut summary| {
++        summary.checked += 1;
++        summary.extra_work += u64::from(work.spent() - before);
++        if let Some(outlet) = outlet {
++            summary.selected += 1;
++            if summary.first_tick.is_none() {
++                summary.first_tick = Some(attack.proposal.execution_tick.0);
++                summary.first_origin = Some([origin.column, origin.row]);
++                summary.first_outlet = Some([outlet.column, outlet.row]);
++            }
++        }
++        summary
++    }));
++    Some(if outlet.is_some() { attack } else { original })
++}
++
++fn sole_threatened_outlet(
++    observation: &Observation,
++    origin: CellId,
++    range: u16,
++    work: &mut WorkBudget,
++) -> Option<CellId> {
++    let parts = observation.parts();
++    if !parts.oil.is_empty() || parts.actors.len() != 2 {
++        return None;
++    }
++    let rival = parts.actors.iter().find_map(|actor| match actor {
++        ObservedActor::Visible(rival)
++            if rival.seat != parts.recipient
++                && rival.alive
++                && rival.equipment.is_none()
++                && rival.effects.is_empty() =>
++        {
++            Some(rival)
++        }
++        _ => None,
++    })?;
++    let center = rival.position.cell()?;
++    let arena = &parts.arena;
++    let terrain_check_cost = 4 * (u32::try_from(arena.blocks.len()).ok()? + 1);
++    work.try_take(terrain_check_cost).ok()?;
++    let mut outlets = [(1_i16, 0_i16), (-1, 0), (0, 1), (0, -1)]
++        .into_iter()
++        .filter_map(|(column, row)| {
++            let tile = CellId::new(
++                center.column.checked_add_signed(column)?,
++                center.row.checked_add_signed(row)?,
++            );
++            (arena.terrain.get(arena.index(tile)?) == Some(&Terrain::Floor)
++                && !arena.blocks.contains(&tile))
++            .then_some(tile)
++        });
++    let outlet = outlets.next()?;
++    if outlets.next().is_some() {
++        return None;
++    }
++    let geometry = ObservedBlastGeometry::new(observation, work)?;
++    (geometry.threatens_position(
++        origin,
++        range,
++        BlastKind::Standard,
++        Position::center(outlet),
++        work,
++    )? && !geometry.threatens_position(
++        origin,
++        range,
++        BlastKind::Standard,
++        rival.position,
++        work,
++    )?)
++    .then_some(outlet)
++}
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -220 +220,4 @@
+-pub use close_attack_trial::with_close_attack_trial;
++pub use close_attack_trial::{with_close_attack_trial, with_paid_interception};
++
++mod interception_pressure;
++pub use interception_pressure::with_interception_pressure;
+diff --git a/core/src/cpu/experimental/ordinary_root_plant_first.rs b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -28 +28,3 @@
+-    let capture_attack = !occupied && super::close_attack_trial::active(execution_tick);
++    let capture_attack = (!occupied)
++        .then(|| super::close_attack_trial::target(execution_tick))
++        .flatten();
+@@ -29,0 +32,2 @@
++    let collect_for_pressure = !occupied && super::interception_pressure::enabled();
++    let mut paid_plants = [None; 4];
+@@ -49 +53 @@
+-                if capture_attack && matches!(program, OwnProgram::Plant(Direction::East)) {
++                if matches!(program, OwnProgram::Plant(root) if capture_attack == Some(root)) {
+@@ -50,0 +55,3 @@
++                }
++                if collect_for_pressure && let OwnProgram::Plant(root) = program {
++                    paid_plants[root as usize] = Some(completed);
+@@ -128,4 +135,5 @@
+-    (
+-        super::close_attack_trial::replacement(best, attack, work),
+-        exhausted,
+-    )
++    best = super::close_attack_trial::replacement(best, attack, work);
++    if collect_for_pressure {
++        best = super::interception_pressure::replace(observation, best, paid_plants, work);
++    }
++    (best, exhausted)
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_interception_capture.rs b/server/src/game/rooms/roster_owner/cpu_challenger_interception_capture.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_interception_capture.rs
+@@ -0,0 +1,115 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, MovementIntent, Observation, ObservedActor,
++        experimental::{Decision, SelectionKind},
++    },
++    game::{CellId, Direction, Position, Terrain, Tick},
++};
++
++pub(in super::super) struct PlantBasis {
++    pub(in super::super) observation: Observation,
++    pub(in super::super) execution: Tick,
++    pub(in super::super) origin: CellId,
++    pub(in super::super) own_now: Position,
++    pub(in super::super) now: Position,
++    pub(in super::super) range: u16,
++    pub(in super::super) direction: Direction,
++    pub(in super::super) work: u32,
++    pub(in super::super) quiet: bool,
++}
++
++thread_local! {
++    static BASES: RefCell<Option<Vec<PlantBasis>>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        BASES.with(|bases| bases.borrow_mut().take());
++    }
++}
++
++pub(in super::super) fn run<T>(operation: impl FnOnce() -> T) -> (T, Vec<PlantBasis>) {
++    BASES.with(|bases| assert!(bases.borrow_mut().replace(Vec::new()).is_none()));
++    let guard = Guard;
++    let result = operation();
++    let bases = BASES.with(|bases| bases.borrow_mut().take().unwrap());
++    drop(guard);
++    (result, bases)
++}
++
++pub(super) fn observe(observation: &Observation, decision: &Decision, work: u32) {
++    BASES.with(|bases| {
++        if let Some(bases) = bases.borrow_mut().as_mut() {
++            if let Some(basis) = capture(observation, decision, work) {
++                assert!(bases.len() < 10_800);
++                bases.push(basis);
++            }
++        }
++    });
++}
++
++fn capture(observation: &Observation, decision: &Decision, work: u32) -> Option<PlantBasis> {
++    let proposal = decision.proposal.as_ref().ok()?;
++    let MovementIntent::Direction(direction) = proposal.intent.movement else {
++        return None;
++    };
++    let selected = decision.diagnostics.selected?;
++    if proposal.intent.manual.is_some()
++        || selected.kind != SelectionKind::ProjectedMove
++        || selected.execution_tick != proposal.execution_tick
++        || selected.movement != proposal.intent.movement
++        || selected.manual != proposal.intent.manual
++    {
++        return None;
++    }
++    let parts = observation.parts();
++    assert_eq!(proposal.execution_tick.0, parts.tick.0 + 1);
++    let [
++        ObservedActor::Visible(first),
++        ObservedActor::Visible(second),
++    ] = parts.actors.as_slice()
++    else {
++        return None;
++    };
++    let (own, rival) = if first.seat == parts.recipient {
++        (first, second)
++    } else {
++        (second, first)
++    };
++    if !own.alive
++        || !rival.alive
++        || own.voluntary_actions_frozen
++        || own.weapon.is_some()
++        || !own.effects.is_empty()
++        || own.live_bomb_count >= own.bomb_capacity
++    {
++        return None;
++    }
++    let origin = own.position.cell()?;
++    if parts.arena.terrain.get(parts.arena.index(origin)?) != Some(&Terrain::Floor)
++        || parts.arena.blocks.contains(&origin)
++    {
++        return None;
++    }
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return None;
++    };
++    if bombs.iter().any(|bomb| bomb.cell == origin) || !parts.oil.is_empty() {
++        return None;
++    }
++    Some(PlantBasis {
++        observation: observation.clone(),
++        execution: proposal.execution_tick,
++        origin,
++        own_now: own.position,
++        now: rival.position,
++        range: own.bomb_range,
++        direction,
++        work,
++        quiet: bombs.is_empty() && parts.flames.is_empty(),
++    })
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs
+@@ -34 +34,3 @@
+-fn capture(case: LeagueCase) -> (super::super::super::LeagueReport, Map41SurvivalCapture) {
++pub(super) fn capture(
++    case: LeagueCase,
++) -> (super::super::super::LeagueReport, Map41SurvivalCapture) {
+@@ -36,6 +38,10 @@
+-        let (((((report, _), _), _), _), _) =
+-            with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
+-                with_ordinary_root_development(|| {
+-                    with_urgent_future_fuse_retained_guard(|| {
+-                        with_quiet_frontier_escape_retreat_development(|| run_strongest(case))
+-                    })
++        replay(case)
++    })
++}
++
++pub(super) fn replay(case: LeagueCase) -> super::super::super::LeagueReport {
++    let (((((report, _), _), _), _), _) =
++        with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++            with_ordinary_root_development(|| {
++                with_urgent_future_fuse_retained_guard(|| {
++                    with_quiet_frontier_escape_retreat_development(|| run_strongest(case))
+@@ -43,4 +49,4 @@
+-            });
+-        move_progress_development_tests::assert_ordinary(&report);
+-        report
+-    })
++            })
++        });
++    move_progress_development_tests::assert_ordinary(&report);
++    report
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_native.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_native.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_native.rs
+@@ -0,0 +1,269 @@
++use grenadiers_core::{
++    cpu::experimental::with_paid_interception,
++    game::{
++        Direction, SeatId, Tick,
++        types::{HALF_FOOTPRINT, UNITS_PER_CELL},
++    },
++};
++use serde_json::json;
++
++use super::super::super::map41_survival_capture::{
++    Map41Actor, Map41Bomb, Map41Input, Map41SurvivalCapture,
++};
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::close_attack_native;
++
++urgent_map_test!(
++    (selected_interception_native_map_29, 29, run),
++    (selected_interception_native_map_37, 37, run),
++);
++
++fn run(case: LeagueCase) {
++    if case.simulation_seed != 101 {
++        return;
++    }
++    let (ticks, origin): (&[u64], [u16; 2]) =
++        match (case.arena_seed, case.focal_seat, case.reference) {
++            (29, SeatId::Two, ReferenceProfile::Standard62) => (&[9907], [5, 4]),
++            (37, SeatId::One, ReferenceProfile::Hard70) => (&[8683, 8710, 8740], [11, 6]),
++            _ => return,
++        };
++    let (control, baseline) = close_attack_native::capture(case);
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    for &execution in ticks {
++        compare(case, &control, &baseline, execution, origin);
++    }
++}
++
++fn compare(
++    case: LeagueCase,
++    control: &super::super::super::LeagueReport,
++    baseline: &Map41SurvivalCapture,
++    execution: u64,
++    origin: [u16; 2],
++) {
++    let ((trial, sampled), applied) =
++        with_paid_interception(Tick(execution), Direction::North, || {
++            close_attack_native::capture(case)
++        });
++    assert!(applied, "completed matching plant at {execution}");
++    assert_eq!(
++        prefix(&baseline.inputs, execution),
++        prefix(&sampled.inputs, execution)
++    );
++    assert_eq!(
++        prefix(&baseline.rival_inputs, execution),
++        prefix(&sampled.rival_inputs, execution)
++    );
++    assert_eq!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution)
++            .collect::<Vec<_>>(),
++        sampled
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        commands(&baseline.inputs, execution),
++        [("movement", Some("North"))]
++    );
++    assert_eq!(
++        commands(&sampled.inputs, execution),
++        [("movement", Some("North")), ("bomb", None)]
++    );
++    assert_eq!(
++        commands(&baseline.rival_inputs, execution),
++        commands(&sampled.rival_inputs, execution)
++    );
++
++    let focal = usize::from(case.focal_seat == SeatId::Two);
++    let rival = 1 - focal;
++    let (placed, placement) = sampled
++        .steps
++        .iter()
++        .find(|step| step.tick == execution)
++        .and_then(|step| {
++            let placed = step
++                .events
++                .iter()
++                .find(|event| {
++                    event.kind == "bombPlaced"
++                        && event
++                            .bomb
++                            .as_ref()
++                            .is_some_and(|bomb| bomb.owner == step.actors[focal].id)
++                })?
++                .bomb
++                .as_ref()?;
++            Some((placed, step))
++        })
++        .expect("ordinary accepted input placed the bomb");
++    assert_eq!(placed.cell, origin);
++    assert_eq!(placed.range, 3);
++    assert_eq!(placed.placed_at, execution);
++    let blast = sampled.steps.iter().find(|step| {
++        step.events.iter().any(|event| {
++            event.kind == "bombDetonated"
++                && event.bomb.as_ref().is_some_and(|bomb| bomb.id == placed.id)
++        })
++    });
++    let deadline = blast.map(|step| step.tick + 30);
++    assert_eq!(deadline, Some(execution + 210));
++    let focal_death = sampled
++        .steps
++        .iter()
++        .find(|step| !step.actors[focal].alive)
++        .map(|step| step.tick);
++    let rival_death = sampled
++        .steps
++        .iter()
++        .find(|step| !step.actors[rival].alive)
++        .map(|step| step.tick);
++    let first_path_difference = baseline
++        .steps
++        .iter()
++        .zip(&sampled.steps)
++        .find(|(base, changed)| base.actors[rival] != changed.actors[rival])
++        .map(|(base, changed)| {
++            (
++                base.tick,
++                base.actors[focal],
++                changed.actors[focal],
++                base.actors[rival],
++                changed.actors[rival],
++            )
++        });
++    let first_input_difference =
++        first_input_difference(&baseline.rival_inputs, &sampled.rival_inputs);
++    let first_rival_change = first_input_difference
++        .into_iter()
++        .flat_map(|(before, after)| [before, after])
++        .flatten()
++        .map(|input| input.drained_at_tick + 1)
++        .min()
++        .expect("rival input differs");
++    let first_focal_path_difference = baseline
++        .steps
++        .iter()
++        .zip(&sampled.steps)
++        .find(|(base, changed)| base.actors[focal] != changed.actors[focal])
++        .map(|(base, _)| base.tick);
++    let detonation_tick = execution + 180;
++    assert!((execution + 1..detonation_tick).contains(&first_rival_change));
++    assert!(
++        first_path_difference
++            .is_some_and(|(tick, ..)| (execution + 1..detonation_tick).contains(&tick))
++    );
++    assert!(plants_between(baseline, execution, first_rival_change).is_empty());
++    assert!(plants_between(&sampled, execution, first_rival_change).is_empty());
++    let comparison = blast.and_then(|blast| {
++        let control_step = baseline.steps.iter().find(|step| step.tick == blast.tick)?;
++        let hazard = sampled.hazard_tail.iter().find(|hazard| hazard.tick == blast.tick)?;
++        let new_flames = hazard.flames.iter().filter(|flame| Some(flame.expires_at) == deadline).map(|flame| flame.cell).collect::<Vec<_>>();
++        let source_count = blast.events.iter().filter(|event| event.kind == "bombDetonated").count();
++        let other_flame_overlap = hazard.flames.iter().any(|flame| Some(flame.expires_at) != deadline && overlaps(blast.actors[rival], flame.cell));
++        let control_overlap = new_flames.iter().any(|&cell| overlaps(control_step.actors[rival], cell));
++        let trial_overlap = new_flames.iter().any(|&cell| overlaps(blast.actors[rival], cell));
++        assert_eq!(source_count, 1);
++        assert!(control_overlap && !trial_overlap && !other_flame_overlap);
++        Some(json!({
++            "tick": blast.tick, "controlRival": control_step.actors[rival], "trialRival": blast.actors[rival], "trialFocal": blast.actors[focal],
++            "sourceCount": source_count, "newFlames": new_flames, "olderFlameOverlapTrialRival": other_flame_overlap,
++            "controlRivalOverlaps": control_overlap, "trialRivalOverlaps": trial_overlap,
++        }))
++    });
++    assert!(comparison.is_some());
++    assert_eq!(focal_death, None);
++    assert_eq!(rival_death, None);
++    assert!(sampled.steps.last().unwrap().tick >= deadline.unwrap());
++    assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(
++        (control.running_updates, trial.running_updates),
++        (10_800, 10_800)
++    );
++    let expected = match execution {
++        9907 => ("3d06b447470e9f0f", "0f66709c600b52db"),
++        8683 => ("dd61ee011160f5b3", "d95939ed4d05e4ca"),
++        8710 => ("dd61ee011160f5b3", "8210b6bcdaf701e1"),
++        8740 => ("dd61ee011160f5b3", "79087548c0a8e38c"),
++        _ => unreachable!("frozen interception execution"),
++    };
++    assert_eq!(
++        (
++            control.physical_subset_fingerprint.as_str(),
++            trial.physical_subset_fingerprint.as_str()
++        ),
++        expected
++    );
++    println!(
++        "GRENADIERS_CPU_INTERCEPTION_NATIVE={}",
++        json!({
++            "map": case.arena_seed, "seat": format!("{:?}", case.focal_seat), "reference": format!("{:?}", case.reference),
++            "execution": execution, "placement": placed, "placementActors": placement.actors,
++            "detonation": comparison, "flameExpiry": deadline,
++            "focalDeath": focal_death, "rivalDeath": rival_death,
++            "lastObservedTick": sampled.steps.last().unwrap().tick,
++            "firstRivalPathDifference": first_path_difference, "firstRivalInputDifference": first_input_difference,
++            "firstFocalPathDifference": first_focal_path_difference,
++            "controlSubsequentPlantsBeforeDetonation": plants_between(baseline, execution, detonation_tick),
++            "trialSubsequentPlantsBeforeDetonation": plants_between(&sampled, execution, detonation_tick),
++            "controlTerminal": (control.round_result.as_ref(), &control.physical_subset_fingerprint, control.running_updates),
++            "trialTerminal": (trial.round_result.as_ref(), &trial.physical_subset_fingerprint, trial.running_updates),
++        })
++    );
++}
++
++fn plants_between(
++    capture: &Map41SurvivalCapture,
++    execution: u64,
++    deadline: u64,
++) -> Vec<&Map41Bomb> {
++    capture
++        .steps
++        .iter()
++        .skip_while(|step| step.tick <= execution)
++        .take_while(|step| step.tick < deadline)
++        .flat_map(|step| &step.events)
++        .filter(|event| event.kind == "bombPlaced")
++        .filter_map(|event| event.bomb.as_ref())
++        .collect()
++}
++
++pub(super) fn prefix(inputs: &[Map41Input], execution: u64) -> &[Map41Input] {
++    &inputs[..inputs.partition_point(|input| input.drained_at_tick < execution - 1)]
++}
++
++pub(super) fn commands(inputs: &[Map41Input], execution: u64) -> Vec<(&str, Option<&str>)> {
++    inputs
++        .iter()
++        .filter(|input| input.drained_at_tick == execution - 1)
++        .map(|input| (input.kind, input.movement.as_deref()))
++        .collect()
++}
++
++pub(super) fn first_input_difference<'a>(
++    baseline: &'a [Map41Input],
++    sampled: &'a [Map41Input],
++) -> Option<(Option<&'a Map41Input>, Option<&'a Map41Input>)> {
++    let difference = baseline
++        .iter()
++        .zip(sampled)
++        .take_while(|(first, second)| first == second)
++        .count();
++    let before = baseline.get(difference);
++    let after = sampled.get(difference);
++    (before != after).then_some((before, after))
++}
++
++pub(super) fn overlaps(actor: Map41Actor, cell: [u16; 2]) -> bool {
++    let x = i32::from(cell[0]) * UNITS_PER_CELL;
++    let y = i32::from(cell[1]) * UNITS_PER_CELL;
++    actor.x - HALF_FOOTPRINT < x + UNITS_PER_CELL
++        && actor.x + HALF_FOOTPRINT > x
++        && actor.y - HALF_FOOTPRINT < y + UNITS_PER_CELL
++        && actor.y + HALF_FOOTPRINT > y
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_pressure.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_pressure.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_pressure.rs
+@@ -0,0 +1,201 @@
++use grenadiers_core::{cpu::experimental::with_interception_pressure, game::SeatId};
++use serde_json::json;
++
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::close_attack_native;
++use super::interception_native::{commands, first_input_difference, overlaps, prefix};
++
++const FIRST_SELECTION: u64 = 7_639;
++
++urgent_map_test!(
++    (selected_interception_pressure_map_11, 11, run),
++    (selected_interception_pressure_map_17, 17, run),
++    (selected_interception_pressure_map_23, 23, run),
++    (selected_interception_pressure_map_29, 29, run),
++    (selected_interception_pressure_map_31, 31, run),
++    (selected_interception_pressure_map_37, 37, run),
++    (selected_interception_pressure_map_41, 41, run),
++    (selected_interception_pressure_map_43, 43, run),
++);
++
++fn run(case: LeagueCase) {
++    let (trial, summary) = with_interception_pressure(|| close_attack_native::replay(case));
++    assert!(summary.selected <= summary.checked);
++    assert_eq!(summary.first_tick.is_some(), summary.selected > 0);
++    println!(
++        "GRENADIERS_CPU_INTERCEPTION_PRESSURE={}",
++        json!({
++            "trial": trial,
++            "selection": summary,
++        })
++    );
++}
++
++#[test]
++#[ignore = "first visible single-exit selection against its matched native control"]
++fn selected_interception_pressure_first_native_map37() {
++    move_progress_development_tests::run_map(37, |case| {
++        if case.simulation_seed == 101
++            && case.focal_seat == SeatId::One
++            && case.reference == ReferenceProfile::Hard70
++        {
++            compare_first_selection(case);
++        }
++    });
++}
++
++fn compare_first_selection(case: LeagueCase) {
++    let (control, baseline) = close_attack_native::capture(case);
++    let ((trial, sampled), summary) =
++        with_interception_pressure(|| close_attack_native::capture(case));
++    assert_eq!(summary.selected, 12);
++    assert_eq!(summary.first_tick, Some(FIRST_SELECTION));
++    assert_eq!(summary.first_origin, Some([11, 4]));
++    assert_eq!(summary.first_outlet, Some([11, 7]));
++    assert!(
++        control.shadow_exact && control.replay_exact && trial.shadow_exact && trial.replay_exact
++    );
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(control.running_updates, 10_800);
++    assert_eq!(trial.running_updates, 10_800);
++    assert_eq!(control.physical_subset_fingerprint, "dd61ee011160f5b3");
++    assert_eq!(trial.physical_subset_fingerprint, "80e33b34e3026053");
++
++    assert_eq!(
++        prefix(&baseline.inputs, FIRST_SELECTION),
++        prefix(&sampled.inputs, FIRST_SELECTION)
++    );
++    assert_eq!(
++        prefix(&baseline.rival_inputs, FIRST_SELECTION),
++        prefix(&sampled.rival_inputs, FIRST_SELECTION)
++    );
++    assert_eq!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < FIRST_SELECTION)
++            .collect::<Vec<_>>(),
++        sampled
++            .steps
++            .iter()
++            .take_while(|step| step.tick < FIRST_SELECTION)
++            .collect::<Vec<_>>()
++    );
++    let control_commands = commands(&baseline.inputs, FIRST_SELECTION);
++    let trial_commands = commands(&sampled.inputs, FIRST_SELECTION);
++    assert_eq!(control_commands.len(), 1);
++    assert_eq!(control_commands[0].0, "movement");
++    assert_eq!(trial_commands, [control_commands[0], ("bomb", None)]);
++    assert_eq!(
++        commands(&baseline.rival_inputs, FIRST_SELECTION),
++        commands(&sampled.rival_inputs, FIRST_SELECTION)
++    );
++
++    let focal = 0;
++    let rival = 1;
++    let placement = sampled
++        .steps
++        .iter()
++        .find(|step| step.tick == FIRST_SELECTION)
++        .expect("captured placement update");
++    let placed = placement
++        .events
++        .iter()
++        .find(|event| {
++            event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.owner == placement.actors[focal].id)
++        })
++        .and_then(|event| event.bomb.as_ref())
++        .expect("policy-selected input placed a focal bomb");
++    assert_eq!(placed.cell, [11, 4]);
++    assert_eq!(placed.placed_at, FIRST_SELECTION);
++    assert_eq!(placed.range, 3);
++
++    let detonation = sampled
++        .steps
++        .iter()
++        .find(|step| {
++            step.events.iter().any(|event| {
++                event.kind == "bombDetonated"
++                    && event.bomb.as_ref().is_some_and(|bomb| bomb.id == placed.id)
++            })
++        })
++        .expect("policy-selected bomb detonated");
++    let expiry = detonation.tick + 30;
++    assert_eq!(detonation.tick, FIRST_SELECTION + 180);
++    assert!(
++        sampled
++            .steps
++            .iter()
++            .filter(|step| (FIRST_SELECTION..=expiry).contains(&step.tick))
++            .all(|step| step.actors[focal].alive)
++    );
++    assert!(sampled.steps.iter().any(|step| step.tick == expiry));
++
++    let control_at_blast = baseline
++        .steps
++        .iter()
++        .find(|step| step.tick == detonation.tick)
++        .expect("matched control reaches detonation update");
++    let hazards = sampled
++        .hazard_tail
++        .iter()
++        .find(|hazard| hazard.tick == detonation.tick)
++        .expect("detonation hazards captured");
++    let flames = hazards
++        .flames
++        .iter()
++        .filter(|flame| flame.expires_at == expiry)
++        .map(|flame| flame.cell)
++        .collect::<Vec<_>>();
++    let detonation_sources = detonation
++        .events
++        .iter()
++        .filter(|event| event.kind == "bombDetonated")
++        .count();
++    let control_rival_overlap = flames
++        .iter()
++        .any(|&cell| overlaps(control_at_blast.actors[rival], cell));
++    let trial_rival_overlap = flames
++        .iter()
++        .any(|&cell| overlaps(detonation.actors[rival], cell));
++    assert_eq!(detonation_sources, 1);
++    assert!(flames.contains(&[11, 7]));
++    assert_eq!(control_at_blast.actors[rival].cell, Some([12, 7]));
++    assert_eq!(detonation.actors[rival].cell, Some([12, 7]));
++    assert!(!control_rival_overlap && !trial_rival_overlap);
++    let first_rival_input_difference =
++        first_input_difference(&baseline.rival_inputs, &sampled.rival_inputs);
++    let first_rival_path_difference = baseline
++        .steps
++        .iter()
++        .zip(&sampled.steps)
++        .find(|(base, changed)| base.actors[rival] != changed.actors[rival])
++        .map(|(base, changed)| (base.tick, base.actors[rival], changed.actors[rival]));
++    assert_eq!(
++        first_rival_path_difference.map(|(tick, ..)| tick),
++        Some(7642)
++    );
++
++    println!(
++        "GRENADIERS_CPU_INTERCEPTION_PRESSURE_NATIVE={}",
++        json!({
++            "execution": FIRST_SELECTION, "selection": summary,
++            "placement": placed, "placementActors": placement.actors,
++            "detonationTick": detonation.tick, "flameExpiry": expiry,
++            "detonationSources": detonation_sources, "newFlames": flames,
++            "controlRivalAtDetonation": control_at_blast.actors[rival],
++            "trialRivalAtDetonation": detonation.actors[rival],
++            "controlRivalOverlapsNewFlames": control_rival_overlap,
++            "trialRivalOverlapsNewFlames": trial_rival_overlap,
++            "firstRivalInputDifference": first_rival_input_difference,
++            "firstRivalPathDifference": first_rival_path_difference,
++            "controlTerminal": (control.round_result, control.physical_subset_fingerprint),
++            "trialTerminal": (trial.round_result, trial.physical_subset_fingerprint),
++        })
++    );
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_proof.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_proof.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_proof.rs
+@@ -0,0 +1,73 @@
++use grenadiers_core::{
++    cpu::experimental::{StallProgramOutcome, capture_stall_candidates_at},
++    game::{Direction, SeatId},
++};
++use serde_json::json;
++
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::close_attack_native;
++
++urgent_map_test!(
++    (selected_interception_proof_map_11, 11, run),
++    (selected_interception_proof_map_17, 17, run),
++    (selected_interception_proof_map_23, 23, run),
++    (selected_interception_proof_map_29, 29, run),
++    (selected_interception_proof_map_37, 37, run),
++    (selected_interception_proof_map_43, 43, run),
++);
++
++fn run(case: LeagueCase) {
++    use Direction::{North, South, West};
++    use ReferenceProfile::{Hard70, Standard62};
++    use SeatId::{One, Two};
++
++    if case.simulation_seed != 101 {
++        return;
++    }
++    let candidates: &[(u64, Direction)] = match (case.arena_seed, case.focal_seat, case.reference) {
++        (11, One, Standard62) => &[(3691, North)],
++        (17, Two, Hard70) => &[(6046, North)],
++        (23, One, Standard62) => &[(7423, North)],
++        (29, Two, Standard62) => &[(9880, West), (9907, North)],
++        (37, One, Hard70) => &[(8683, North), (8710, North), (8740, North)],
++        (37, Two, Hard70) => &[(8776, South)],
++        (43, One, Hard70) => &[(4873, West), (4900, West)],
++        (43, Two, Standard62) => &[(8734, South)],
++        _ => return,
++    };
++    let ticks = candidates.iter().map(|(tick, _)| *tick).collect::<Vec<_>>();
++    let ((report, _), capture) =
++        capture_stall_candidates_at(&ticks, || close_attack_native::capture(case));
++    assert!(!capture.overflowed);
++    assert_eq!(report.round_result.as_deref(), Some("Draw(Timeout)"));
++    for (tick, direction) in candidates {
++        let decision = capture
++            .decisions
++            .iter()
++            .find(|decision| decision.execution_tick.0 == *tick)
++            .expect("ordinary decision at screened tick");
++        let roots = decision
++            .programs
++            .iter()
++            .filter(|root| matches!(root.program.kind, "plant" | "bentPlant"))
++            .map(|root| {
++                let completed = matches!(root.outcome, StallProgramOutcome::Completed { .. });
++                json!({
++                    "program": format!("{:?}", root.program),
++                    "matchingMovement": root.program.root == *direction,
++                    "outcome": format!("{:?}", root.outcome), "completed": completed,
++                    "workAfter": root.work_after, "branches": format!("{:?}", root.branches),
++                })
++            })
++            .collect::<Vec<_>>();
++        println!(
++            "GRENADIERS_CPU_INTERCEPTION_PROOF={}",
++            json!({
++                "map": case.arena_seed, "seat": format!("{:?}", case.focal_seat), "reference": format!("{:?}", case.reference),
++                "execution": tick, "proposal": format!("{:?}", decision.proposal), "selected": format!("{:?}", decision.selected),
++                "occupied": decision.occupied, "work": decision.work_spent,
++                "fingerprint": report.physical_subset_fingerprint, "plants": roots,
++            })
++        );
++    }
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_screen.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_screen.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_interception_screen.rs
+@@ -0,0 +1,184 @@
++use grenadiers_core::{
++    cpu::{ObservedArena, experimental::close_attack_current_blast},
++    game::{CellId, Position, SeatId, Terrain},
++};
++use serde::Serialize;
++use serde_json::json;
++
++use super::super::super::super::search::interception_capture::{self, PlantBasis};
++use super::super::super::map41_survival_capture::{
++    Map41Actor, Map41SurvivalCapture, Map41SurvivalStep,
++};
++use super::super::{LeagueCase, move_progress_development_tests};
++use super::close_attack_native;
++
++urgent_map_test!(
++    (selected_interception_screen_map_11, 11, run),
++    (selected_interception_screen_map_17, 17, run),
++    (selected_interception_screen_map_23, 23, run),
++    (selected_interception_screen_map_29, 29, run),
++    (selected_interception_screen_map_31, 31, run),
++    (selected_interception_screen_map_37, 37, run),
++    (selected_interception_screen_map_41, 41, run),
++    (selected_interception_screen_map_43, 43, run),
++);
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Witness {
++    execution: u64,
++    detonation: u64,
++    origin: [u16; 2],
++    range: u16,
++    movement: String,
++    latest_work: u32,
++    quiet: bool,
++    threatened_at_observation: bool,
++    focal_threatened_at_detonation: bool,
++    later_control_plant_at_origin: bool,
++    same_update_detonations: usize,
++    rival_at_observation: [i32; 2],
++    rival_at_detonation: [i32; 2],
++    rival_tile_at_detonation: [u16; 2],
++    rival_exits_in_placement_terrain: usize,
++    rival_degree_at_observation: usize,
++    rival_displacement_last_twelve: [i32; 2],
++    focal_at_detonation: [i32; 2],
++}
++
++fn run(case: LeagueCase) {
++    if case.simulation_seed != 101 {
++        return;
++    }
++    let ((report, capture), bases) =
++        interception_capture::run(|| close_attack_native::capture(case));
++    let mut witnesses = Vec::new();
++    if report.round_result.as_deref() == Some("Draw(Timeout)") {
++        witnesses.extend(
++            bases
++                .iter()
++                .filter_map(|basis| evaluate(basis, case, &capture)),
++        );
++    }
++    println!(
++        "GRENADIERS_CPU_INTERCEPTION_SCREEN={}",
++        json!({
++            "map": case.arena_seed, "seat": format!("{:?}", case.focal_seat),
++            "reference": format!("{:?}", case.reference),
++            "result": report.round_result, "updates": report.running_updates,
++            "fingerprint": report.physical_subset_fingerprint,
++            "shadowExact": report.shadow_exact, "replayExact": report.replay_exact,
++            "bases": bases.len(), "witnesses": witnesses,
++        })
++    );
++}
++
++fn evaluate(
++    basis: &PlantBasis,
++    case: LeagueCase,
++    capture: &Map41SurvivalCapture,
++) -> Option<Witness> {
++    let focal = usize::from(case.focal_seat == SeatId::Two);
++    let rival = 1 - focal;
++    let execution = basis.execution.0;
++    let fuse = basis.observation.parts().rules.settings.bomb_fuse_ticks();
++    let detonation = execution + fuse;
++    let live_origin = [basis.origin.column, basis.origin.row];
++    let observation = step(capture, basis.observation.parts().tick.0)?;
++    assert_eq!(position(observation.actors[focal]), basis.own_now);
++    assert_eq!(position(observation.actors[rival]), basis.now);
++    let start = step(capture, execution)?;
++    let target = step(capture, detonation)?;
++    if start.actors[focal].cell != Some(live_origin)
++        || start.events.iter().any(|event| {
++            event.kind == "bombPlaced"
++                && event
++                    .bomb
++                    .as_ref()
++                    .is_some_and(|bomb| bomb.cell == live_origin)
++        })
++        || !target.actors[rival].alive
++        || !threatens(basis, position(target.actors[rival]))
++    {
++        return None;
++    }
++    let past = step(capture, basis.observation.parts().tick.0.checked_sub(12)?)?;
++    let target_tile = target.actors[rival].cell?;
++    let placement_terrain = &basis.observation.parts().arena;
++    let after_start = &capture.steps[(execution - capture.steps[0].tick + 1) as usize..];
++    Some(Witness {
++        execution,
++        detonation,
++        origin: live_origin,
++        range: basis.range,
++        movement: format!("{:?}", basis.direction),
++        latest_work: basis.work,
++        quiet: basis.quiet,
++        threatened_at_observation: threatens(basis, basis.now),
++        focal_threatened_at_detonation: threatens(basis, position(target.actors[focal])),
++        later_control_plant_at_origin: after_start
++            .iter()
++            .take_while(|step| step.tick <= detonation)
++            .flat_map(|step| &step.events)
++            .any(|event| {
++                event.kind == "bombPlaced"
++                    && event
++                        .bomb
++                        .as_ref()
++                        .is_some_and(|bomb| bomb.cell == live_origin)
++            }),
++        same_update_detonations: target
++            .events
++            .iter()
++            .filter(|event| event.kind == "bombDetonated")
++            .count(),
++        rival_at_observation: [basis.now.x, basis.now.y],
++        rival_at_detonation: [target.actors[rival].x, target.actors[rival].y],
++        rival_tile_at_detonation: target_tile,
++        rival_exits_in_placement_terrain: degree(
++            placement_terrain,
++            CellId::new(target_tile[0], target_tile[1]),
++        ),
++        rival_degree_at_observation: degree(placement_terrain, basis.now.cell()?),
++        rival_displacement_last_twelve: [
++            basis.now.x - past.actors[rival].x,
++            basis.now.y - past.actors[rival].y,
++        ],
++        focal_at_detonation: [target.actors[focal].x, target.actors[focal].y],
++    })
++}
++
++fn threatens(basis: &PlantBasis, target: Position) -> bool {
++    close_attack_current_blast(&basis.observation, basis.origin, basis.range, target)
++        .expect("frozen development blast fits diagnostic allowance")
++}
++
++fn step(capture: &Map41SurvivalCapture, tick: u64) -> Option<&Map41SurvivalStep> {
++    let offset = tick.checked_sub(capture.steps.first()?.tick)?;
++    let step = capture.steps.get(usize::try_from(offset).ok()?)?;
++    assert_eq!(step.tick, tick);
++    Some(step)
++}
++
++fn position(actor: Map41Actor) -> Position {
++    Position {
++        x: actor.x,
++        y: actor.y,
++    }
++}
++
++fn degree(arena: &ObservedArena, center: CellId) -> usize {
++    [(1_i16, 0_i16), (-1, 0), (0, 1), (0, -1)]
++        .into_iter()
++        .filter_map(|(column, row)| {
++            Some(CellId::new(
++                center.column.checked_add_signed(column)?,
++                center.row.checked_add_signed(row)?,
++            ))
++        })
++        .filter(|&cell| {
++            arena.index(cell).and_then(|index| arena.terrain.get(index)) == Some(&Terrain::Floor)
++                && !arena.blocks.contains(&cell)
++        })
++        .count()
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map41_survival_capture.rs
+@@ -15,0 +16 @@
++    pub(super) rival_inputs: Vec<Map41Input>,
+@@ -104,0 +106 @@
++    rival_inputs: Vec<Map41Input>,
+@@ -118,0 +121 @@
++            rival_inputs: Vec::new(),
+@@ -187,0 +191 @@
++            rival_inputs: capture.rival_inputs,
+@@ -199,3 +202,0 @@
+-        if seat != capture.focal_seat {
+-            return;
+-        }
+@@ -208 +209,6 @@
+-        if capture.inputs.len() == MAX_STEPS {
++        let inputs = if seat == capture.focal_seat {
++            &mut capture.inputs
++        } else {
++            &mut capture.rival_inputs
++        };
++        if inputs.len() == MAX_STEPS {
+@@ -212 +218 @@
+-        capture.inputs.push(Map41Input {
++        inputs.push(Map41Input {
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -198,0 +199,12 @@
++
++#[path = "cpu_challenger_league_interception_screen.rs"]
++mod interception_screen;
++
++#[path = "cpu_challenger_league_interception_proof.rs"]
++mod interception_proof;
++
++#[path = "cpu_challenger_league_interception_native.rs"]
++mod interception_native;
++
++#[path = "cpu_challenger_league_interception_pressure.rs"]
++mod interception_pressure;
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -26,0 +27,3 @@
++#[cfg(test)]
++#[path = "cpu_challenger_interception_capture.rs"]
++pub(super) mod interception_capture;
+@@ -242,0 +246,2 @@
++        #[cfg(test)]
++        interception_capture::observe(observation, &decision, work.spent());

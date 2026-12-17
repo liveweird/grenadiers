@@ -1,0 +1,1782 @@
+diff --git a/core/src/cpu/experimental/map37_firing_lane_trial.rs b/core/src/cpu/experimental/map37_firing_lane_trial.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/map37_firing_lane_trial.rs
+@@ -0,0 +1,550 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{Direction, Position, SeatId, Tick};
++
++use super::evaluation::Completed;
++use super::scene::TacticalScene;
++use super::{SelectedProgramDiagnostic, SelectionKind};
++
++const FIRST_EXECUTION: Tick = Tick(9_019);
++const LAST_EXECUTION: Tick = Tick(9_052);
++const FIRST_OWN: Position = Position {
++    x: 11_776,
++    y: 6_361,
++};
++const FIRST_RIVAL: Position = Position {
++    x: 12_800,
++    y: 7_872,
++};
++const TARGET_COLUMN: i32 = 11;
++const TARGET_ROW: i32 = 7;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FiringLaneProof {
++    OrdinarySouthCompleted,
++    StagedSouthThenNorthCompleted,
++    StagedSouthThenNorthRejected,
++    StagedSouthThenNorthExhausted,
++    Refused,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FiringLaneStop {
++    Arrived,
++    Deadline,
++    SceneChanged,
++    NonContiguousDecision,
++    NoSouthProgress,
++    OriginalNotProjectedMove,
++    OrdinarySouthUnavailable,
++    StagedRouteRejected,
++    WorkExhausted,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FiringLaneCommandWitness {
++    pub execution_tick: Tick,
++    pub own_position: Position,
++    pub original: Option<SelectedProgramDiagnostic>,
++    pub selected: Option<SelectedProgramDiagnostic>,
++    pub proof: Map37FiringLaneProof,
++    pub work_before: u32,
++    pub work_spent: u32,
++    pub hypotheses_reduced: bool,
++    pub stop: Option<Map37FiringLaneStop>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Map37FiringLanePlantOutcome {
++    Completed,
++    Rejected,
++    WorkExhausted,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Map37FiringLanePlantWitness {
++    pub execution_tick: Tick,
++    pub own_position: Position,
++    pub original: Option<SelectedProgramDiagnostic>,
++    pub selected: Option<SelectedProgramDiagnostic>,
++    pub outcome: Map37FiringLanePlantOutcome,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub hypotheses_reduced: bool,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Map37FiringLaneSummary {
++    pub commands: Vec<Map37FiringLaneCommandWitness>,
++    pub plant: Option<Map37FiringLanePlantWitness>,
++    pub started: bool,
++    pub stopped: bool,
++}
++
++struct State {
++    mode: Mode,
++    summary: Map37FiringLaneSummary,
++    last_execution: Option<Tick>,
++    last_position: Option<Position>,
++    pending_work_before: Option<u32>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Mode {
++    Straight,
++    SouthThenNorth,
++    SouthThenNorthAndPlant,
++}
++
++impl State {
++    fn new(mode: Mode) -> Self {
++        Self {
++            mode,
++            summary: Map37FiringLaneSummary::default(),
++            last_execution: None,
++            last_position: None,
++            pending_work_before: None,
++        }
++    }
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_map37_firing_lane_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Map37FiringLaneSummary) {
++    run(Mode::Straight, operation)
++}
++
++#[doc(hidden)]
++pub fn with_map37_south_then_north_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Map37FiringLaneSummary) {
++    run(Mode::SouthThenNorth, operation)
++}
++
++#[doc(hidden)]
++pub fn with_map37_south_then_north_and_plant_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Map37FiringLaneSummary) {
++    run(Mode::SouthThenNorthAndPlant, operation)
++}
++
++fn run<T>(mode: Mode, operation: impl FnOnce() -> T) -> (T, Map37FiringLaneSummary) {
++    STATE.with(|state| {
++        assert!(state.borrow().is_none());
++        *state.borrow_mut() = Some(State::new(mode));
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .expect("Map37 firing-lane trial scope must remain active")
++            .summary
++            .clone()
++    });
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn begin_staged(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    straight_south_missing: bool,
++    exhausted: bool,
++    work: &WorkBudget,
++) -> bool {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return false;
++        };
++        if !matches!(
++            state.mode,
++            Mode::SouthThenNorth | Mode::SouthThenNorthAndPlant
++        ) || state.summary.stopped
++            || !straight_south_missing
++            || exhausted
++            || work.exhausted()
++        {
++            return false;
++        }
++        let Some(original) = original else {
++            return false;
++        };
++        if !state.summary.started {
++            if !initial_exact(observation, scene, execution, original) {
++                return false;
++            }
++            state.summary.started = true;
++        } else if let Some(reason) =
++            continuation_failure(state, observation, scene, execution, original)
++        {
++            stop(
++                state,
++                execution,
++                scene.own.position,
++                Some(original),
++                work,
++                reason,
++            );
++            return false;
++        }
++        state.pending_work_before = Some(work.spent());
++        true
++    })
++}
++
++pub(super) fn begin_plant(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    ordinary_bomb_completed: bool,
++    exhausted: bool,
++    work: &WorkBudget,
++) -> bool {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return false;
++        };
++        if state.mode != Mode::SouthThenNorthAndPlant
++            || state.summary.stopped
++            || ordinary_bomb_completed
++            || exhausted
++            || work.exhausted()
++            || execution != Tick(9_043)
++            || state.last_execution != Some(Tick(9_040))
++            || state.summary.commands.last().is_none_or(|command| {
++                command.execution_tick != Tick(9_040)
++                    || command.proof != Map37FiringLaneProof::StagedSouthThenNorthCompleted
++                    || command.stop.is_some()
++            })
++            || !quiet(observation)
++            || scene.rival.position != FIRST_RIVAL
++            || !fully_inside_target(scene.own.position)
++        {
++            return false;
++        }
++        state.pending_work_before = Some(work.spent());
++        true
++    })
++}
++
++pub(super) fn finish_plant(
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    plant: Option<Completed>,
++    work: &WorkBudget,
++    exhausted: bool,
++) -> Option<Completed> {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot
++            .as_mut()
++            .filter(|state| state.mode == Mode::SouthThenNorthAndPlant)
++        else {
++            return original;
++        };
++        let work_before = state.pending_work_before.take().unwrap_or(work.spent());
++        state.summary.plant = Some(Map37FiringLanePlantWitness {
++            execution_tick: execution,
++            own_position: scene.own.position,
++            original: original.map(|candidate| candidate.selected),
++            selected: plant.map(|candidate| candidate.selected),
++            outcome: if plant.is_some() {
++                Map37FiringLanePlantOutcome::Completed
++            } else if exhausted {
++                Map37FiringLanePlantOutcome::WorkExhausted
++            } else {
++                Map37FiringLanePlantOutcome::Rejected
++            },
++            work_before,
++            work_after: work.spent(),
++            hypotheses_reduced: false,
++        });
++        state.summary.stopped = true;
++        plant.or(original)
++    })
++}
++
++pub(super) fn staged_failed(
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    work_before: u32,
++    work: &WorkBudget,
++    exhausted: bool,
++) {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut().filter(|state| {
++            matches!(
++                state.mode,
++                Mode::SouthThenNorth | Mode::SouthThenNorthAndPlant
++            )
++        }) else {
++            return;
++        };
++        state.summary.commands.push(Map37FiringLaneCommandWitness {
++            execution_tick: execution,
++            own_position: scene.own.position,
++            original: original.map(|candidate| candidate.selected),
++            selected: original.map(|candidate| candidate.selected),
++            proof: if exhausted {
++                Map37FiringLaneProof::StagedSouthThenNorthExhausted
++            } else {
++                Map37FiringLaneProof::StagedSouthThenNorthRejected
++            },
++            work_before,
++            work_spent: work.spent(),
++            hypotheses_reduced: false,
++            stop: Some(if exhausted {
++                Map37FiringLaneStop::WorkExhausted
++            } else {
++                Map37FiringLaneStop::StagedRouteRejected
++            }),
++        });
++        state.pending_work_before = None;
++        state.summary.stopped = true;
++    });
++}
++
++pub(super) fn enabled() -> bool {
++    STATE.with(|state| state.borrow().is_some())
++}
++
++pub(super) fn replace(
++    observation: &Observation,
++    scene: &TacticalScene,
++    original: Option<Completed>,
++    south: Option<Completed>,
++    staged: Option<Completed>,
++    work: &WorkBudget,
++) -> Option<Completed> {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return original;
++        };
++        if state.summary.stopped {
++            return original;
++        }
++        let Some(original_completed) = original else {
++            return original;
++        };
++        let execution = original_completed.proposal.execution_tick;
++        let position = scene.own.position;
++
++        if !state.summary.started {
++            if !initial_exact(observation, scene, execution, original_completed) {
++                return original;
++            }
++            state.summary.started = true;
++        } else if let Some(reason) =
++            continuation_failure(state, observation, scene, execution, original_completed)
++        {
++            stop(
++                state,
++                execution,
++                position,
++                Some(original_completed),
++                work,
++                reason,
++            );
++            return original;
++        }
++
++        if fully_inside_target(position) {
++            stop(
++                state,
++                execution,
++                position,
++                Some(original_completed),
++                work,
++                Map37FiringLaneStop::Arrived,
++            );
++            return original;
++        }
++        if !projected_directional(original_completed) {
++            stop(
++                state,
++                execution,
++                position,
++                Some(original_completed),
++                work,
++                Map37FiringLaneStop::OriginalNotProjectedMove,
++            );
++            return original;
++        }
++        let paid_south = south.filter(|candidate| {
++            projected_direction(*candidate, Direction::South)
++                && candidate.proposal.execution_tick == original_completed.proposal.execution_tick
++                && candidate.proposal.hold_ticks == original_completed.proposal.hold_ticks
++        });
++        let staged = staged.filter(|candidate| {
++            projected_direction(*candidate, Direction::South)
++                && candidate.proposal.execution_tick == original_completed.proposal.execution_tick
++                && candidate.proposal.hold_ticks == original_completed.proposal.hold_ticks
++                && candidate.selected.root == Some(Direction::South)
++                && candidate.selected.turn == Some(Direction::North)
++        });
++        let (selected, proof) = match (state.mode, paid_south, staged) {
++            (_, Some(south), _) => (south, Map37FiringLaneProof::OrdinarySouthCompleted),
++            (Mode::SouthThenNorth | Mode::SouthThenNorthAndPlant, None, Some(staged)) => {
++                (staged, Map37FiringLaneProof::StagedSouthThenNorthCompleted)
++            }
++            (Mode::Straight, None, _)
++            | (Mode::SouthThenNorth | Mode::SouthThenNorthAndPlant, None, None) => {
++                stop(
++                    state,
++                    execution,
++                    position,
++                    Some(original_completed),
++                    work,
++                    Map37FiringLaneStop::OrdinarySouthUnavailable,
++                );
++                return original;
++            }
++        };
++
++        let work_before = if proof == Map37FiringLaneProof::StagedSouthThenNorthCompleted {
++            state.pending_work_before.take().unwrap_or(work.spent())
++        } else {
++            work.spent()
++        };
++        state.summary.commands.push(Map37FiringLaneCommandWitness {
++            execution_tick: execution,
++            own_position: position,
++            original: Some(original_completed.selected),
++            selected: Some(selected.selected),
++            proof,
++            work_before,
++            work_spent: work.spent(),
++            hypotheses_reduced: false,
++            stop: None,
++        });
++        state.last_execution = Some(execution);
++        state.last_position = Some(position);
++        Some(selected)
++    })
++}
++
++fn quiet(observation: &Observation) -> bool {
++    matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && observation.parts().flames.is_empty()
++        && observation.parts().oil.is_empty()
++        && observation.parts().actors.len() == 2
++}
++
++fn initial_exact(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Completed,
++) -> bool {
++    execution == FIRST_EXECUTION
++        && observation.parts().recipient == SeatId::One
++        && scene.own.position == FIRST_OWN
++        && scene.own.seat == SeatId::One
++        && scene.rival.position == FIRST_RIVAL
++        && quiet(observation)
++        && projected_direction(original, Direction::North)
++}
++
++fn continuation_failure(
++    state: &State,
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Completed,
++) -> Option<Map37FiringLaneStop> {
++    if execution.0 > LAST_EXECUTION.0 {
++        return Some(Map37FiringLaneStop::Deadline);
++    }
++    if !quiet(observation) {
++        return Some(Map37FiringLaneStop::SceneChanged);
++    }
++    if let Some(last) = state.last_execution {
++        if execution.0 != last.0 + 3 {
++            return Some(Map37FiringLaneStop::NonContiguousDecision);
++        }
++        if state.last_position.is_none_or(|position| {
++            scene.own.position.x != position.x || scene.own.position.y <= position.y
++        }) {
++            return Some(Map37FiringLaneStop::NoSouthProgress);
++        }
++    } else if execution != FIRST_EXECUTION {
++        return Some(Map37FiringLaneStop::NonContiguousDecision);
++    }
++    if fully_inside_target(scene.own.position) {
++        return Some(Map37FiringLaneStop::Arrived);
++    }
++    if !projected_directional(original) {
++        return Some(Map37FiringLaneStop::OriginalNotProjectedMove);
++    }
++    None
++}
++
++fn projected_directional(completed: Completed) -> bool {
++    completed.selected.kind == SelectionKind::ProjectedMove
++        && completed.proposal.intent.manual.is_none()
++        && matches!(
++            completed.proposal.intent.movement,
++            MovementIntent::Direction(_)
++        )
++}
++
++fn projected_direction(completed: Completed, direction: Direction) -> bool {
++    projected_directional(completed)
++        && completed.proposal.intent.movement == MovementIntent::Direction(direction)
++}
++
++fn fully_inside_target(position: Position) -> bool {
++    let left = TARGET_COLUMN * UNITS_PER_CELL;
++    let top = TARGET_ROW * UNITS_PER_CELL;
++    position.x - HALF_FOOTPRINT >= left
++        && position.x + HALF_FOOTPRINT <= left + UNITS_PER_CELL
++        && position.y - HALF_FOOTPRINT >= top
++        && position.y + HALF_FOOTPRINT <= top + UNITS_PER_CELL
++}
++
++fn stop(
++    state: &mut State,
++    execution: Tick,
++    position: Position,
++    original: Option<Completed>,
++    work: &WorkBudget,
++    reason: Map37FiringLaneStop,
++) {
++    state.summary.commands.push(Map37FiringLaneCommandWitness {
++        execution_tick: execution,
++        own_position: position,
++        original: original.map(|candidate| candidate.selected),
++        selected: original.map(|candidate| candidate.selected),
++        proof: Map37FiringLaneProof::Refused,
++        work_before: work.spent(),
++        work_spent: work.spent(),
++        hypotheses_reduced: false,
++        stop: Some(reason),
++    });
++    state.summary.stopped = true;
++}
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -42,0 +43 @@
++mod map37_firing_lane_trial;
+@@ -60,0 +62 @@
++mod quiet_firing_lane;
+@@ -161,0 +164,7 @@
++pub use map37_firing_lane_trial::{
++    Map37FiringLaneCommandWitness, Map37FiringLanePlantOutcome, Map37FiringLanePlantWitness,
++    Map37FiringLaneProof, Map37FiringLaneStop, Map37FiringLaneSummary,
++    with_map37_firing_lane_trial, with_map37_south_then_north_and_plant_trial,
++    with_map37_south_then_north_trial,
++};
++#[doc(hidden)]
+@@ -185,0 +195,4 @@
++};
++#[doc(hidden)]
++pub use quiet_firing_lane::{
++    QuietFiringLanePlantOutcome, QuietFiringLaneSummary, with_quiet_firing_lane_trial,
+@@ -227 +239,0 @@
+-
+@@ -237,7 +249,8 @@
+-    crate::cpu::survival::ObservedBlastGeometry::new(observation, &mut census_work)?.threatens_position(
+-        origin,
+-        range,
+-        crate::game::BlastKind::Standard,
+-        rival,
+-        &mut census_work,
+-    )
++    crate::cpu::survival::ObservedBlastGeometry::new(observation, &mut census_work)?
++        .threatens_position(
++            origin,
++            range,
++            crate::game::BlastKind::Standard,
++            rival,
++            &mut census_work,
++        )
+diff --git a/core/src/cpu/experimental/ordinary_root_plant_first.rs b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -6 +6 @@
+-use super::program::OwnProgram;
++use super::program::{BendProgram, OwnProgram};
+@@ -32,0 +33,5 @@
++    let collect_south = !occupied && super::map37_firing_lane_trial::enabled();
++    let collect_quiet_lane = !occupied && super::quiet_firing_lane::enabled();
++    let mut paid_moves = [None; 4];
++    let mut paid_south = None;
++    let mut staged_south_then_north = None;
+@@ -34,0 +40 @@
++    let mut ordinary_bomb_completed = false;
+@@ -52,0 +59 @@
++                ordinary_bomb_completed |= completed.selected.bomb.is_some();
+@@ -57,0 +65,6 @@
++                }
++                if collect_south && program == OwnProgram::Move(Direction::South) {
++                    paid_south = Some(completed);
++                }
++                if collect_quiet_lane && let OwnProgram::Move(direction) = program {
++                    paid_moves[direction as usize] = Some(completed);
+@@ -137,0 +151,210 @@
++    }
++    ordinary_bomb_completed |= best.is_some_and(|completed| completed.selected.bomb.is_some());
++    let attempt_plant = super::map37_firing_lane_trial::begin_plant(
++        observation,
++        scene,
++        execution_tick,
++        ordinary_bomb_completed,
++        exhausted,
++        work,
++    );
++    if attempt_plant {
++        let result = evaluate(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            OwnProgram::BentPlant(BendProgram {
++                root: Direction::North,
++                turn: Direction::West,
++                switch_offset: 39,
++                end_offset: 66,
++            }),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        let plant = match result {
++            Ok(Some(completed)) => {
++                diagnostics.completed_candidates =
++                    diagnostics.completed_candidates.saturating_add(1);
++                Some(completed)
++            }
++            Ok(None) => None,
++            Err(NoPlan::WorkExhausted) => {
++                exhausted = true;
++                None
++            }
++            Err(_) => {
++                diagnostics.unsupported_branches =
++                    diagnostics.unsupported_branches.saturating_add(1);
++                None
++            }
++        };
++        best = super::map37_firing_lane_trial::finish_plant(
++            scene,
++            execution_tick,
++            best,
++            plant,
++            work,
++            exhausted,
++        );
++    } else if super::map37_firing_lane_trial::begin_staged(
++        observation,
++        scene,
++        execution_tick,
++        best,
++        paid_south.is_none(),
++        exhausted,
++        work,
++    ) {
++        let before = work.spent();
++        let result = evaluate(
++            observation,
++            scene,
++            empty,
++            execution_tick,
++            OwnProgram::BentMove(BendProgram {
++                root: Direction::South,
++                turn: Direction::North,
++                switch_offset: 3,
++                end_offset: 24,
++            }),
++            retreat,
++            goal,
++            cache,
++            terrain,
++            work,
++            diagnostics,
++        );
++        match result {
++            Ok(Some(completed)) => {
++                diagnostics.completed_candidates =
++                    diagnostics.completed_candidates.saturating_add(1);
++                staged_south_then_north = Some(completed);
++            }
++            Ok(None) => super::map37_firing_lane_trial::staged_failed(
++                scene,
++                execution_tick,
++                best,
++                before,
++                work,
++                false,
++            ),
++            Err(NoPlan::WorkExhausted) => {
++                exhausted = true;
++                super::map37_firing_lane_trial::staged_failed(
++                    scene,
++                    execution_tick,
++                    best,
++                    before,
++                    work,
++                    true,
++                );
++            }
++            Err(_) => {
++                diagnostics.unsupported_branches =
++                    diagnostics.unsupported_branches.saturating_add(1);
++                super::map37_firing_lane_trial::staged_failed(
++                    scene,
++                    execution_tick,
++                    best,
++                    before,
++                    work,
++                    false,
++                );
++            }
++        }
++    }
++    if collect_south {
++        best = super::map37_firing_lane_trial::replace(
++            observation,
++            scene,
++            best,
++            paid_south,
++            staged_south_then_north,
++            work,
++        );
++    }
++    if collect_quiet_lane && !exhausted && !work.exhausted() {
++        if let Some(program) = super::quiet_firing_lane::plant_program(
++            observation,
++            scene,
++            execution_tick,
++            ordinary_bomb_completed,
++            work,
++        ) {
++            let result = evaluate(
++                observation,
++                scene,
++                empty,
++                execution_tick,
++                OwnProgram::BentPlant(program),
++                retreat,
++                goal,
++                cache,
++                terrain,
++                work,
++                diagnostics,
++            );
++            let (candidate, proof_exhausted) = match result {
++                Ok(Some(completed)) => {
++                    diagnostics.completed_candidates =
++                        diagnostics.completed_candidates.saturating_add(1);
++                    (Some(completed), false)
++                }
++                Ok(None) => (None, false),
++                Err(NoPlan::WorkExhausted) => (None, true),
++                Err(_) => {
++                    diagnostics.unsupported_branches =
++                        diagnostics.unsupported_branches.saturating_add(1);
++                    (None, false)
++                }
++            };
++            best = super::quiet_firing_lane::finish_plant(best, candidate, work, proof_exhausted);
++        } else if let Some(toward) = super::quiet_firing_lane::approach_direction(
++            observation,
++            scene,
++            execution_tick,
++            best,
++            work,
++        ) {
++            let mut candidate = paid_moves[toward as usize];
++            if candidate.is_none() && !exhausted {
++                match evaluate(
++                    observation,
++                    scene,
++                    empty,
++                    execution_tick,
++                    OwnProgram::BentMove(super::quiet_firing_lane::staged_program(toward)),
++                    retreat,
++                    goal,
++                    cache,
++                    terrain,
++                    work,
++                    diagnostics,
++                ) {
++                    Ok(Some(completed)) => {
++                        diagnostics.completed_candidates =
++                            diagnostics.completed_candidates.saturating_add(1);
++                        candidate = Some(completed);
++                    }
++                    Ok(None) => {}
++                    Err(NoPlan::WorkExhausted) => {}
++                    Err(_) => {
++                        diagnostics.unsupported_branches =
++                            diagnostics.unsupported_branches.saturating_add(1)
++                    }
++                }
++            }
++            best = super::quiet_firing_lane::select_approach(
++                scene,
++                execution_tick,
++                best,
++                candidate,
++                work,
++            );
++        }
+diff --git a/core/src/cpu/experimental/quiet_firing_lane.rs b/core/src/cpu/experimental/quiet_firing_lane.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/quiet_firing_lane.rs
+@@ -0,0 +1,416 @@
++use std::cell::RefCell;
++
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
++
++use super::SelectionKind;
++use super::evaluation::Completed;
++use super::program::BendProgram;
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum QuietFiringLanePlantOutcome {
++    Completed,
++    Rejected,
++    NotWinning,
++    WorkExhausted,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct QuietFiringLaneSummary {
++    pub checks: u64,
++    pub selections: u64,
++    pub extra_work: u64,
++    pub first_tick: Option<Tick>,
++    pub outlet: Option<CellId>,
++    pub plant_count: u64,
++    pub plant_outcome: Option<QuietFiringLanePlantOutcome>,
++}
++
++struct State {
++    summary: QuietFiringLaneSummary,
++    outlet: Option<CellId>,
++    toward: Option<Direction>,
++    rival: Option<Position>,
++    last_tick: Option<Tick>,
++    last_position: Option<Position>,
++    commands: u8,
++    stopped: bool,
++    pending_work: u32,
++}
++
++thread_local! {
++    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++impl Drop for Guard {
++    fn drop(&mut self) {
++        STATE.with(|state| *state.borrow_mut() = None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_quiet_firing_lane_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFiringLaneSummary) {
++    STATE.with(|slot| {
++        assert!(slot.borrow().is_none());
++        *slot.borrow_mut() = Some(State {
++            summary: QuietFiringLaneSummary::default(),
++            outlet: None,
++            toward: None,
++            rival: None,
++            last_tick: None,
++            last_position: None,
++            commands: 0,
++            stopped: false,
++            pending_work: 0,
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let summary = STATE.with(|slot| {
++        slot.borrow()
++            .as_ref()
++            .expect("active trial")
++            .summary
++            .clone()
++    });
++    drop(guard);
++    (result, summary)
++}
++
++pub(super) fn enabled() -> bool {
++    STATE.with(|slot| slot.borrow().is_some())
++}
++
++pub(super) fn approach_direction(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    work: &mut WorkBudget,
++) -> Option<Direction> {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut()?;
++        if state.stopped || !quiet(observation) {
++            return None;
++        }
++        let original = original?;
++        if state.outlet.is_none() && !projected(original, opposite(scene.own.heading)) {
++            return None;
++        }
++        state.summary.checks += 1;
++        let before = work.spent();
++        if state.outlet.is_none() {
++            let opening = opening(observation, scene, work);
++            state.summary.extra_work += u64::from(work.spent() - before);
++            let Some((outlet, toward)) = opening else {
++                return None;
++            };
++            if !projected(original, opposite(toward)) || scene.own.heading != toward {
++                return None;
++            }
++            state.outlet = Some(outlet);
++            state.toward = Some(toward);
++            state.rival = Some(scene.rival.position);
++            state.summary.first_tick = Some(execution);
++            state.summary.outlet = Some(outlet);
++        } else {
++            let outlet = state.outlet?;
++            let toward = state.toward?;
++            let observed_outlet = unique_outlet(observation, scene.rival.position.cell()?, work);
++            state.summary.extra_work += u64::from(work.spent() - before);
++            if state.rival != Some(scene.rival.position)
++                || observed_outlet != Some(outlet)
++                || state.last_tick.is_none_or(|tick| execution.0 != tick.0 + 3)
++                || state
++                    .last_position
++                    .is_none_or(|position| !progressed(position, scene.own.position, toward))
++                || state.commands >= 12
++                || !projected_directional(original)
++            {
++                state.stopped = true;
++                return None;
++            }
++        }
++        if fully_inside(scene.own.position, state.outlet?) {
++            return None;
++        }
++        state.pending_work = work.spent();
++        state.toward
++    })
++}
++
++pub(super) fn select_approach(
++    scene: &TacticalScene,
++    execution: Tick,
++    original: Option<Completed>,
++    candidate: Option<Completed>,
++    work: &WorkBudget,
++) -> Option<Completed> {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return original;
++        };
++        let Some(toward) = state.toward else {
++            return original;
++        };
++        state.summary.extra_work += u64::from(work.spent() - state.pending_work);
++        let Some(candidate) = candidate.filter(|candidate| projected(*candidate, toward)) else {
++            state.stopped = true;
++            return original;
++        };
++        state.summary.selections += 1;
++        state.last_tick = Some(execution);
++        state.last_position = Some(scene.own.position);
++        state.commands = state.commands.saturating_add(1);
++        Some(candidate)
++    })
++}
++
++pub(super) fn staged_program(toward: Direction) -> BendProgram {
++    BendProgram {
++        root: toward,
++        turn: opposite(toward),
++        switch_offset: 3,
++        end_offset: 24,
++    }
++}
++
++pub(super) fn plant_program(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    ordinary_bomb_completed: bool,
++    work: &mut WorkBudget,
++) -> Option<BendProgram> {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let state = slot.as_mut()?;
++        if state.stopped
++            || ordinary_bomb_completed
++            || !quiet(observation)
++            || state.last_tick.is_none_or(|tick| execution.0 != tick.0 + 3)
++            || state.rival != Some(scene.rival.position)
++            || !fully_inside(scene.own.position, state.outlet?)
++        {
++            return None;
++        }
++        let before = work.spent();
++        let units = observation
++            .parts()
++            .arena
++            .blocks
++            .len()
++            .checked_add(1)
++            .and_then(|units| units.checked_mul(24))
++            .and_then(|units| u32::try_from(units).ok());
++        if units.is_none_or(|units| work.try_take(units).is_err()) {
++            state.summary.plant_outcome = Some(QuietFiringLanePlantOutcome::WorkExhausted);
++            state.stopped = true;
++            return None;
++        }
++        let program = junction_program(observation, scene, opposite(state.toward?));
++        state.summary.extra_work += u64::from(work.spent() - before);
++        let Some(program) = program else {
++            state.summary.plant_outcome = Some(QuietFiringLanePlantOutcome::Rejected);
++            state.stopped = true;
++            return None;
++        };
++        state.pending_work = work.spent();
++        Some(program)
++    })
++}
++
++pub(super) fn finish_plant(
++    original: Option<Completed>,
++    candidate: Option<Completed>,
++    work: &WorkBudget,
++    exhausted: bool,
++) -> Option<Completed> {
++    STATE.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else {
++            return original;
++        };
++        let winning = candidate.filter(|candidate| score_diagnostic(candidate.score)[0] == 1);
++        state.summary.extra_work += u64::from(work.spent() - state.pending_work);
++        state.summary.plant_outcome = Some(if winning.is_some() {
++            state.summary.plant_count += 1;
++            QuietFiringLanePlantOutcome::Completed
++        } else if exhausted {
++            QuietFiringLanePlantOutcome::WorkExhausted
++        } else if candidate.is_some() {
++            QuietFiringLanePlantOutcome::NotWinning
++        } else {
++            QuietFiringLanePlantOutcome::Rejected
++        });
++        state.stopped = true;
++        winning.or(original)
++    })
++}
++
++fn quiet(observation: &Observation) -> bool {
++    matches!(&observation.parts().bombs, BombKnowledge::Visible(bombs) if bombs.is_empty())
++        && observation.parts().flames.is_empty()
++        && observation.parts().oil.is_empty()
++        && observation.parts().actors.len() == 2
++}
++
++fn opening(
++    observation: &Observation,
++    scene: &TacticalScene,
++    work: &mut WorkBudget,
++) -> Option<(CellId, Direction)> {
++    let outlet = unique_outlet(observation, scene.rival.position.cell()?, work)?;
++    let own = scene.own.position.cell()?;
++    let toward = direction_between(own, outlet)?;
++    Some((outlet, toward))
++}
++
++fn unique_outlet(observation: &Observation, cell: CellId, work: &mut WorkBudget) -> Option<CellId> {
++    let units = observation
++        .parts()
++        .arena
++        .blocks
++        .len()
++        .checked_add(1)?
++        .checked_mul(4)?;
++    work.try_take(u32::try_from(units).ok()?).ok()?;
++    let mut open = directions()
++        .into_iter()
++        .filter_map(|direction| adjacent(cell, direction))
++        .filter(|cell| is_open(observation, *cell));
++    let only = open.next()?;
++    open.next().is_none().then_some(only)
++}
++
++fn junction_program(
++    observation: &Observation,
++    scene: &TacticalScene,
++    backwards: Direction,
++) -> Option<BendProgram> {
++    let mut cell = scene.own.position.cell()?;
++    for _ in 0..8 {
++        cell = adjacent(cell, backwards)?;
++        if !is_open(observation, cell) {
++            return None;
++        }
++        let sides = perpendicular(backwards);
++        if let Some(turn) = sides.into_iter().find(|direction| {
++            adjacent(cell, *direction).is_some_and(|side| is_open(observation, side))
++        }) {
++            let target = Position::center(cell);
++            let distance = axis_distance(scene.own.position, target, backwards);
++            let speed = u32::from(scene.own.speed.units_per_second());
++            let required = distance
++                .checked_mul(60)?
++                .saturating_sub(u32::from(scene.residual));
++            let updates = required.div_ceil(speed).max(1);
++            if updates > 90 {
++                return None;
++            }
++            let switch = updates.next_multiple_of(3);
++            let end = switch.checked_add(27)?;
++            return Some(BendProgram {
++                root: backwards,
++                turn,
++                switch_offset: u8::try_from(switch).ok()?,
++                end_offset: u8::try_from(end).ok()?,
++            });
++        }
++    }
++    None
++}
++
++fn is_open(observation: &Observation, cell: CellId) -> bool {
++    let arena = &observation.parts().arena;
++    arena.index(cell).and_then(|index| arena.terrain.get(index)) == Some(&Terrain::Floor)
++        && !arena.blocks.contains(&cell)
++}
++fn directions() -> [Direction; 4] {
++    [
++        Direction::North,
++        Direction::West,
++        Direction::East,
++        Direction::South,
++    ]
++}
++fn perpendicular(direction: Direction) -> [Direction; 2] {
++    match direction {
++        Direction::North | Direction::South => [Direction::West, Direction::East],
++        Direction::East | Direction::West => [Direction::North, Direction::South],
++    }
++}
++fn adjacent(cell: CellId, direction: Direction) -> Option<CellId> {
++    let (x, y) = match direction {
++        Direction::North => (0, -1),
++        Direction::East => (1, 0),
++        Direction::South => (0, 1),
++        Direction::West => (-1, 0),
++    };
++    Some(CellId::new(
++        cell.column.checked_add_signed(x)?,
++        cell.row.checked_add_signed(y)?,
++    ))
++}
++fn direction_between(from: CellId, to: CellId) -> Option<Direction> {
++    match (
++        i32::from(to.column) - i32::from(from.column),
++        i32::from(to.row) - i32::from(from.row),
++    ) {
++        (0, -1) => Some(Direction::North),
++        (1, 0) => Some(Direction::East),
++        (0, 1) => Some(Direction::South),
++        (-1, 0) => Some(Direction::West),
++        _ => None,
++    }
++}
++fn opposite(direction: Direction) -> Direction {
++    match direction {
++        Direction::North => Direction::South,
++        Direction::East => Direction::West,
++        Direction::South => Direction::North,
++        Direction::West => Direction::East,
++    }
++}
++fn progressed(before: Position, after: Position, direction: Direction) -> bool {
++    match direction {
++        Direction::North => after.x == before.x && after.y < before.y,
++        Direction::East => after.y == before.y && after.x > before.x,
++        Direction::South => after.x == before.x && after.y > before.y,
++        Direction::West => after.y == before.y && after.x < before.x,
++    }
++}
++fn axis_distance(from: Position, to: Position, direction: Direction) -> u32 {
++    match direction {
++        Direction::North | Direction::South => from.y.abs_diff(to.y),
++        Direction::East | Direction::West => from.x.abs_diff(to.x),
++    }
++}
++fn fully_inside(position: Position, cell: CellId) -> bool {
++    let left = i32::from(cell.column) * UNITS_PER_CELL;
++    let top = i32::from(cell.row) * UNITS_PER_CELL;
++    position.x - HALF_FOOTPRINT >= left
++        && position.x + HALF_FOOTPRINT <= left + UNITS_PER_CELL
++        && position.y - HALF_FOOTPRINT >= top
++        && position.y + HALF_FOOTPRINT <= top + UNITS_PER_CELL
++}
++fn projected_directional(completed: Completed) -> bool {
++    completed.selected.kind == SelectionKind::ProjectedMove
++        && completed.proposal.intent.manual.is_none()
++        && matches!(
++            completed.proposal.intent.movement,
++            MovementIntent::Direction(_)
++        )
++}
++fn projected(completed: Completed, direction: Direction) -> bool {
++    projected_directional(completed)
++        && completed.proposal.intent.movement == MovementIntent::Direction(direction)
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_firing_lane.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_firing_lane.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map37_firing_lane.rs
+@@ -0,0 +1,362 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Map37FiringLaneStop, StallCandidateCapture, StallProgramOutcome,
++        capture_stall_candidates_at, with_map37_firing_lane_trial,
++        with_map37_south_then_north_and_plant_trial, with_map37_south_then_north_trial,
++        with_paid_interception,
++    },
++    game::{
++        Direction, SeatId, Tick,
++        types::{HALF_FOOTPRINT, UNITS_PER_CELL},
++    },
++};
++use serde_json::{Value, json};
++
++use super::super::super::{LeagueReport, map41_survival_capture::Map41SurvivalCapture};
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::{
++    close_attack_native,
++    interception_native::{commands, first_input_difference, overlaps, prefix},
++};
++
++const FIRST: u64 = 9_019;
++
++urgent_map_test!((selected_map37_firing_lane_native, 37, compare));
++
++fn compare(case: LeagueCase) {
++    if case.simulation_seed != 101
++        || case.focal_seat != SeatId::One
++        || case.reference != ReferenceProfile::Hard70
++    {
++        return;
++    }
++    let ((control, baseline), control_roots) =
++        capture_stall_candidates_at(&[9019, 9022, 9025], || interception(case));
++    assert_eq!(control.physical_subset_fingerprint, "d95939ed4d05e4ca");
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    let south = control_roots.decisions[0]
++        .programs
++        .iter()
++        .find(|row| row.program.kind == "move" && row.program.root == Direction::South)
++        .unwrap();
++    assert!(matches!(
++        south.outcome,
++        StallProgramOutcome::Rejected { .. }
++    ));
++    assert!(south.branches.iter().any(|branch| branch.rival == "counter"
++        && branch.movement_order == "ownFirst"
++        && branch.stage == Some("modeled_damage")
++        && branch.offset == Some(180)));
++    compare_route(case, "straight", &control, &baseline, &control_roots, None);
++    let approached = compare_route(
++        case,
++        "southThenNorth",
++        &control,
++        &baseline,
++        &control_roots,
++        None,
++    );
++    compare_route(
++        case,
++        "approachAndPlant",
++        &control,
++        &baseline,
++        &control_roots,
++        Some(&approached),
++    );
++}
++
++fn compare_route(
++    case: LeagueCase,
++    mode: &str,
++    control: &LeagueReport,
++    baseline: &Map41SurvivalCapture,
++    control_roots: &StallCandidateCapture,
++    approached: Option<&Map41SurvivalCapture>,
++) -> Map41SurvivalCapture {
++    let probe_ticks = (FIRST..=9088).step_by(3).collect::<Vec<_>>();
++    let (((trial, treatment), witnesses), trial_roots) =
++        capture_stall_candidates_at(&probe_ticks, || match mode {
++            "straight" => with_map37_firing_lane_trial(|| interception(case)),
++            "southThenNorth" => with_map37_south_then_north_trial(|| interception(case)),
++            "approachAndPlant" => {
++                with_map37_south_then_north_and_plant_trial(|| interception(case))
++            }
++            _ => unreachable!("fixed replay comparison arm"),
++        });
++    assert_eq!(
++        prefix(&baseline.inputs, FIRST),
++        prefix(&treatment.inputs, FIRST)
++    );
++    assert_eq!(
++        prefix(&baseline.rival_inputs, FIRST),
++        prefix(&treatment.rival_inputs, FIRST)
++    );
++    assert_eq!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < FIRST)
++            .collect::<Vec<_>>(),
++        treatment
++            .steps
++            .iter()
++            .take_while(|step| step.tick < FIRST)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        commands(&baseline.inputs, FIRST),
++        [("movement", Some("North"))]
++    );
++    assert_eq!(
++        commands(&baseline.rival_inputs, FIRST),
++        commands(&treatment.rival_inputs, FIRST)
++    );
++    let first_entry = |capture: &Map41SurvivalCapture| {
++        capture
++            .steps
++            .iter()
++            .find(|step| {
++                step.tick >= FIRST
++                    && step.actors[0].alive
++                    && full_footprint(step.actors[0].x, step.actors[0].y, [11, 7])
++            })
++            .map(|step| step.tick)
++    };
++    if mode == "straight" {
++        assert_eq!(witnesses.commands.len(), 1);
++        assert_eq!(
++            witnesses.commands[0].stop,
++            Some(Map37FiringLaneStop::OrdinarySouthUnavailable)
++        );
++        assert_eq!(
++            commands(&treatment.inputs, FIRST),
++            [("movement", Some("North"))]
++        );
++        assert_eq!(
++            trial.physical_subset_fingerprint,
++            control.physical_subset_fingerprint
++        );
++        assert_eq!(trial.round_result, control.round_result);
++        assert_eq!(
++            (first_entry(baseline), first_entry(&treatment)),
++            (None, None)
++        );
++    } else {
++        assert_eq!(first_entry(&treatment), Some(9041));
++        assert_eq!(
++            witnesses
++                .commands
++                .iter()
++                .filter(|witness| witness.stop.is_none())
++                .count(),
++            8
++        );
++        assert_eq!(
++            commands(&treatment.inputs, FIRST),
++            [("movement", Some("South"))]
++        );
++    }
++    if mode == "southThenNorth" {
++        assert_eq!(trial.round_result, control.round_result);
++        assert_eq!(trial.physical_subset_fingerprint, "5e30977583404dd4");
++        assert_eq!(
++            commands(&treatment.inputs, 9043),
++            [("movement", Some("Stop"))]
++        );
++        assert!(
++            treatment
++                .steps
++                .iter()
++                .filter(|step| step.tick >= FIRST)
++                .flat_map(|step| &step.events)
++                .all(|event| event.kind != "bombPlaced")
++        );
++    }
++    if let Some(approached) = approached {
++        let plant = 9043;
++        assert_eq!(trial.round_result.as_deref(), Some("Winner(One)"));
++        assert_eq!(trial.running_updates, 9043);
++        assert_eq!(trial.physical_subset_fingerprint, "3a7096a8964b3f6b");
++        let plant_proof = witnesses.plant.as_ref().expect("paid attack witness");
++        assert_eq!(plant_proof.execution_tick.0, plant);
++        assert_eq!(plant_proof.work_after, 33071);
++        assert!(!plant_proof.hypotheses_reduced);
++        let step = treatment.steps.last().unwrap();
++        assert_eq!(step.tick, 9223);
++        assert!(step.actors[0].alive && !step.actors[1].alive);
++        let sources = step
++            .events
++            .iter()
++            .filter(|event| event.kind == "bombDetonated")
++            .collect::<Vec<_>>();
++        assert_eq!(sources.len(), 1);
++        assert_eq!(
++            sources[0].bomb.as_ref().map(|bomb| bomb.placed_at),
++            Some(plant)
++        );
++        assert_eq!(
++            prefix(&approached.inputs, plant),
++            prefix(&treatment.inputs, plant)
++        );
++        assert_eq!(
++            prefix(&approached.rival_inputs, plant),
++            prefix(&treatment.rival_inputs, plant)
++        );
++        assert_eq!(
++            approached
++                .steps
++                .iter()
++                .take_while(|step| step.tick < plant)
++                .collect::<Vec<_>>(),
++            treatment
++                .steps
++                .iter()
++                .take_while(|step| step.tick < plant)
++                .collect::<Vec<_>>()
++        );
++        let applied = commands(&treatment.inputs, plant);
++        assert!(applied.iter().any(|(kind, _)| *kind == "bomb"));
++        if applied.iter().any(|(kind, _)| *kind == "bomb") {
++            assert_eq!(applied, [("movement", Some("North")), ("bomb", None)]);
++            assert!(
++                treatment
++                    .steps
++                    .iter()
++                    .find(|step| step.tick == plant)
++                    .unwrap()
++                    .events
++                    .iter()
++                    .any(|event| {
++                        event.kind == "bombPlaced"
++                            && event.bomb.as_ref().is_some_and(|bomb| {
++                                bomb.owner == 1 && bomb.cell == [11, 7] && bomb.range == 3
++                            })
++                    })
++            );
++        } else {
++            assert_eq!(trial.physical_subset_fingerprint, "5e30977583404dd4");
++        }
++    }
++    for witness in witnesses
++        .commands
++        .iter()
++        .filter(|witness| witness.stop.is_none())
++    {
++        let tick = witness.execution_tick.0;
++        assert_eq!(
++            commands(&treatment.inputs, tick),
++            [("movement", Some("South"))]
++        );
++        assert!(witness.work_spent <= 65_536);
++        let decision = trial_roots
++            .decisions
++            .iter()
++            .find(|decision| decision.execution_tick.0 == tick)
++            .unwrap();
++        assert!(decision.programs.iter().any(|program| {
++            matches!(program.program.kind, "move" | "bentMove")
++                && program.program.root == Direction::South
++                && matches!(program.outcome, StallProgramOutcome::Completed { .. })
++                && program.branches.len() == 4
++                && program
++                    .branches
++                    .iter()
++                    .all(|branch| branch.outcome == "completed")
++        }));
++    }
++    println!(
++        "GRENADIERS_CPU_MAP37_FIRING_LANE={}",
++        json!({
++            "mode":mode,"controlTerminal": (control.round_result.as_ref(), &control.physical_subset_fingerprint, control.running_updates),
++            "trialTerminal": (trial.round_result, trial.physical_subset_fingerprint, trial.running_updates),
++            "initialCommands": [commands(&baseline.inputs, FIRST), commands(&treatment.inputs, FIRST)],
++            "firingLaneCommands": commands(&treatment.inputs, 9043),
++            "firstFullEntry": [first_entry(&baseline), first_entry(&treatment)],
++            "witnesses": format!("{witnesses:?}"),
++            "controlRoots": root_rows(control_roots), "trialRoots": root_rows(&trial_roots),
++            "firstRivalInputDifference": first_input_difference(&baseline.rival_inputs, &treatment.rival_inputs),
++            "controlAfter": outcomes(&baseline, &baseline), "trialAfter": outcomes(&treatment, &baseline),
++            "trialInputs": treatment.inputs.iter().filter(|input| (FIRST-1..9090).contains(&input.drained_at_tick)).collect::<Vec<_>>(),
++        })
++    );
++    treatment
++}
++
++fn interception(case: LeagueCase) -> (LeagueReport, Map41SurvivalCapture) {
++    let ((report, capture), applied) = with_paid_interception(Tick(8683), Direction::North, || {
++        close_attack_native::capture(case)
++    });
++    assert!(applied);
++    (report, capture)
++}
++
++fn full_footprint(x: i32, y: i32, cell: [u16; 2]) -> bool {
++    let left = i32::from(cell[0]) * UNITS_PER_CELL;
++    let top = i32::from(cell[1]) * UNITS_PER_CELL;
++    x - HALF_FOOTPRINT >= left
++        && x + HALF_FOOTPRINT <= left + UNITS_PER_CELL
++        && y - HALF_FOOTPRINT >= top
++        && y + HALF_FOOTPRINT <= top + UNITS_PER_CELL
++}
++
++fn root_rows(capture: &StallCandidateCapture) -> Vec<Value> {
++    assert!(!capture.overflowed);
++    capture.decisions.iter().map(|decision| json!({
++        "execution":decision.execution_tick.0,"work":decision.work_spent,
++        "selected":format!("{:?}",decision.selected),"proposal":format!("{:?}",decision.proposal),
++        "roots":decision.programs.iter().map(|root|json!({
++            "kind":root.program.kind,"root":format!("{:?}",root.program.root),"turn":format!("{:?}",root.program.turn),
++            "result": format!("{:?}", root.outcome), "work":root.work_after,
++            "branches":format!("{:?}",root.branches),
++        })).collect::<Vec<_>>(),
++    })).collect()
++}
++
++fn outcomes(capture: &Map41SurvivalCapture, control: &Map41SurvivalCapture) -> Value {
++    let future = capture
++        .steps
++        .iter()
++        .filter(|step| step.tick >= FIRST)
++        .collect::<Vec<_>>();
++    let attacks = future.iter().flat_map(|&step| {
++        let future = &future;
++        step.events.iter().filter_map(move |event| {
++        if event.kind != "bombPlaced" { return None; }
++        let placed = event.bomb.as_ref()?;
++        let detonation = future.iter().find(|step| step.events.iter().any(|event| {
++            event.kind == "bombDetonated" && event.bomb.as_ref().is_some_and(|bomb| bomb.id == placed.id)
++        }));
++        let result = detonation.map(|detonation| {
++            let expiry = detonation.tick + 30;
++            let new_flames = capture.hazard_tail.iter().find(|step| step.tick == detonation.tick).unwrap()
++                .flames.iter().filter(|flame| flame.expires_at == expiry).map(|flame| flame.cell).collect::<Vec<_>>();
++            let control_rival = control.steps.iter().find(|step| step.tick == detonation.tick).map(|step| step.actors[1]);
++            json!({
++                "tick":detonation.tick,"actors":detonation.actors,"expiry":expiry,
++                "detonations":detonation.events.iter().filter(|event|event.kind == "bombDetonated").collect::<Vec<_>>(),
++                "flames":new_flames,"rivalOverlaps":new_flames.iter().any(|&cell| overlaps(detonation.actors[1],cell)),
++                "controlRivalOverlaps":control_rival.map(|actor| new_flames.iter().any(|&cell| overlaps(actor,cell))),
++            })
++        });
++        Some(json!({"placed":placed,"actors": step.actors,"detonation":result}))
++        })
++    }).collect::<Vec<_>>();
++    let deaths = future
++        .iter()
++        .flat_map(|step| {
++            step.events
++                .iter()
++                .filter(|event| event.kind == "actorEliminated")
++        })
++        .collect::<Vec<_>>();
++    let pickups = future
++        .iter()
++        .flat_map(|step| {
++            step.events
++                .iter()
++                .filter(|event| event.kind == "pickupCollected")
++        })
++        .collect::<Vec<_>>();
++    json!({"attacks":attacks,"deaths":deaths,"pickups":pickups,"lastStep":capture.steps.last().unwrap().tick})
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -213,0 +214,6 @@
++
++#[path = "cpu_challenger_league_map37_firing_lane.rs"]
++mod map37_firing_lane;
++
++#[path = "cpu_challenger_league_quiet_firing_lane.rs"]
++mod quiet_firing_lane;
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_quiet_firing_lane.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_quiet_firing_lane.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_quiet_firing_lane.rs
+@@ -0,0 +1,152 @@
++use grenadiers_core::{
++    cpu::experimental::{with_paid_interception, with_quiet_firing_lane_trial},
++    game::{Direction, SeatId, Tick},
++};
++use serde_json::json;
++
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::{
++    close_attack_native,
++    interception_native::{commands, prefix},
++};
++
++urgent_map_test!(
++    (selected_quiet_firing_lane_map_11, 11, run),
++    (selected_quiet_firing_lane_map_17, 17, run),
++    (selected_quiet_firing_lane_map_23, 23, run),
++    (selected_quiet_firing_lane_map_29, 29, run),
++    (selected_quiet_firing_lane_map_31, 31, run),
++    (selected_quiet_firing_lane_map_37, 37, run),
++    (selected_quiet_firing_lane_map_41, 41, run),
++    (selected_quiet_firing_lane_map_43, 43, run),
++    (selected_quiet_firing_lane_control_m37, 37, run_interception),
++    (
++        selected_quiet_firing_lane_map17_gain_trace,
++        17,
++        run_map17_gain
++    ),
++);
++
++fn run(case: LeagueCase) {
++    let (trial, selection) = with_quiet_firing_lane_trial(|| close_attack_native::replay(case));
++    let focal = usize::from(case.focal_seat == SeatId::Two);
++    let side = &trial.sides[focal];
++    println!(
++        "GRENADIERS_CPU_QUIET_FIRING_LANE={}",
++        json!({
++            "trial": {
++                "arenaSeed":trial.arena_seed,"focalSeat":trial.focal_seat,"simulationSeed":trial.simulation_seed,"referenceIdentity":trial.reference_identity,
++                "shadowExact":trial.shadow_exact,"replayExact":trial.replay_exact,"roundResult":trial.round_result,"terminal":trial.terminal,"censored":trial.censored,
++                "physicalSubsetFingerprint":trial.physical_subset_fingerprint,"runningUpdates":trial.running_updates,
++            },
++            "focal":side,"selection":format!("{selection:?}"),
++        })
++    );
++}
++
++fn run_map17_gain(case: LeagueCase) {
++    if case.simulation_seed != 101
++        || case.focal_seat != SeatId::Two
++        || case.reference != ReferenceProfile::Hard70
++    {
++        return;
++    }
++    let (control, baseline) = close_attack_native::capture(case);
++    let ((trial, sampled), summary) =
++        with_quiet_firing_lane_trial(|| close_attack_native::capture(case));
++    assert_eq!(control.physical_subset_fingerprint, "f9598bd3a4f65f04");
++    assert_eq!(trial.physical_subset_fingerprint, "7477aaed451cd93e");
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.round_result.as_deref(), Some("Winner(Two)"));
++    let execution = summary.first_tick.expect("generic approach activation").0;
++    assert_eq!(execution, 6052);
++    assert_eq!((summary.selections, summary.plant_count), (1, 0));
++    assert_eq!(
++        prefix(&baseline.inputs, execution),
++        prefix(&sampled.inputs, execution)
++    );
++    assert_eq!(
++        prefix(&baseline.rival_inputs, execution),
++        prefix(&sampled.rival_inputs, execution)
++    );
++    assert_eq!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution)
++            .collect::<Vec<_>>(),
++        sampled
++            .steps
++            .iter()
++            .take_while(|step| step.tick < execution)
++            .collect::<Vec<_>>()
++    );
++    assert_eq!(
++        commands(&baseline.rival_inputs, execution),
++        commands(&sampled.rival_inputs, execution)
++    );
++    let end = sampled.steps.last().unwrap().tick;
++    let events = |capture: &super::super::super::map41_survival_capture::Map41SurvivalCapture| {
++        capture
++            .steps
++            .iter()
++            .filter(|step| (execution..=end).contains(&step.tick))
++            .flat_map(|step| {
++                step.events
++                    .iter()
++                    .filter(|event| {
++                        matches!(
++                            event.kind,
++                            "bombPlaced" | "bombDetonated" | "actorEliminated"
++                        )
++                    })
++                    .map(|event| json!({"event":event,"actors":step.actors}))
++            })
++            .collect::<Vec<_>>()
++    };
++    println!(
++        "GRENADIERS_CPU_QUIET_FIRING_LANE_MAP17_GAIN={}",
++        json!({
++            "execution":execution,"end":end,"controlCommands":commands(&baseline.inputs,execution),"trialCommands":commands(&sampled.inputs,execution),
++            "controlEvents":events(&baseline),"trialEvents":events(&sampled),
++            "controlResult":control.round_result,"trialResult":trial.round_result,
++        })
++    );
++}
++
++fn run_interception(case: LeagueCase) {
++    if case.simulation_seed != 101
++        || case.focal_seat != SeatId::One
++        || case.reference != ReferenceProfile::Hard70
++    {
++        return;
++    }
++    let (((trial, physical), initial_plant), selection) = with_quiet_firing_lane_trial(|| {
++        with_paid_interception(Tick(8683), Direction::North, || {
++            close_attack_native::capture(case)
++        })
++    });
++    let events = physical
++        .steps
++        .iter()
++        .filter(|step| step.tick >= 8683)
++        .flat_map(|step| {
++            step.events
++                .iter()
++                .filter(|event| {
++                    matches!(
++                        event.kind,
++                        "bombPlaced" | "bombDetonated" | "actorEliminated"
++                    )
++                })
++                .map(|event| json!({"event":event,"actors":step.actors}))
++        })
++        .collect::<Vec<_>>();
++    println!(
++        "GRENADIERS_CPU_QUIET_FIRING_LANE_NATIVE={}",
++        json!({
++            "initialPlant":initial_plant,"result":trial.round_result,"fingerprint":trial.physical_subset_fingerprint,
++            "updates":trial.running_updates,"selection":format!("{selection:?}"),"events": events,
++        })
++    );
++}

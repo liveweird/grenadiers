@@ -45,11 +45,14 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     changed the rival's route before detonation. The single-exit rule
     triggered early while the control rival stayed outside the flame, then
     repeatedly selected plants in one encounter without improving the score.
-    The Map 29 follow-up safely reached the firing lane without advancing
-    the second attack. Next, check the quiet Map 37 approach where Search reverses
-    one tile short of the firing lane after the first bomb expires. Screen
-    changes against Maps 17 and 41 first, then verify protected and later-turn
-    gains across the frozen development set before proposing a held-out candidate.
+    The Map 37 staged approach and North–West escape produced a matched
+    native win. Its geometry-based variant gained one physical Map 17 win
+    by movement and made no extra plant across the development league.
+    Next, find a native case where the generic rule reaches the outlet and
+    uses its computed escape to plant. Screen changes against Maps 17 and 41
+    first, then verify protected and later-turn gains before proposing a
+    held-out candidate.
+    [Map 37 firing-lane trials](docs/history/cpu-map37-firing-lane-2026-12-17.md) ·
     [Interception follow-up](docs/history/cpu-interception-follow-up-2026-12-17.md) ·
     [Interception replays](docs/history/cpu-interception-development-2026-12-17.md) ·
     [Close-attack replays](docs/history/cpu-close-attack-development-2026-12-17.md) ·

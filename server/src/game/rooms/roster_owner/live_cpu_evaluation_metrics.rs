@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use grenadiers_core::{
     cpu::WorldId,
-    game::{CellId, State, StepEventKind, StepReport},
+    game::{CellId, State, StepEventKind, StepReport, Tick},
 };
 
 use super::super::cpu::{AdmissionTrace, CpuController};
@@ -24,6 +24,7 @@ pub(super) struct MetricsCollector {
     minimum_blocks: usize,
     mobility: [MobilityTracker; 4],
     events: EventMetrics,
+    first_bomb_ticks: [Option<Tick>; 4],
     intents: [IntentMetrics; 3],
 }
 
@@ -35,6 +36,7 @@ impl MetricsCollector {
             minimum_blocks: blocks,
             mobility: std::array::from_fn(|_| MobilityTracker::default()),
             events: EventMetrics::default(),
+            first_bomb_ticks: [None; 4],
             intents: std::array::from_fn(|_| IntentMetrics::default()),
         };
         collector.observe_positions(state, false);
@@ -61,6 +63,7 @@ impl MetricsCollector {
                         .position(|actor| actor.id() == bomb.owner)
                     {
                         self.events.bomb_placed[index] += 1;
+                        self.first_bomb_ticks[index].get_or_insert(event.tick);
                     }
                 }
                 StepEventKind::BombDetonated(bomb) => {
@@ -101,6 +104,10 @@ impl MetricsCollector {
             let cell = actor.position().cell();
             self.mobility[index].observe(cell, actor.alive(), count_update);
         }
+    }
+
+    pub(super) const fn first_bomb_ticks(&self) -> [Option<Tick>; 4] {
+        self.first_bomb_ticks
     }
 
     pub(super) fn finish(
@@ -159,7 +166,11 @@ impl MobilityTracker {
 }
 
 pub(super) fn admissions(cpus: &[CpuController]) -> [AdmissionMetrics; 3] {
-    std::array::from_fn(|index| convert_admission(cpus[index].admission_trace_for_test()))
+    std::array::from_fn(|index| {
+        cpus.get(index)
+            .map(|cpu| convert_admission(cpu.admission_trace_for_test()))
+            .unwrap_or_default()
+    })
 }
 
 fn convert_admission(value: AdmissionTrace) -> AdmissionMetrics {
@@ -179,12 +190,15 @@ fn convert_admission(value: AdmissionTrace) -> AdmissionMetrics {
 }
 
 pub(super) fn rng_draws(cpus: &[CpuController]) -> [u64; 3] {
-    std::array::from_fn(|index| cpus[index].rng_draws())
+    std::array::from_fn(|index| cpus.get(index).map_or(0, CpuController::rng_draws))
 }
 
 pub(super) fn cadence_metrics(cpus: &[CpuController]) -> [CadenceMetrics; 3] {
     std::array::from_fn(|index| {
-        let metrics = cpus[index].easy68_cadence_metrics_for_test();
+        let Some(cpu) = cpus.get(index) else {
+            return CadenceMetrics::default();
+        };
+        let metrics = cpu.easy68_cadence_metrics_for_test();
         CadenceMetrics {
             pause_armed: metrics.pause_armed,
             pause_completed: metrics.pause_completed,

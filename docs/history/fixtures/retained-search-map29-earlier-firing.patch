@@ -1,0 +1,845 @@
+diff --git a/core/src/cpu/experimental/follow_up_route.rs b/core/src/cpu/experimental/follow_up_route.rs
+--- a/core/src/cpu/experimental/follow_up_route.rs
++++ b/core/src/cpu/experimental/follow_up_route.rs
+@@ -45,0 +46 @@
++    static FIRING: Cell<Option<FiringTrial>> = const { Cell::new(None) };
+@@ -47,0 +49,25 @@
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++pub struct FollowUpFiringRowSummary {
++    pub row: u16,
++    pub approach: Option<FollowUpWitness>,
++    pub turn_tick: Option<Tick>,
++    pub south_leg: Option<FollowUpWitness>,
++    pub selected_moves: u32,
++    pub arrival_stop: Option<Tick>,
++    pub extra_work: u32,
++}
++
++#[derive(Clone, Copy)]
++struct FiringTrial {
++    row: u16,
++    summary: FollowUpFiringRowSummary,
++}
++
++struct FiringGuard;
++
++impl Drop for FiringGuard {
++    fn drop(&mut self) {
++        FIRING.set(None);
++    }
+@@ -92,0 +119,26 @@
++#[doc(hidden)]
++pub fn with_follow_up_firing_row<T>(
++    row: u16,
++    operation: impl FnOnce() -> T,
++) -> (T, FollowUpFiringRowSummary) {
++    assert!(matches!(row, 4 | 5));
++    assert!(
++        FIRING
++            .replace(Some(FiringTrial {
++                row,
++                summary: FollowUpFiringRowSummary {
++                    row,
++                    ..FollowUpFiringRowSummary::default()
++                },
++            }))
++            .is_none()
++    );
++    let guard = FiringGuard;
++    let (result, (approach, extension)) = with_follow_up_route(6, true, Some(36), operation);
++    let mut trial = FIRING.get().expect("active follow-up firing-row trial");
++    trial.summary.approach = extension.or(approach);
++    let summary = trial.summary;
++    drop(guard);
++    (result, summary)
++}
++
+@@ -95,0 +148,12 @@
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    ordinary: Renewal,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Renewal {
++    let ordinary = replace_route(observation, scene, execution, ordinary, work, diagnostics);
++    replace_firing_row(observation, scene, execution, ordinary, work, diagnostics)
++}
++
++fn replace_route(
+@@ -202,0 +267,138 @@
++fn replace_firing_row(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    ordinary: Renewal,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Renewal {
++    let Some(mut firing) = FIRING.get() else {
++        return ordinary;
++    };
++    if let Some(mut leg) = firing.summary.south_leg {
++        let Some(turn_tick) = firing.summary.turn_tick else {
++            return ordinary;
++        };
++        if leg.result.is_ok()
++            && (turn_tick.0 + 1..leg.end_at.0).contains(&execution.0)
++            && !ordinary.2
++            && ordinary.1.started_at == turn_tick
++            && ordinary
++                .0
++                .is_ok_and(|proposal| proposal.intent == Intent::moving(Direction::South))
++            && only_initial_bomb(observation, scene, ordinary.1)
++        {
++            if leg.arrival_stop.is_none() {
++                let before_stop = work.spent();
++                let arrival = prove_arrival(
++                    observation,
++                    scene,
++                    execution,
++                    ordinary.1,
++                    leg.destination,
++                    work,
++                    diagnostics,
++                );
++                firing.summary.extra_work += work.spent() - before_stop;
++                if let Some(stop) = arrival {
++                    leg.arrival_stop = Some((execution, work.spent()));
++                    firing.summary.arrival_stop = Some(execution);
++                    firing.summary.south_leg = Some(leg);
++                    FIRING.set(Some(firing));
++                    return stop;
++                }
++            }
++            leg.continued_moves = leg.continued_moves.saturating_add(1);
++            firing.summary.selected_moves = firing.summary.selected_moves.saturating_add(1);
++            firing.summary.south_leg = Some(leg);
++            FIRING.set(Some(firing));
++            return (ordinary.0, ordinary.1, true);
++        }
++        return ordinary;
++    }
++
++    let Some(approach) = TRIAL
++        .get()
++        .and_then(|trial| trial.extension.or(trial.witness))
++    else {
++        return ordinary;
++    };
++    if approach.destination != CellId::new(7, 3)
++        || approach
++            .arrival_stop
++            .is_none_or(|(tick, _)| tick != execution)
++        || !ordinary.2
++        || !ordinary
++            .0
++            .is_ok_and(|proposal| proposal.intent == Intent::STOP)
++        || ordinary.1.started_at != execution
++        || !only_initial_bomb(observation, scene, ordinary.1)
++    {
++        return ordinary;
++    }
++    let before = work.spent();
++    if work.try_take(1).is_err() {
++        return ordinary;
++    }
++    firing.summary.extra_work += 1;
++    FIRING.set(Some(firing));
++    let destination = CellId::new(7, firing.row);
++    let center = Position::center(destination);
++    let distance = scene.own.position.y.abs_diff(center.y);
++    let speed = u32::from(scene.own.speed.units_per_second());
++    let required = distance
++        .checked_mul(60)
++        .map(|required| required.saturating_sub(u32::from(scene.residual)));
++    let Some(updates) = required
++        .map(|required| required.div_ceil(speed).max(1))
++        .and_then(|updates| updates.checked_add(2))
++        .filter(|updates| *updates <= 60)
++        .map(u64::from)
++    else {
++        return ordinary;
++    };
++    let Some(end_at) = execution.0.checked_add(updates).map(Tick) else {
++        return ordinary;
++    };
++    let route = EscapeContinuation {
++        started_at: execution,
++        root: Direction::South,
++        turn: Direction::South,
++        switch_at: end_at,
++        end_at,
++        initial_residual: scene.residual,
++        ..ordinary.1
++    };
++    PROVING.set(true);
++    let result = super::recovery::prove_continuation(
++        observation,
++        scene,
++        route,
++        execution,
++        work,
++        diagnostics,
++        Some(destination),
++    );
++    PROVING.set(false);
++    let witness = FollowUpWitness {
++        result,
++        destination,
++        end_at,
++        retire_at: route.retire_at,
++        work_before: before,
++        work_after: work.spent(),
++        continued_moves: 0,
++        refusal: REFUSAL.replace(None),
++        arrival_stop: None,
++    };
++    firing.summary.turn_tick = Some(execution);
++    firing.summary.extra_work = work.spent().saturating_sub(before);
++    firing.summary.south_leg = Some(witness);
++    FIRING.set(Some(firing));
++    if result.is_ok() {
++        (result, route, true)
++    } else {
++        ordinary
++    }
++}
++
+diff --git a/core/src/cpu/experimental/map29_early_plant.rs b/core/src/cpu/experimental/map29_early_plant.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/map29_early_plant.rs
+@@ -0,0 +1,222 @@
++use std::cell::Cell;
++
++use crate::cpu::{BombKnowledge, Intent, Observation, ObservedBombTrigger, WorkBudget};
++use crate::game::types::{HALF_FOOTPRINT, UNITS_PER_CELL};
++use crate::game::{BlastKind, CellId, Direction, EntityId, Position, SeatId, Tick};
++
++use super::evaluation::{Completed, evaluate};
++use super::navigation::{StrategicGoal, TerrainCache};
++use super::program::{OwnProgram, retreat_direction};
++use super::scenario_build::{ScenarioCache, build_owned_scenario};
++use super::scene::TacticalScene;
++use super::scoring::score_diagnostic;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal, SelectedProgramDiagnostic};
++
++const EXECUTION: Tick = Tick(10_000);
++const STOP_STARTED: Tick = Tick(9_997);
++const PLACED_AT: Tick = Tick(9_907);
++const BOMB_CELL: CellId = CellId::new(5, 4);
++const ORIGIN: CellId = CellId::new(7, 4);
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum Map29EarlyPlantOutcome {
++    #[default]
++    NotObserved,
++    Ineligible,
++    ProgramUnavailable,
++    Rejected(NoPlan),
++    NoCompletedCandidate,
++    Selected,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Map29EarlyPlantWitness {
++    pub execution_tick: Option<Tick>,
++    pub eligible: bool,
++    pub outcome: Map29EarlyPlantOutcome,
++    pub selected: Option<SelectedProgramDiagnostic>,
++    pub score: Option<[i64; 6]>,
++    pub end_offset: Option<u8>,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub exhausted: bool,
++    pub certified_stop_preserved: bool,
++}
++
++thread_local! {
++    static WITNESS: Cell<Option<Map29EarlyPlantWitness>> = const { Cell::new(None) };
++}
++
++struct Guard;
++impl Drop for Guard {
++    fn drop(&mut self) {
++        WITNESS.set(None);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_map29_early_plant_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, Map29EarlyPlantWitness) {
++    assert!(
++        WITNESS
++            .replace(Some(Map29EarlyPlantWitness::default()))
++            .is_none()
++    );
++    let guard = Guard;
++    let result = operation();
++    let witness = WITNESS.get().expect("active Map29 early-plant trial");
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) enum EarlyPlantAttempt {
++    Inactive,
++    PreserveStop,
++    Selected(Completed),
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn try_after_retained_stop(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> EarlyPlantAttempt {
++    let Some(current) = WITNESS.get() else {
++        return EarlyPlantAttempt::Inactive;
++    };
++    if current.outcome != Map29EarlyPlantOutcome::NotObserved || execution != EXECUTION {
++        return EarlyPlantAttempt::Inactive;
++    }
++    let before = work.spent();
++    let mut witness = Map29EarlyPlantWitness {
++        execution_tick: Some(execution),
++        work_before: before,
++        certified_stop_preserved: true,
++        ..Map29EarlyPlantWitness::default()
++    };
++    if !eligible(observation, scene, execution, continuation, renewed) {
++        witness.outcome = Map29EarlyPlantOutcome::Ineligible;
++        witness.work_after = work.spent();
++        WITNESS.set(Some(witness));
++        return EarlyPlantAttempt::Inactive;
++    }
++    witness.eligible = true;
++
++    let result: Result<Option<Completed>, NoPlan> = (|| {
++        let goal = StrategicGoal::select(observation, scene, work)?;
++        let empty = build_owned_scenario(
++            observation,
++            &[],
++            scene.origin_grace,
++            scene.observed_owned_bomb,
++            work,
++        )?;
++        let retreat =
++            retreat_direction(observation, scene.own.position, scene.rival.position, work)?;
++        let Some(program) =
++            super::long_escape::long_straight_program(observation, scene, Direction::South, work)?
++        else {
++            return Ok(None);
++        };
++        witness.end_offset = Some(program.end_offset);
++        let mut cache = ScenarioCache::default();
++        let mut terrain = TerrainCache::default();
++        evaluate(
++            observation,
++            scene,
++            &empty,
++            execution,
++            OwnProgram::BentPlant(program),
++            retreat,
++            goal,
++            &mut cache,
++            &mut terrain,
++            work,
++            diagnostics,
++        )
++    })();
++
++    let attempt = match result {
++        Ok(Some(completed)) => {
++            diagnostics.completed_candidates = diagnostics.completed_candidates.saturating_add(1);
++            witness.outcome = Map29EarlyPlantOutcome::Selected;
++            witness.selected = Some(completed.selected);
++            witness.score = Some(score_diagnostic(completed.score));
++            witness.certified_stop_preserved = false;
++            EarlyPlantAttempt::Selected(completed)
++        }
++        Ok(None) if witness.end_offset.is_none() => {
++            witness.outcome = Map29EarlyPlantOutcome::ProgramUnavailable;
++            EarlyPlantAttempt::PreserveStop
++        }
++        Ok(None) => {
++            witness.outcome = Map29EarlyPlantOutcome::NoCompletedCandidate;
++            EarlyPlantAttempt::PreserveStop
++        }
++        Err(error) => {
++            witness.outcome = Map29EarlyPlantOutcome::Rejected(error);
++            witness.exhausted = error == NoPlan::WorkExhausted;
++            EarlyPlantAttempt::PreserveStop
++        }
++    };
++    witness.work_after = work.spent();
++    WITNESS.set(Some(witness));
++    attempt
++}
++
++fn eligible(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    continuation: EscapeContinuation,
++    renewed: Proposal,
++) -> bool {
++    let parts = observation.parts();
++    execution == EXECUTION
++        && parts.tick == Tick(EXECUTION.0 - 1)
++        && parts.recipient == SeatId::Two
++        && renewed.execution_tick == EXECUTION
++        && renewed.intent == Intent::STOP
++        && continuation.started_at == STOP_STARTED
++        && continuation.placed_at == PLACED_AT
++        && continuation.owner == scene.own.id
++        && continuation.bomb_cell == BOMB_CELL
++        && continuation.bomb_range == 3
++        && continuation
++            .observed_bomb
++            .is_none_or(|id| id == EntityId(36))
++        && continuation
++            .expected_detonation
++            .is_none_or(|tick| tick == Tick(10_087))
++        && continuation.retire_at == Tick(10_129)
++        && continuation.movement_at(execution) == crate::cpu::MovementIntent::Stop
++        && scene.own.position.cell() == Some(ORIGIN)
++        && fully_inside(scene.own.position, ORIGIN)
++        && scene.own.bomb_range == 3
++        && scene.own.live_bomb_count == 1
++        && scene.own.bomb_capacity > scene.own.live_bomb_count
++        && scene.observed_owned_bomb
++        && parts.flames.is_empty()
++        && matches!(&parts.bombs, BombKnowledge::Visible(bombs) if matches!(bombs.as_slice(), [bomb]
++            if bomb.id == EntityId(36)
++                && bomb.owner == scene.own.id
++                && bomb.cell == BOMB_CELL
++                && bomb.range == 3
++                && bomb.placed_at == PLACED_AT
++                && bomb.blast == BlastKind::Standard
++                && matches!(bomb.trigger, ObservedBombTrigger::Timed { remaining_ticks: 88, paused: false })))
++}
++
++fn fully_inside(position: Position, cell: CellId) -> bool {
++    let left = i32::from(cell.column) * UNITS_PER_CELL;
++    let top = i32::from(cell.row) * UNITS_PER_CELL;
++    position.x - HALF_FOOTPRINT >= left
++        && position.x + HALF_FOOTPRINT <= left + UNITS_PER_CELL
++        && position.y - HALF_FOOTPRINT >= top
++        && position.y + HALF_FOOTPRINT <= top + UNITS_PER_CELL
++}
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -41,0 +42 @@
++mod map29_early_plant;
+@@ -161,0 +163,4 @@
++pub use map29_early_plant::{
++    Map29EarlyPlantOutcome, Map29EarlyPlantWitness, with_map29_early_plant_trial,
++};
++#[doc(hidden)]
+@@ -242 +247,3 @@
+-pub use follow_up_route::with_follow_up_route;
++pub use follow_up_route::{
++    FollowUpFiringRowSummary, with_follow_up_firing_row, with_follow_up_route,
++};
+diff --git a/core/src/cpu/experimental/search.rs b/core/src/cpu/experimental/search.rs
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -80,0 +81,29 @@
++        if let Some(renewed) = proposal.ok().filter(|_| !changed) {
++            match super::map29_early_plant::try_after_retained_stop(
++                observation,
++                scene,
++                execution_tick,
++                continuation,
++                renewed,
++                work,
++                &mut diagnostics,
++            ) {
++                super::map29_early_plant::EarlyPlantAttempt::Selected(completed) => {
++                    diagnostics.selected = Some(completed.selected);
++                    diagnostics.completed_candidates =
++                        diagnostics.completed_candidates.saturating_add(1);
++                    diagnostics.work_spent = work.spent() - before;
++                    return (Ok(completed.proposal), completed.continuation, diagnostics);
++                }
++                super::map29_early_plant::EarlyPlantAttempt::PreserveStop => {
++                    diagnostics.selected = Some(SelectedProgramDiagnostic::retained(
++                        renewed,
++                        continuation,
++                        requested_detonation(observation, continuation),
++                    ));
++                    diagnostics.work_spent = work.spent() - before;
++                    return (Ok(renewed), Some(continuation), diagnostics);
++                }
++                super::map29_early_plant::EarlyPlantAttempt::Inactive => {}
++            }
++        }
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_map29_earlier_firing.rs
+@@ -0,0 +1,349 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        Map29EarlyPlantOutcome, NoPlan, StallCandidateCapture, StallProgramOutcome,
++        capture_stall_candidates_at, with_follow_up_firing_row, with_follow_up_route,
++        with_map29_early_plant_trial, with_paid_interception,
++        with_quiet_firing_lane_stop_resume_trial,
++    },
++    game::{
++        Direction, SeatId, Tick,
++        types::{HALF_FOOTPRINT, UNITS_PER_CELL},
++    },
++};
++use serde_json::{Value, json};
++
++use super::super::super::super::search::follow_up_capture;
++use super::super::super::map41_survival_capture::Map41SurvivalCapture;
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::{
++    close_attack_native,
++    interception_native::{commands, first_input_difference, prefix},
++};
++
++const ARRIVAL: u64 = 9_976;
++const INITIAL_PLANT: Tick = Tick(9_907);
++const EARLY_ATTACK: u64 = 10_000;
++const ORDINARY_ATTACK: u64 = 10_120;
++
++urgent_map_test!((selected_map29_earlier_firing, 29, compare));
++
++fn compare(case: LeagueCase) {
++    if case.simulation_seed != 101
++        || case.focal_seat != SeatId::Two
++        || case.reference != ReferenceProfile::Standard62
++    {
++        return;
++    }
++    let ((natural, _), _) =
++        with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::capture(case));
++    assert_eq!(natural.physical_subset_fingerprint, "3d06b447470e9f0f");
++    assert_eq!(natural.round_result.as_deref(), Some("Draw(Timeout)"));
++    let native = || {
++        let ((report, capture), paid) =
++            with_paid_interception(INITIAL_PLANT, Direction::North, || {
++                with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::capture(case)).0
++            });
++        assert!(paid);
++        (report, capture)
++    };
++    let ((control, baseline), (_, _)) = with_follow_up_route(6, true, Some(36), native);
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(control.physical_subset_fingerprint, "c0f3135bf86e6c35");
++    assert_eq!(first_entry(&baseline, 3), Some(9975));
++    assert_eq!(
++        commands(&baseline.inputs, ARRIVAL),
++        [("movement", Some("Stop"))]
++    );
++    println!(
++        "GRENADIERS_CPU_MAP29_EARLIER_CONTROL={}",
++        json!({
++            "natural":[natural.round_result,natural.physical_subset_fingerprint],
++            "matched":[control.round_result,control.physical_subset_fingerprint],
++            "events":events(&baseline),
++        })
++    );
++
++    let mut ticks = (9988..=10039).step_by(3).collect::<Vec<_>>();
++    ticks.extend([10120, 10123, 10126, 10129, 10132, 10135]);
++    let mut row_four_control = None;
++    for (row, early_attack) in [(4, false), (5, false), (4, true)] {
++        let (((((trial, treatment), route), early), public), proof) =
++            capture_stall_candidates_at(&ticks, || {
++                follow_up_capture::run(9973..=10250, || {
++                    if early_attack {
++                        let (result, witness) =
++                            with_map29_early_plant_trial(|| with_follow_up_firing_row(row, native));
++                        (result, Some(witness))
++                    } else {
++                        (with_follow_up_firing_row(row, native), None)
++                    }
++                })
++            });
++        assert!(!proof.overflowed);
++        assert_prefix(&baseline, &treatment, ARRIVAL);
++        let witnessed = proof.decisions.iter().map(|decision| json!({
++            "execution":decision.execution_tick.0,
++            "work":decision.work_spent,
++            "plants":decision.programs.iter().filter(|program| matches!(program.program.kind,"plant"|"bentPlant")).map(|program| json!({
++                "program":format!("{:?}",program.program),
++                "outcome":format!("{:?}",program.outcome),
++                "branches":program.branches.iter().map(|branch| json!({
++                    "mode":branch.rival,"order":branch.movement_order,"outcome":branch.outcome,"stage":branch.stage,"offset":branch.offset,"win":branch.win,
++                    "placements":format!("{:?}",branch.placements),
++                })).collect::<Vec<_>>(),
++            })).collect::<Vec<_>>(),
++        })).collect::<Vec<_>>();
++        println!(
++            "GRENADIERS_CPU_MAP29_EARLIER_FIRING={}",
++            json!({
++                "row":row,"earlyAttack":early_attack,"earlyWitness":format!("{early:?}"),"roundResult":trial.round_result,"fingerprint":trial.physical_subset_fingerprint,"runningUpdates":trial.running_updates,
++                "route":format!("{route:?}"),"firstFullEntry":first_entry(&treatment,row),
++                "arrivalCommands":commands(&treatment.inputs,ARRIVAL),
++                "firstRivalInputDifference":format!("{:?}",first_input_difference(&baseline.rival_inputs,&treatment.rival_inputs)),
++                "events":events(&treatment),"terminal":treatment.steps.last(),"public":public,"proof":witnessed,
++            })
++        );
++        assert_eq!(route.turn_tick, Some(Tick(ARRIVAL)));
++        assert_eq!(
++            commands(&treatment.inputs, ARRIVAL),
++            [("movement", Some("South"))]
++        );
++        assert_eq!(
++            first_entry(&treatment, row),
++            Some(if row == 4 { 9995 } else { 10015 })
++        );
++        if early_attack {
++            let matched = row_four_control.as_ref().unwrap();
++            assert_prefix(matched, &treatment, EARLY_ATTACK);
++            let witness = early.unwrap();
++            assert!(witness.eligible);
++            assert_eq!(witness.outcome, Map29EarlyPlantOutcome::Selected);
++            assert_eq!(witness.end_offset, Some(84));
++            assert!(witness.work_after <= 65_536);
++            assert_attack(
++                &treatment,
++                &proof,
++                EARLY_ATTACK,
++                Direction::South,
++                84,
++                84,
++                6,
++            );
++            assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
++            assert_eq!(trial.physical_subset_fingerprint, "d02210f9dec23cfb");
++            let rival_commands =
++                first_input_difference(&matched.rival_inputs, &treatment.rival_inputs)
++                    .expect("Standard62 reacts after the earlier plant");
++            assert_eq!(rival_commands.1.unwrap().drained_at_tick, 10002);
++            let detonation = treatment
++                .steps
++                .iter()
++                .find(|step| step.tick == 10180)
++                .unwrap();
++            assert_eq!(detonation.actors[0].cell, Some([8, 1]));
++            assert_eq!(detonation.actors[1].cell, Some([7, 8]));
++            assert!(detonation.actors.iter().all(|actor| actor.alive));
++        } else {
++            assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
++            assert_eq!(trial.running_updates, 10_800);
++            assert!(treatment.steps.iter().all(|step| step.actors[1].alive));
++            if row == 4 {
++                assert_eq!(trial.physical_subset_fingerprint, "7bc1d4b700c882aa");
++                assert_eq!(route.arrival_stop, Some(Tick(9997)));
++                assert_eq!(
++                    commands(&treatment.inputs, 9997),
++                    [("movement", Some("Stop"))]
++                );
++                assert_eq!(
++                    commands(&treatment.inputs, EARLY_ATTACK),
++                    [("movement", Some("Stop"))]
++                );
++                let decision = proof
++                    .decisions
++                    .iter()
++                    .find(|row| row.execution_tick == Tick(EARLY_ATTACK))
++                    .unwrap();
++                assert!(
++                    decision
++                        .programs
++                        .iter()
++                        .any(|row| row.program.kind == "bentPlant"
++                            && row.program.root == Direction::South
++                            && row.program.turn == Some(Direction::South)
++                            && row.program.end_offset == Some(84)
++                            && matches!(
++                                row.outcome,
++                                StallProgramOutcome::Error(NoPlan::WorkExhausted)
++                            ))
++                );
++                assert_attack(
++                    &treatment,
++                    &proof,
++                    ORDINARY_ATTACK,
++                    Direction::West,
++                    24,
++                    60,
++                    4,
++                );
++                row_four_control = Some(treatment);
++            } else {
++                assert_eq!(trial.physical_subset_fingerprint, "d651e2682192c50c");
++                assert_eq!(route.arrival_stop, None);
++                assert_eq!(
++                    commands(&treatment.inputs, 10018),
++                    [("movement", Some("Stop"))]
++                );
++                assert!(
++                    !treatment
++                        .steps
++                        .iter()
++                        .flat_map(|step| &step.events)
++                        .any(|event| {
++                            event.kind == "bombPlaced"
++                                && event
++                                    .bomb
++                                    .as_ref()
++                                    .is_some_and(|bomb| bomb.owner == 2 && bomb.cell == [7, 5])
++                        })
++                );
++            }
++        }
++    }
++}
++
++fn assert_prefix(control: &Map41SurvivalCapture, trial: &Map41SurvivalCapture, tick: u64) {
++    assert_eq!(prefix(&control.inputs, tick), prefix(&trial.inputs, tick));
++    assert_eq!(
++        prefix(&control.rival_inputs, tick),
++        prefix(&trial.rival_inputs, tick)
++    );
++    assert!(
++        control
++            .steps
++            .iter()
++            .take_while(|step| step.tick < tick)
++            .eq(trial.steps.iter().take_while(|step| step.tick < tick))
++    );
++    assert_eq!(
++        commands(&control.rival_inputs, tick),
++        commands(&trial.rival_inputs, tick)
++    );
++}
++
++fn assert_attack(
++    capture: &Map41SurvivalCapture,
++    proof: &StallCandidateCapture,
++    tick: u64,
++    turn: Direction,
++    switch: u8,
++    end: u8,
++    branch_count: usize,
++) {
++    let decision = proof
++        .decisions
++        .iter()
++        .find(|row| row.execution_tick == Tick(tick))
++        .unwrap();
++    assert!(decision.work_spent <= 65_536);
++    let plant = decision
++        .programs
++        .iter()
++        .find(|row| {
++            row.program.kind == "bentPlant"
++                && row.program.root == Direction::South
++                && row.program.turn == Some(turn)
++                && row.program.switch_offset == Some(switch)
++                && row.program.end_offset == Some(end)
++        })
++        .unwrap();
++    assert!(matches!(
++        plant.outcome,
++        StallProgramOutcome::Completed { .. }
++    ));
++    assert_eq!(plant.branches.len(), branch_count);
++    assert!(
++        plant
++            .branches
++            .iter()
++            .all(|branch| branch.outcome == "completed" && branch.win == Some(true))
++    );
++    assert_attack_lifecycle(capture, tick);
++}
++
++fn assert_attack_lifecycle(capture: &Map41SurvivalCapture, tick: u64) {
++    assert_eq!(
++        commands(&capture.inputs, tick),
++        [("movement", Some("South")), ("bomb", None)]
++    );
++    let step = |at| capture.steps.iter().find(|step| step.tick == at).unwrap();
++    let placed = step(tick)
++        .events
++        .iter()
++        .find_map(|event| {
++            event.bomb.as_ref().filter(|bomb| {
++                event.kind == "bombPlaced"
++                    && bomb.owner == 2
++                    && bomb.cell == [7, 4]
++                    && bomb.range == 3
++            })
++        })
++        .expect("native range-three plant");
++    let detonation = step(tick + 180);
++    assert_eq!(
++        detonation
++            .events
++            .iter()
++            .filter(|event| event.kind == "bombDetonated")
++            .map(|event| event.bomb.as_ref().map(|bomb| bomb.id))
++            .collect::<Vec<_>>(),
++        [Some(placed.id)]
++    );
++    assert!(
++        capture
++            .steps
++            .iter()
++            .filter(|step| (tick..=tick + 210).contains(&step.tick))
++            .all(|step| step.actors[1].alive)
++    );
++    assert!(step(tick + 210).actors[1].alive);
++}
++
++fn first_entry(capture: &Map41SurvivalCapture, row: u16) -> Option<u64> {
++    let inside = |position, cell| {
++        position - HALF_FOOTPRINT >= cell * UNITS_PER_CELL
++            && position + HALF_FOOTPRINT <= (cell + 1) * UNITS_PER_CELL
++    };
++    capture
++        .steps
++        .iter()
++        .find(|step| {
++            let own = step.actors[1];
++            step.tick >= ARRIVAL - 1
++                && own.alive
++                && inside(own.x, 7)
++                && inside(own.y, i32::from(row))
++        })
++        .map(|step| step.tick)
++}
++
++fn events(capture: &Map41SurvivalCapture) -> Vec<Value> {
++    capture
++        .steps
++        .iter()
++        .filter(|step| step.tick >= ARRIVAL - 100)
++        .filter_map(|step| {
++            let tracked = step
++                .events
++                .iter()
++                .filter(|event| {
++                    matches!(
++                        event.kind,
++                        "bombPlaced" | "bombDetonated" | "actorEliminated"
++                    )
++                })
++                .collect::<Vec<_>>();
++            (!tracked.is_empty())
++                .then(|| json!({"tick":step.tick,"actors":step.actors,"events":tracked}))
++        })
++        .collect()
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -224,0 +225,2 @@
++#[path = "cpu_challenger_league_map29_earlier_firing.rs"]
++mod map29_earlier_firing;

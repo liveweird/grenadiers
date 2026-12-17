@@ -48,12 +48,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     The Map 37 staged approach and North–West escape produced a matched
     native win. Its geometry-based variant gained one physical Map 17 win
     by movement and made no extra plant across the development league.
-    The computed escape won the evaluator-windowed Map 37 replay. Natural
-    retries preserved the 96-case benchmark and found no second opening.
-    Next, trace how to resume the Map 37 approach after its fallback Stop
-    is confirmed while the same outlet remains useful. Screen changes
-    against Maps 17 and 41 first, then verify protected and later-turn gains
-    before proposing a held-out candidate.
+    The computed escape won the evaluator-windowed Map 37 replay.
+    Resuming after a confirmed Stop also won the natural Map 37 round.
+    Next, use this development comparison to revisit Map 29. Trace earlier
+    firing positions after the rival dodges and check for a legal plant
+    with a complete escape. Preserve the Map 17 and Map 37 gains and the
+    Map 41 comparison before proposing a held-out candidate.
+    [Firing-lane Stop recovery](docs/history/cpu-quiet-firing-lane-stop-resume-2026-12-17.md) ·
     [Firing-lane retry](docs/history/cpu-quiet-firing-lane-retry-2026-12-17.md) ·
     [Map 37 firing-lane trials](docs/history/cpu-map37-firing-lane-2026-12-17.md) ·
     [Interception follow-up](docs/history/cpu-interception-follow-up-2026-12-17.md) ·

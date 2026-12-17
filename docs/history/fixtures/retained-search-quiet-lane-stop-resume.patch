@@ -1,0 +1,560 @@
+diff --git a/core/src/cpu/experimental/history.rs b/core/src/cpu/experimental/history.rs
+--- a/core/src/cpu/experimental/history.rs
++++ b/core/src/cpu/experimental/history.rs
+@@ -240,0 +241,36 @@
++    pub(super) fn accepted_stop_basis(
++        &self,
++        observation: &Observation,
++        pending_execution: Tick,
++        work: &mut WorkBudget,
++    ) -> bool {
++        let parts = observation.parts();
++        if parts.world != self.key.world
++            || parts.recipient != self.key.cpu_seat
++            || self.stop_basis.is_none_or(|basis| basis.tick != parts.tick)
++            || charge(work, self.records.len()).is_err()
++        {
++            return false;
++        }
++        let mut found = false;
++        for record in &self.records {
++            let Record::Admission(admission) = record else {
++                continue;
++            };
++            if admission.execution_tick < pending_execution || admission.execution_tick > parts.tick
++            {
++                continue;
++            }
++            if found
++                || admission.key != self.key
++                || admission.execution_tick != pending_execution
++                || admission.movement != Some(MovementIntent::Stop)
++                || admission.bomb_accepted
++            {
++                return false;
++            }
++            found = true;
++        }
++        found
++    }
++
+diff --git a/core/src/cpu/experimental/history_budget_tests.rs b/core/src/cpu/experimental/history_budget_tests.rs
+--- a/core/src/cpu/experimental/history_budget_tests.rs
++++ b/core/src/cpu/experimental/history_budget_tests.rs
+@@ -128,0 +129,46 @@
++
++#[test]
++fn retry_stop_basis_requires_the_uncontested_admission_and_current_observation() {
++    let basis = observation(10);
++    let mut history = confirmed_history(&basis);
++    let stop = admission(&basis, 11, MovementIntent::Stop);
++    let current = observation(13);
++    let confirmed = |history: &History, budget| {
++        history.accepted_stop_basis(&current, Tick(11), &mut WorkBudget::new(budget))
++    };
++
++    let mut missing = history.clone();
++    missing
++        .observe(&current, &mut WorkBudget::new(1_000))
++        .unwrap();
++    assert!(!confirmed(&missing, 1_000));
++
++    history.admitted(stop).unwrap();
++    assert!(!confirmed(&history, 1_000));
++    let mut valid = history.clone();
++    valid
++        .observe(&current, &mut WorkBudget::new(1_000))
++        .unwrap();
++    assert!(confirmed(&valid, 1_000));
++    assert!(!confirmed(&valid, 0));
++
++    let mut with_bomb = confirmed_history(&basis);
++    with_bomb
++        .admitted(OwnAdmission {
++            bomb_accepted: true,
++            ..stop
++        })
++        .unwrap();
++    with_bomb
++        .observe(&current, &mut WorkBudget::new(1_000))
++        .unwrap();
++    assert!(!confirmed(&with_bomb, 1_000));
++
++    history
++        .admitted(admission(&basis, 12, MovementIntent::Stop))
++        .unwrap();
++    history
++        .observe(&current, &mut WorkBudget::new(1_000))
++        .unwrap();
++    assert!(!confirmed(&history, 1_000));
++}
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -201 +201 @@
+-    with_quiet_firing_lane_trial,
++    with_quiet_firing_lane_stop_resume_trial, with_quiet_firing_lane_trial,
+@@ -326,3 +326,6 @@
+-    let (proposal, continuation, mut diagnostics) = TacticalScene::new(observation, history, work)
+-        .map_or_else(
+-            |error| {
++    let (proposal, continuation, mut diagnostics) =
++        match TacticalScene::new(observation, history, work) {
++            Err(error) => {
++                if error == SceneError::UnconfirmedStop {
++                    quiet_firing_lane::observe_unconfirmed_stop(observation, _execution_tick, work);
++                }
+@@ -338,2 +341,9 @@
+-            },
+-            |scene| {
++            }
++            Ok(scene) => {
++                quiet_firing_lane::prepare_stop_resume(
++                    observation,
++                    &scene,
++                    _execution_tick,
++                    history,
++                    work,
++                );
+@@ -347,2 +357,2 @@
+-            },
+-        );
++            }
++        };
+diff --git a/core/src/cpu/experimental/quiet_firing_lane.rs b/core/src/cpu/experimental/quiet_firing_lane.rs
+--- a/core/src/cpu/experimental/quiet_firing_lane.rs
++++ b/core/src/cpu/experimental/quiet_firing_lane.rs
+@@ -3 +3 @@
+-use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, ObservedActor, WorkBudget};
+@@ -91,0 +92,4 @@
++    pub stop_observations: u64,
++    pub resumes: u64,
++    pub pending_stop_tick: Option<Tick>,
++    pub resume_tick: Option<Tick>,
+@@ -109,0 +114,12 @@
++    stop_resume: bool,
++    pending_stop: Option<PendingStop>,
++    resumed: bool,
++    resume_ready: bool,
++}
++
++#[derive(Clone, Copy)]
++struct PendingStop {
++    execution: Tick,
++    own: Position,
++    rival: Position,
++    outlet: CellId,
+@@ -123 +139 @@
+-    run_retry(true, None, operation)
++    run_retry(true, None, false, operation)
+@@ -130 +146 @@
+-    run_retry(false, None, operation)
++    run_retry(false, None, false, operation)
+@@ -140 +156,8 @@
+-    run_retry(true, Some((start, end)), operation)
++    run_retry(true, Some((start, end)), false, operation)
++}
++
++#[doc(hidden)]
++pub fn with_quiet_firing_lane_stop_resume_trial<T>(
++    operation: impl FnOnce() -> T,
++) -> (T, QuietFiringLaneRetrySummary) {
++    run_retry(true, None, true, operation)
+@@ -145,0 +169 @@
++    stop_resume: bool,
+@@ -156,0 +181,4 @@
++            stop_resume,
++            pending_stop: None,
++            resumed: false,
++            resume_ready: false,
+@@ -191,0 +220,109 @@
++    });
++}
++
++pub(super) fn observe_unconfirmed_stop(
++    observation: &Observation,
++    execution: Tick,
++    work: &mut WorkBudget,
++) {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        let Some(active) = state.active.as_ref() else {
++            return;
++        };
++        if !state.stop_resume
++            || state.pending_stop.is_some()
++            || state.resumed
++            || !quiet(observation)
++            || active
++                .last_tick
++                .is_none_or(|tick| execution.0 != tick.0 + 3)
++        {
++            return;
++        }
++        let before = work.spent();
++        if work
++            .try_take(u32::try_from(observation.parts().actors.len()).unwrap_or(u32::MAX))
++            .is_err()
++        {
++            return;
++        }
++        let mut own = None;
++        let mut rival_visible = false;
++        for actor in &observation.parts().actors {
++            if let ObservedActor::Visible(actor) = actor
++                && actor.alive
++            {
++                if actor.seat == observation.parts().recipient {
++                    own = Some(actor.position);
++                } else {
++                    rival_visible = actor.position == active.rival;
++                }
++            }
++        }
++        let Some(own) = own else {
++            state.summary.extra_work += u64::from(work.spent() - before);
++            return;
++        };
++        let rival = active.rival;
++        let outlet = active.witness.outlet;
++        let outlet_matches = rival_visible
++            && active
++                .last_position
++                .is_some_and(|position| progressed(position, own, active.toward))
++            && rival
++                .cell()
++                .is_some_and(|cell| unique_outlet(observation, cell, work) == Some(outlet));
++        state.summary.extra_work += u64::from(work.spent() - before);
++        if !outlet_matches {
++            return;
++        }
++        state.pending_stop = Some(PendingStop {
++            execution,
++            own,
++            rival,
++            outlet,
++        });
++        state.summary.stop_observations += 1;
++        state.summary.pending_stop_tick = Some(execution);
++    });
++}
++
++pub(super) fn prepare_stop_resume(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution: Tick,
++    history: &super::History,
++    work: &mut WorkBudget,
++) {
++    RETRY.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(state) = slot.as_mut() else { return };
++        state.resume_ready = false;
++        let Some(pending) = state.pending_stop.take() else {
++            return;
++        };
++        if !state.stop_resume
++            || state.resumed
++            || state.active.is_none()
++            || !quiet(observation)
++            || execution.0 != pending.execution.0 + 3
++            || scene.own.position != pending.own
++            || scene.rival.position != pending.rival
++        {
++            return;
++        }
++        let before = work.spent();
++        let outlet_matches = scene
++            .rival
++            .position
++            .cell()
++            .is_some_and(|cell| unique_outlet(observation, cell, work) == Some(pending.outlet));
++        let accepted =
++            outlet_matches && history.accepted_stop_basis(observation, pending.execution, work);
++        state.summary.extra_work += u64::from(work.spent() - before);
++        if !accepted {
++            return;
++        }
++        state.resume_ready = true;
+@@ -262,0 +400 @@
++            let resuming = state.resume_ready;
+@@ -272,3 +410,4 @@
+-            if attempt
+-                .last_tick
+-                .is_some_and(|tick| execution.0 != tick.0 + 3)
++            if !resuming
++                && attempt
++                    .last_tick
++                    .is_some_and(|tick| execution.0 != tick.0 + 3)
+@@ -327,0 +467,6 @@
++        if state.resume_ready {
++            state.resumed = true;
++            state.resume_ready = false;
++            state.summary.resumes += 1;
++            state.summary.resume_tick = Some(execution);
++        }
+@@ -424,0 +570,2 @@
++    state.pending_stop = None;
++    state.resume_ready = false;
+@@ -447,0 +595 @@
++    state.resumed = false;
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_lane_stop_resume.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_lane_stop_resume.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_lane_stop_resume.rs
+@@ -0,0 +1,247 @@
++use grenadiers_core::{
++    cpu::experimental::{
++        QuietFiringLaneAttemptEnd, StallProgramOutcome, capture_stall_candidates_at,
++        with_quiet_firing_lane_retry_trial, with_quiet_firing_lane_stop_resume_trial,
++    },
++    game::{
++        Direction, SeatId, Tick,
++        types::{HALF_FOOTPRINT, UNITS_PER_CELL},
++    },
++};
++use serde_json::json;
++
++use super::super::super::super::search::follow_up_capture;
++use super::super::super::map41_survival_capture::Map41SurvivalCapture;
++use super::super::{LeagueCase, ReferenceProfile, move_progress_development_tests};
++use super::{
++    close_attack_native,
++    interception_native::{commands, first_input_difference, prefix},
++};
++
++const FIRST: u64 = 8_155;
++const PLANT: u64 = 8_170;
++
++urgent_map_test!(
++    (selected_lane_stop_resume_native, 37, native),
++    (selected_lane_stop_resume_map_11, 11, league),
++    (selected_lane_stop_resume_map_17, 17, league),
++    (selected_lane_stop_resume_map_23, 23, league),
++    (selected_lane_stop_resume_map_29, 29, league),
++    (selected_lane_stop_resume_map_31, 31, league),
++    (selected_lane_stop_resume_map_37, 37, league),
++    (selected_lane_stop_resume_map_41, 41, league),
++    (selected_lane_stop_resume_map_43, 43, league),
++);
++
++fn league(case: LeagueCase) {
++    let (trial, selection) =
++        with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::replay(case));
++    let focal = &trial.sides[usize::from(case.focal_seat == SeatId::Two)];
++    println!(
++        "GRENADIERS_CPU_LANE_STOP_RESUME_CASE={}",
++        json!({
++            "trial": {
++                "arenaSeed":trial.arena_seed,"focalSeat":trial.focal_seat,"simulationSeed":trial.simulation_seed,"referenceIdentity":trial.reference_identity,
++                "shadowExact":trial.shadow_exact,"replayExact":trial.replay_exact,"roundResult":trial.round_result,"terminal":trial.terminal,"censored":trial.censored,
++                "physicalSubsetFingerprint":trial.physical_subset_fingerprint,"runningUpdates":trial.running_updates,
++            },
++            "focal":focal,"selection":format!("{selection:?}"),
++        })
++    );
++}
++
++fn native(case: LeagueCase) {
++    if case.simulation_seed != 101
++        || case.focal_seat != SeatId::One
++        || case.reference != ReferenceProfile::Hard70
++    {
++        return;
++    }
++    let ((control, baseline), ordinary) =
++        with_quiet_firing_lane_retry_trial(|| close_attack_native::capture(case));
++    let ticks = [
++        8149, 8152, 8155, 8158, 8161, 8164, 8167, 8170, 8173, 8176, 8179,
++    ];
++    let ((((trial, treatment), changed), public), proof) =
++        capture_stall_candidates_at(&ticks, || {
++            follow_up_capture::run(8143..=8200, || {
++                with_quiet_firing_lane_stop_resume_trial(|| close_attack_native::capture(case))
++            })
++        });
++    let events = |capture: &Map41SurvivalCapture| {
++        capture
++            .steps
++            .iter()
++            .filter(|step| step.tick >= FIRST)
++            .filter_map(|step| {
++                let tracked = step
++                    .events
++                    .iter()
++                    .filter(|event| {
++                        matches!(
++                            event.kind,
++                            "bombPlaced" | "bombDetonated" | "actorEliminated"
++                        )
++                    })
++                    .collect::<Vec<_>>();
++                (!tracked.is_empty())
++                    .then(|| json!({"tick":step.tick,"actors":step.actors,"events":tracked}))
++            })
++            .take(24)
++            .collect::<Vec<_>>()
++    };
++    println!(
++        "GRENADIERS_CPU_LANE_STOP_RESUME_NATIVE={}",
++        json!({
++            "control":{"result":control.round_result,"fingerprint":control.physical_subset_fingerprint,"runningUpdates":control.running_updates,"firstFullEntry":first_full_entry(&baseline),"selection":format!("{ordinary:?}"),"events":events(&baseline)},
++            "trial":{"result":trial.round_result,"fingerprint":trial.physical_subset_fingerprint,"runningUpdates":trial.running_updates,"firstFullEntry":first_full_entry(&treatment),"selection":format!("{changed:?}"),"events":events(&treatment),"terminal":treatment.steps.last()},
++            "resumedCommands":commands(&treatment.inputs,FIRST),
++            "firstRivalInputDifference":format!("{:?}",first_input_difference(&baseline.rival_inputs,&treatment.rival_inputs)),
++            "public":public,"proof":format!("{:?}",proof.decisions),
++        })
++    );
++    assert!(!proof.overflowed);
++    assert_eq!(control.physical_subset_fingerprint, "c1a307ed4fcd00ff");
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(
++        commands(&baseline.inputs, 8152),
++        [("movement", Some("Stop"))]
++    );
++    assert_eq!(
++        commands(&treatment.inputs, 8152),
++        [("movement", Some("Stop"))]
++    );
++    assert_eq!(
++        prefix(&baseline.inputs, FIRST),
++        prefix(&treatment.inputs, FIRST)
++    );
++    assert_eq!(
++        prefix(&baseline.rival_inputs, FIRST),
++        prefix(&treatment.rival_inputs, FIRST)
++    );
++    assert!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < FIRST)
++            .eq(treatment.steps.iter().take_while(|step| step.tick < FIRST))
++    );
++    assert_eq!(
++        commands(&baseline.rival_inputs, FIRST),
++        commands(&treatment.rival_inputs, FIRST)
++    );
++    assert_eq!(
++        commands(&baseline.inputs, FIRST),
++        [("movement", Some("East"))]
++    );
++    assert!(
++        public["decisions"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|row| { row["observed"] == 8151 && row["proposal"] == "Err(UnconfirmedStop)" })
++    );
++    assert_eq!(
++        (
++            changed.starts,
++            changed.stop_observations,
++            changed.resumes,
++            changed.plant_count
++        ),
++        (1, 1, 1, 1)
++    );
++    assert_eq!(
++        (changed.pending_stop_tick, changed.resume_tick),
++        (Some(Tick(8152)), Some(Tick(FIRST)))
++    );
++    assert_eq!(changed.attempts[0].selected_count, 8);
++    assert_eq!(
++        changed.attempts[0].end,
++        Some(QuietFiringLaneAttemptEnd::PlantCompleted)
++    );
++    for tick in (FIRST..PLANT).step_by(3) {
++        assert_eq!(
++            commands(&treatment.inputs, tick),
++            [("movement", Some("South"))]
++        );
++    }
++    assert_eq!(first_full_entry(&baseline), None);
++    assert_eq!(first_full_entry(&treatment), Some(8169));
++    let decision = proof
++        .decisions
++        .iter()
++        .find(|row| row.execution_tick == Tick(PLANT))
++        .unwrap();
++    assert!(decision.work_spent <= 65_536);
++    let plant = decision
++        .programs
++        .iter()
++        .find(|row| {
++            row.program.kind == "bentPlant"
++                && row.program.root == Direction::North
++                && row.program.turn == Some(Direction::West)
++                && row.program.switch_offset == Some(39)
++                && row.program.end_offset == Some(66)
++        })
++        .unwrap();
++    assert!(matches!(
++        plant.outcome,
++        StallProgramOutcome::Completed { .. }
++    ));
++    assert_eq!(plant.branches.len(), 4);
++    assert!(
++        plant
++            .branches
++            .iter()
++            .all(|branch| branch.outcome == "completed" && branch.win == Some(true))
++    );
++    assert_eq!(
++        commands(&treatment.inputs, PLANT),
++        [("movement", Some("North")), ("bomb", None)]
++    );
++    let bomb = treatment
++        .steps
++        .iter()
++        .find(|step| step.tick == PLANT)
++        .unwrap()
++        .events
++        .iter()
++        .find_map(|event| {
++            event.bomb.as_ref().filter(|bomb| {
++                event.kind == "bombPlaced"
++                    && bomb.owner == 1
++                    && bomb.cell == [11, 7]
++                    && bomb.range == 3
++            })
++        })
++        .expect("ordinary computed placement");
++    let terminal = treatment.steps.last().unwrap();
++    assert_eq!(terminal.tick, 8350);
++    assert!(terminal.actors[0].alive && !terminal.actors[1].alive);
++    assert_eq!(
++        terminal
++            .events
++            .iter()
++            .filter(|event| event.kind == "bombDetonated")
++            .map(|event| event.bomb.as_ref().map(|source| source.id))
++            .collect::<Vec<_>>(),
++        [Some(bomb.id)]
++    );
++    assert_eq!(trial.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(trial.physical_subset_fingerprint, "360a710afd9bae71");
++}
++
++fn first_full_entry(capture: &Map41SurvivalCapture) -> Option<u64> {
++    capture
++        .steps
++        .iter()
++        .find(|step| {
++            let own = &step.actors[0];
++            let inside = |position, cell| {
++                position - HALF_FOOTPRINT >= cell * UNITS_PER_CELL
++                    && position + HALF_FOOTPRINT <= (cell + 1) * UNITS_PER_CELL
++            };
++            step.tick >= FIRST && own.alive && inside(own.x, 11) && inside(own.y, 7)
++        })
++        .map(|step| step.tick)
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -222,0 +223,2 @@
++#[path = "cpu_challenger_league_lane_stop_resume.rs"]
++mod lane_stop_resume;

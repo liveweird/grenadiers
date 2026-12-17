@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use grenadiers_core::room::{CpuDifficulty, CpuProfile};
+use grenadiers_core::{
+    game::{StepReport, Tick},
+    room::{CpuDifficulty, CpuProfile},
+};
 use serde::Serialize;
 
 pub(super) const CPU_SEATS: [grenadiers_core::game::SeatId; 3] = [
@@ -30,6 +33,7 @@ impl AcceptedCpuActions {
 pub(super) enum ReferenceScript {
     FixedIdle,
     BombRetreat,
+    CornerRetreat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,4 +170,6 @@ pub(super) struct EpisodeEvidence {
     pub initial_state: grenadiers_core::game::State,
     pub final_inspection: crate::game::rooms::roster_runtime::RosterRuntimeInspection,
     pub cpu_seeds: [[u8; 32]; 3],
+    pub first_bomb_ticks: [Option<Tick>; 4],
+    pub terminal_step: Option<StepReport>,
 }

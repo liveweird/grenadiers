@@ -13,7 +13,7 @@ mod v73;
 pub(super) use v73::run_v73_for_board;
 #[path = "live_cpu_evaluation_v74.rs"]
 mod v74;
-pub(super) use v74::run_v74_for_board;
+pub(super) use v74::{run_v74_for_board, run_v74_solo_for_board};
 #[path = "live_cpu_evaluation_script.rs"]
 mod script;
 use script::ScriptState;
@@ -135,8 +135,15 @@ fn generation_seeds(arena_seed: u8) -> RoundSeedSource {
 }
 
 fn cpu_provenance(case: EvaluationCase) -> Vec<(SeatId, CpuDifficulty, [u8; 32])> {
+    cpu_provenance_for(case, CPU_SEATS)
+}
+
+fn cpu_provenance_for(
+    case: EvaluationCase,
+    seats: impl IntoIterator<Item = SeatId>,
+) -> Vec<(SeatId, CpuDifficulty, [u8; 32])> {
     let cpu_seeds = case.cpu_seeds();
-    CPU_SEATS
+    seats
         .into_iter()
         .enumerate()
         .map(|(index, seat)| (seat, case.difficulty, cpu_seeds[index]))
@@ -176,7 +183,12 @@ fn run_with_recording(
     let mut accepted_cpu_actions = drain_trace(&mut runtime, &mut shadow)?;
 
     let planner = CpuPlanner::without_workers();
-    let cpus = CPU_SEATS
+    let cpu_seats = runtime
+        .identity()
+        .configuration
+        .cpu_seats()
+        .collect::<Vec<_>>();
+    let cpus = cpu_seats
         .into_iter()
         .enumerate()
         .map(|(index, seat)| {
@@ -266,6 +278,12 @@ fn run_with_recording(
 
     let state = actual.simulation.as_ref().unwrap().state.clone();
     let terminal = state.result().is_some();
+    let first_bomb_ticks = collector.first_bomb_ticks();
+    let terminal_step = driver
+        .runtime
+        .last_step_trace_for_test()
+        .filter(|_| terminal)
+        .map(|(_, step)| step.clone());
     let (events, mobility, block_delta_unattributed, intents) = collector.finish();
     let admissions = admissions(&driver.cpus);
     let rng_draws = rng_draws(&driver.cpus);
@@ -321,6 +339,8 @@ fn run_with_recording(
         initial_state,
         final_inspection: actual,
         cpu_seeds,
+        first_bomb_ticks,
+        terminal_step,
     })
 }
 
@@ -329,19 +349,33 @@ pub(super) fn configuration(difficulty: CpuDifficulty) -> SpikeRoomConfiguration
 }
 
 fn configuration_for_board(difficulty: CpuDifficulty, board: BoardSize) -> SpikeRoomConfiguration {
+    configuration_for_controllers(
+        difficulty,
+        board,
+        &[
+            SeatControl::Human,
+            SeatControl::Cpu,
+            SeatControl::Cpu,
+            SeatControl::Cpu,
+        ],
+    )
+}
+
+fn solo_configuration_for_board(
+    difficulty: CpuDifficulty,
+    board: BoardSize,
+) -> SpikeRoomConfiguration {
+    configuration_for_controllers(difficulty, board, &[SeatControl::Human, SeatControl::Cpu])
+}
+
+fn configuration_for_controllers(
+    difficulty: CpuDifficulty,
+    board: BoardSize,
+    controllers: &[SeatControl],
+) -> SpikeRoomConfiguration {
     SpikeRoomConfiguration::new(
         LairRoomConfiguration::new(
-            RoomConfiguration::new(
-                &[
-                    SeatControl::Human,
-                    SeatControl::Cpu,
-                    SeatControl::Cpu,
-                    SeatControl::Cpu,
-                ],
-                Some(difficulty),
-                board,
-            )
-            .unwrap(),
+            RoomConfiguration::new(controllers, Some(difficulty), board).unwrap(),
             StormCloudConfig::Single,
             RespawnLairTuning::DEFAULT.as_legacy(),
         ),

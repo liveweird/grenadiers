@@ -40,12 +40,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     [Hard74 release comparison](docs/history/cpu-hard74-junction-sightline-2026-12-15.md)
   - **Challenger search.** Retain the completed ordinary plant pass and existing
     fairness, work and replay limits. Retain the Map 37 post-flame trial as a
-    development comparison. Start with the fourth Map 23 lane decision, where
-    the recorded trajectory changes from a draw to a win. Test a public
-    tactical reason for the move while preserving the Map 41 controls. Screen
+    development comparison. Follow the later Map 23 escape split at the
+    `(1,5)` junction. Compare a freshly checked turn with the retained Stop
+    through the fuse window while preserving the Map 41 controls. Screen
     changes against Maps 17 and 41 first, then verify protected and later-turn
     gains across the frozen development set before proposing a held-out candidate.
-    [Map 23 investigation](docs/history/cpu-map23-attack-position-2026-12-17.md) ·
+    [Map 23 escape comparison](docs/history/cpu-map23-next-escape-2026-12-17.md) ·
     [Map 37 comparison](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#post-flame-frontier-trial) ·
     [Plant-first comparison](docs/history/cpu-plant-first-hard70-2026-12-13.md)
   - **Resource acceptance.** Set the frozen subject, workload and numerical limits

@@ -1,0 +1,471 @@
+diff --git a/core/src/cpu/experimental/duel.rs b/core/src/cpu/experimental/duel.rs
+index 911c1395..8a5ca4f1 100644
+--- a/core/src/cpu/experimental/duel.rs
++++ b/core/src/cpu/experimental/duel.rs
+@@ -13,0 +14 @@ use super::scene::TacticalScene;
++#[derive(Clone)]
+@@ -36,0 +38,4 @@ impl DuelMotion {
++    pub(super) fn diagnostic_clone_units(&self) -> usize {
++        self.pickups.as_ref().map_or(0, Vec::len)
++    }
++
+diff --git a/core/src/cpu/experimental/frontier_lane_preference.rs b/core/src/cpu/experimental/frontier_lane_preference.rs
+index 716cd0cb..f3fbf771 100644
+--- a/core/src/cpu/experimental/frontier_lane_preference.rs
++++ b/core/src/cpu/experimental/frontier_lane_preference.rs
+@@ -9 +9,2 @@ use super::pickup_move::Alternative;
+-use super::rollout::BranchResult;
++use super::rollout::{BranchResult, EscapeProbe, EscapeSnapshot, probe_escape_snapshot};
++use super::scenario_build::ScenarioCache;
+@@ -21,0 +23,13 @@ thread_local! {
++    static ESCAPE_SNAPSHOTS: RefCell<EscapeSnapshotStore> = const { RefCell::new(EscapeSnapshotStore { tick: None, values: Vec::new() }) };
++}
++
++struct EscapeSnapshotStore {
++    tick: Option<crate::game::Tick>,
++    values: Vec<Option<EscapeSnapshot>>,
++}
++
++impl EscapeSnapshotStore {
++    fn clear(&mut self) {
++        self.tick = None;
++        self.values.clear();
++    }
+@@ -28,0 +43 @@ impl Drop for Guard {
++        ESCAPE_SNAPSHOTS.with(|state| state.borrow_mut().clear());
+@@ -39,0 +55 @@ pub fn with_frontier_lane_preference<T>(
++    ESCAPE_SNAPSHOTS.with(|state| state.borrow_mut().clear());
+@@ -46,0 +63,100 @@ pub fn with_frontier_lane_preference<T>(
++pub(super) fn record_escape_snapshot(snapshot: EscapeSnapshot) -> Option<u32> {
++    if !SUMMARY.with(|state| state.borrow().is_some()) {
++        return None;
++    }
++    ESCAPE_SNAPSHOTS.with(|state| {
++        let mut state = state.borrow_mut();
++        if state.tick != Some(snapshot.execution_tick()) {
++            state.clear();
++            state.tick = Some(snapshot.execution_tick());
++        }
++        let id = u32::try_from(state.values.len()).ok()?;
++        state.values.push(Some(snapshot));
++        Some(id)
++    })
++}
++
++fn take_escape_snapshot(id: u32) -> Option<EscapeSnapshot> {
++    ESCAPE_SNAPSHOTS.with(|state| {
++        state
++            .borrow_mut()
++            .values
++            .get_mut(usize::try_from(id).ok()?)?
++            .take()
++    })
++}
++
++fn take_escape_snapshot_set(ids: [Option<u32>; 4]) -> Option<[EscapeSnapshot; 4]> {
++    let [first, second, third, fourth] = ids.map(|id| id.and_then(take_escape_snapshot));
++    Some([first?, second?, third?, fourth?])
++}
++
++fn probe_escape_set(
++    observation: &Observation,
++    snapshots: [EscapeSnapshot; 4],
++    work: &mut WorkBudget,
++) -> Option<[EscapeProbe; 4]> {
++    let mut cache = ScenarioCache::default();
++    let [first, second, third, fourth] = snapshots
++        .map(|snapshot| probe_escape_snapshot(observation, snapshot, &mut cache, work).ok());
++    Some([first?, second?, third?, fourth?])
++}
++
++fn paired_escape_sets(
++    plant: [EscapeProbe; 4],
++    movement: [EscapeProbe; 4],
++) -> Option<([EscapeProbe; 4], [EscapeProbe; 4])> {
++    plant
++        .iter()
++        .zip(&movement)
++        .all(|(plant, movement)| {
++            plant.rival_program == movement.rival_program && plant.order == movement.order
++        })
++        .then_some((plant, movement))
++}
++
++#[allow(dead_code)]
++#[derive(Debug)]
++struct EscapeMetrics {
++    clear_roots: usize,
++    stopped_clear_roots: usize,
++    center_exit_roots: usize,
++    grace_release_roots: usize,
++    earliest_grace_release: Option<u8>,
++}
++
++fn escape_metrics(probes: &[EscapeProbe; 4]) -> [EscapeMetrics; 4] {
++    probes.each_ref().map(|probe| EscapeMetrics {
++        clear_roots: probe
++            .roots
++            .iter()
++            .filter(|root| root.clear_twelve_updates)
++            .count(),
++        stopped_clear_roots: probe
++            .roots
++            .iter()
++            .filter(|root| root.forecast_clear_while_stopped)
++            .count(),
++        center_exit_roots: probe
++            .roots
++            .iter()
++            .filter(|root| root.transitions[0].is_some())
++            .count(),
++        grace_release_roots: probe
++            .roots
++            .iter()
++            .filter(|root| root.grace_releases.iter().any(Option::is_some))
++            .count(),
++        earliest_grace_release: probe
++            .roots
++            .iter()
++            .flat_map(|root| {
++                root.grace_releases
++                    .iter()
++                    .flatten()
++                    .map(|release| release.0)
++            })
++            .min(),
++    })
++}
++
+@@ -54 +170 @@ pub(super) fn enabled(observation: &Observation, objective: Objective) -> bool {
+-#[derive(Clone, Copy, PartialEq, Eq)]
++#[derive(Clone, Copy)]
+@@ -57,0 +174,7 @@ pub(super) struct BranchEvidence {
++    escape: [Option<u32>; 4],
++}
++
++impl BranchEvidence {
++    fn matches_gate(self, other: Self) -> bool {
++        self.wins == other.wins && self.endpoints == other.endpoints
++    }
+@@ -66,0 +190 @@ pub(super) fn branch_evidence(branches: &[BranchResult]) -> Option<BranchEvidenc
++            escape: four.map(|branch| branch.escape_snapshot),
+@@ -91 +215,3 @@ pub(super) fn alternative(
+-            && candidate.frontier_lane_evidence == Some(evidence)
++            && candidate
++                .frontier_lane_evidence
++                .is_some_and(|candidate| candidate.matches_gate(evidence))
+@@ -108 +234,5 @@ pub(super) fn select(
+-            && candidate.original.frontier_lane_evidence == original.frontier_lane_evidence
++            && candidate
++                .original
++                .frontier_lane_evidence
++                .zip(original.frontier_lane_evidence)
++                .is_some_and(|(candidate, original)| candidate.matches_gate(original))
+@@ -132,0 +263,43 @@ pub(super) fn select(
++            let decision_spent = work.spent();
++            let remaining = work.remaining();
++            let snapshot_sets = alternative
++                .original
++                .frontier_lane_evidence
++                .zip(alternative.movement.frontier_lane_evidence)
++                .and_then(|(plant, movement)| {
++                    Some((
++                        take_escape_snapshot_set(plant.escape)?,
++                        take_escape_snapshot_set(movement.escape)?,
++                    ))
++                });
++            let mut plant_work = WorkBudget::new(remaining);
++            let mut movement_work = WorkBudget::new(remaining);
++            let comparison = snapshot_sets
++                .and_then(|(plant, movement)| {
++                    Some((
++                        probe_escape_set(observation, plant, &mut plant_work)?,
++                        probe_escape_set(observation, movement, &mut movement_work)?,
++                    ))
++                })
++                .and_then(|(plant, movement)| paired_escape_sets(plant, movement));
++            let probe_spent = plant_work.spent().saturating_add(movement_work.spent());
++            let cap_admissible = comparison.is_some() && probe_spent <= remaining;
++            let metrics = comparison
++                .as_ref()
++                .map(|(plant, movement)| (escape_metrics(plant), escape_metrics(movement)));
++            eprintln!(
++                "FRONTIER_NEXT_ESCAPE selection={} tick={:?} recipient={:?} decision_spent={} plant_probe_spent={} movement_probe_spent={} probe_spent={} combined_spent={} limit={} cap_admissible={} metrics={:?} complete_paired_comparison={:?}",
++                summary.selected + 1,
++                original.proposal.execution_tick,
++                observation.parts().recipient,
++                decision_spent,
++                plant_work.spent(),
++                movement_work.spent(),
++                probe_spent,
++                decision_spent.saturating_add(probe_spent),
++                work.limit(),
++                cap_admissible,
++                metrics,
++                comparison,
++            );
++            ESCAPE_SNAPSHOTS.with(|state| state.borrow_mut().clear());
+diff --git a/core/src/cpu/experimental/grace.rs b/core/src/cpu/experimental/grace.rs
+index d009b42d..a35edbe2 100644
+--- a/core/src/cpu/experimental/grace.rs
++++ b/core/src/cpu/experimental/grace.rs
+@@ -8,0 +9,4 @@ impl BombGrace {
++    pub(super) const fn diagnostic_cells(self) -> [Option<CellId>; 2] {
++        self.cells
++    }
++
+diff --git a/core/src/cpu/experimental/recovery.rs b/core/src/cpu/experimental/recovery.rs
+index be363914..f510c90f 100644
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -315,0 +316 @@ fn result(
++        escape_snapshot: None,
+diff --git a/core/src/cpu/experimental/rollout.rs b/core/src/cpu/experimental/rollout.rs
+index 11c86937..8e18bd17 100644
+--- a/core/src/cpu/experimental/rollout.rs
++++ b/core/src/cpu/experimental/rollout.rs
+@@ -1 +1 @@
+-use crate::cpu::forecast::ForecastFailure;
++use crate::cpu::forecast::TickWindow;
+@@ -3,2 +3,3 @@ use crate::cpu::forecast::scenario::ScenarioForecast;
+-use crate::cpu::{BombKnowledge, Observation, WorkBudget};
+-use crate::game::{Direction, Tick};
++use crate::cpu::forecast::{ForecastFailure, HypotheticalPlacement};
++use crate::cpu::{BombKnowledge, MovementIntent, Observation, WorkBudget};
++use crate::game::{CellId, Direction, Position, Tick};
+@@ -29,0 +31,38 @@ pub(super) struct BranchResult {
++    pub(super) escape_snapshot: Option<u32>,
++}
++
++pub(super) struct EscapeSnapshot {
++    scene: TacticalScene,
++    duel: DuelMotion,
++    execution_tick: Tick,
++    placements: Vec<HypotheticalPlacement>,
++    rival_program: RivalProgram,
++    retreat: Direction,
++    order: MovementOrder,
++    deferred_copy_units: u32,
++}
++
++impl EscapeSnapshot {
++    pub(super) const fn execution_tick(&self) -> Tick {
++        self.execution_tick
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct EscapeProbe {
++    pub(super) rival_program: RivalProgram,
++    pub(super) order: MovementOrder,
++    pub(super) start: Position,
++    pub(super) placements: [Option<HypotheticalPlacement>; 2],
++    pub(super) origin_grace: [Option<CellId>; 2],
++    pub(super) roots: [EscapeRootProbe; 4],
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct EscapeRootProbe {
++    pub(super) direction: Direction,
++    pub(super) transitions: [Option<(u8, CellId)>; 3],
++    pub(super) grace_releases: [Option<(u8, CellId)>; 2],
++    pub(super) endpoint: Position,
++    pub(super) clear_twelve_updates: bool,
++    pub(super) forecast_clear_while_stopped: bool,
+@@ -196,0 +236 @@ pub(super) fn rollout_branch(
++    let mut escape_snapshot = None;
+@@ -209,0 +250 @@ pub(super) fn rollout_branch(
++            escape_snapshot,
+@@ -251,0 +293,18 @@ pub(super) fn rollout_branch(
++        if offset == 2 {
++            let deferred_copy_units = placements
++                .len()
++                .checked_add(duel.diagnostic_clone_units())
++                .and_then(|units| u32::try_from(units).ok())
++                .ok_or(NoPlan::WorkExhausted)?;
++            escape_snapshot =
++                super::frontier_lane_preference::record_escape_snapshot(EscapeSnapshot {
++                    scene: scene.clone(),
++                    duel: duel.clone(),
++                    execution_tick,
++                    placements: placements.clone(),
++                    rival_program,
++                    retreat,
++                    order,
++                    deferred_copy_units,
++                });
++        }
+@@ -276,0 +336 @@ pub(super) fn rollout_branch(
++                escape_snapshot,
+@@ -300,0 +361 @@ pub(super) fn rollout_branch(
++                escape_snapshot,
+@@ -318,0 +380,169 @@ pub(super) fn rollout_branch(
++#[allow(clippy::too_many_arguments)]
++pub(super) fn probe_escape_snapshot(
++    observation: &Observation,
++    snapshot: EscapeSnapshot,
++    cache: &mut ScenarioCache,
++    work: &mut WorkBudget,
++) -> Result<EscapeProbe, NoPlan> {
++    const HORIZON: u64 = 12;
++    work.try_take(snapshot.deferred_copy_units)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    let scenario_index = cache.get_index(
++        observation,
++        &snapshot.placements,
++        snapshot.scene.origin_grace,
++        snapshot.scene.observed_owned_bomb,
++        work,
++    )?;
++    let scenario = &cache.entries[scenario_index].1;
++    let start = snapshot.duel.own.position;
++    let origin_grace = snapshot.duel.own_grace.diagnostic_cells();
++    let mut placements = [None; 2];
++    for (slot, placement) in placements
++        .iter_mut()
++        .zip(snapshot.placements.iter().copied())
++    {
++        *slot = Some(placement);
++    }
++    let roots = [
++        Direction::North,
++        Direction::East,
++        Direction::South,
++        Direction::West,
++    ]
++    .map(|direction| -> Result<EscapeRootProbe, NoPlan> {
++        let mut duel = snapshot.duel.clone();
++        let start_cell = start.cell();
++        let mut previous_cell = start_cell;
++        let mut transitions = [None; 3];
++        let mut transition_count = 0_usize;
++        let mut grace_releases = [None; 2];
++        for local in 1..=HORIZON {
++            let offset = 2_u64.checked_add(local).ok_or(NoPlan::UnsupportedScene)?;
++            let tick = Tick(
++                snapshot
++                    .execution_tick
++                    .0
++                    .checked_add(offset)
++                    .ok_or(NoPlan::UnsupportedScene)?,
++            );
++            duel.step(
++                observation,
++                scenario.hazards(),
++                scenario.timeline(),
++                &snapshot.scene,
++                MovementIntent::Direction(direction),
++                rival_intent(
++                    snapshot.rival_program,
++                    offset,
++                    snapshot.scene.rival.heading,
++                    snapshot.retreat,
++                ),
++                snapshot.order,
++                tick,
++                work,
++            )?;
++            let current_cell = duel.own.position.cell();
++            for (index, grace_cell) in origin_grace.iter().copied().enumerate() {
++                if grace_cell.is_some()
++                    && grace_releases[index].is_none()
++                    && grace_cell.is_some_and(|cell| !duel.own_grace.permits(cell))
++                {
++                    grace_releases[index] = current_cell
++                        .map(|cell| (u8::try_from(local).expect("bounded local horizon"), cell));
++                }
++            }
++            if current_cell != previous_cell {
++                if let Some(cell) = current_cell
++                    && let Some(slot) = transitions.get_mut(transition_count)
++                {
++                    *slot = Some((
++                        u8::try_from(local).map_err(|_| NoPlan::UnsupportedScene)?,
++                        cell,
++                    ));
++                }
++                transition_count = transition_count.saturating_add(1);
++                previous_cell = current_cell;
++            }
++            if !duel.own_alive {
++                break;
++            }
++        }
++        let clear_twelve_updates = duel.own_alive;
++        let endpoint = duel.own.position;
++        let forecast_clear_while_stopped = clear_twelve_updates
++            && forecast_clear_while_stopped(
++                observation,
++                scenario,
++                endpoint,
++                Tick(snapshot.execution_tick.0.saturating_add(2 + HORIZON)),
++                work,
++            )?;
++        Ok(EscapeRootProbe {
++            direction,
++            transitions,
++            grace_releases,
++            endpoint,
++            clear_twelve_updates,
++            forecast_clear_while_stopped,
++        })
++    });
++    let [north, east, south, west] = roots;
++    Ok(EscapeProbe {
++        rival_program: snapshot.rival_program,
++        order: snapshot.order,
++        start,
++        placements,
++        origin_grace,
++        roots: [north?, east?, south?, west?],
++    })
++}
++
++fn forecast_clear_while_stopped(
++    observation: &Observation,
++    scenario: &ScenarioForecast,
++    position: Position,
++    start: Tick,
++    work: &mut WorkBudget,
++) -> Result<bool, NoPlan> {
++    let mut end = None;
++    work.try_take(u32::try_from(scenario.flames().len()).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    for flame in scenario.flames() {
++        let Some(expiry) = flame.expiry else {
++            return Ok(false);
++        };
++        end = Some(end.map_or(expiry, |current: Tick| Tick(current.0.max(expiry.0))));
++    }
++    let Some(end) = end else {
++        return Ok(true);
++    };
++    if end > scenario.hazards().horizon_end() {
++        return Ok(false);
++    }
++    work.try_take(
++        u32::try_from(observation.parts().arena.terrain.len())
++            .map_err(|_| NoPlan::WorkExhausted)?,
++    )
++    .map_err(|_| NoPlan::WorkExhausted)?;
++    for row in 0..observation.parts().arena.height {
++        for column in 0..observation.parts().arena.width {
++            let cell = CellId::new(column, row);
++            if !crate::game::geometry::position_overlaps_cell(position, cell) {
++                continue;
++            }
++            if let Some(forecast) = scenario.hazards().cell(cell)
++                && super::hazard::windows_intersect_charged(
++                    &forecast.lethal,
++                    TickWindow { start, end },
++                    work,
++                )
++                .map_err(|_| NoPlan::WorkExhausted)?
++            {
++                return Ok(false);
++            }
++        }
++    }
++    Ok(true)
++}
++

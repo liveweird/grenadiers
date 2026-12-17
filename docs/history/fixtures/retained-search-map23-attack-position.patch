@@ -1,0 +1,176 @@
+--- a/core/src/cpu/experimental/frontier_lane_preference.rs
++++ b/core/src/cpu/experimental/frontier_lane_preference.rs
+@@ -1,0 +2 @@
++use std::collections::{BTreeSet, VecDeque};
+@@ -54 +55 @@
+-#[derive(Clone, Copy, PartialEq, Eq)]
++#[derive(Clone, Copy)]
+@@ -57,0 +59,8 @@
++    final_positions: [(Position, Position); 4],
++    plant_costs: [(Option<CellId>, Option<u16>, Option<crate::game::Tick>); 4],
++}
++
++impl BranchEvidence {
++    fn matches_gate(self, other: Self) -> bool {
++        self.wins == other.wins && self.endpoints == other.endpoints
++    }
+@@ -66,0 +76,8 @@
++            final_positions: four.map(|branch| (branch.own_endpoint, branch.rival_endpoint)),
++            plant_costs: four.map(|branch| {
++                (
++                    branch.own_bomb_cell,
++                    branch.own_bomb_range,
++                    branch.own_bomb_detonation,
++                )
++            }),
+@@ -91 +108,3 @@
+-            && candidate.frontier_lane_evidence == Some(evidence)
++            && candidate
++                .frontier_lane_evidence
++                .is_some_and(|candidate| candidate.matches_gate(evidence))
+@@ -108 +127,5 @@
+-            && candidate.original.frontier_lane_evidence == original.frontier_lane_evidence
++            && candidate
++                .original
++                .frontier_lane_evidence
++                .zip(original.frontier_lane_evidence)
++                .is_some_and(|(candidate, original)| candidate.matches_gate(original))
+@@ -132,0 +156,28 @@
++            let comparison_before = work.spent();
++            let attack_comparison = attack_position_comparison(
++                observation,
++                range,
++                alternative.original.frontier_lane_evidence.expect("matched plant evidence"),
++                alternative.movement.frontier_lane_evidence.expect("matched move evidence"),
++                work,
++            );
++            eprintln!(
++                "FRONTIER_ATTACK_POSITION selection={} tick={:?} recipient={:?} capacity={:?} origin={:?} lane={:?} direction={:?} range={} plant_score={:?} movement_score={:?} comparison_before={} comparison_after={} comparison={:?}",
++                summary.selected + 1,
++                original.proposal.execution_tick,
++                observation.parts().recipient,
++                observation.parts().actors.iter().find_map(|actor| match actor {
++                    crate::cpu::ObservedActor::Visible(actor)
++                        if actor.seat == observation.parts().recipient => Some(actor.bomb_capacity),
++                    _ => None,
++                }),
++                origin,
++                lane,
++                direction,
++                range,
++                score_diagnostic(alternative.original.score),
++                score_diagnostic(alternative.movement.score),
++                comparison_before,
++                work.spent(),
++                attack_comparison,
++            );
+@@ -141,0 +193,109 @@
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct AttackPositionComparison {
++    plant_costs: [u16; 4],
++    movement_costs: [u16; 4],
++    plant_final_positions: [(Position, Position); 4],
++    movement_final_positions: [(Position, Position); 4],
++    plant_placements: [(Option<CellId>, Option<u16>, Option<crate::game::Tick>); 4],
++    strict_movement_advantage: bool,
++}
++
++fn attack_position_comparison(
++    observation: &Observation,
++    range: u16,
++    plant: BranchEvidence,
++    movement: BranchEvidence,
++    work: &mut WorkBudget,
++) -> Option<AttackPositionComparison> {
++    let mut plant_costs = [u16::MAX; 4];
++    let mut movement_costs = [u16::MAX; 4];
++    for index in 0..4 {
++        if plant.wins[index] {
++            plant_costs[index] = 0;
++            movement_costs[index] = 0;
++            continue;
++        }
++        let (plant_own, plant_rival) = plant.final_positions[index];
++        let (movement_own, movement_rival) = movement.final_positions[index];
++        plant_costs[index] = attack_position_cost(observation, plant_own, plant_rival, range, work)?;
++        movement_costs[index] =
++            attack_position_cost(observation, movement_own, movement_rival, range, work)?;
++    }
++    let strict_movement_advantage = plant
++        .wins
++        .iter()
++        .enumerate()
++        .filter(|(_, win)| !**win)
++        .all(|(index, _)| movement_costs[index] < plant_costs[index]);
++    Some(AttackPositionComparison {
++        plant_costs,
++        movement_costs,
++        plant_final_positions: plant.final_positions,
++        movement_final_positions: movement.final_positions,
++        plant_placements: plant.plant_costs,
++        strict_movement_advantage,
++    })
++}
++
++fn attack_position_cost(
++    observation: &Observation,
++    own: Position,
++    rival: Position,
++    range: u16,
++    work: &mut WorkBudget,
++) -> Option<u16> {
++    let arena = &observation.parts().arena;
++    let units = arena
++        .terrain
++        .len()
++        .checked_mul(5)?
++        .checked_add(arena.blocks.len())?
++        .checked_add(usize::from(range).checked_mul(4)?)?;
++    work.try_take(u32::try_from(units).ok()?).ok()?;
++    let own = own.cell()?;
++    let rival = rival.cell()?;
++    let blocked = arena.blocks.iter().copied().collect::<BTreeSet<_>>();
++    let open = |cell: CellId| {
++        arena.index(cell).and_then(|index| arena.terrain.get(index)) == Some(&Terrain::Floor)
++            && !blocked.contains(&cell)
++    };
++    let mut distances = vec![u16::MAX; arena.terrain.len()];
++    let mut queue = VecDeque::new();
++    for direction in [Direction::North, Direction::East, Direction::South, Direction::West] {
++        let mut cursor = rival;
++        for distance in 1..=range {
++            let Some(next) = adjacent(cursor, direction) else {
++                break;
++            };
++            if !open(next) {
++                break;
++            }
++            let index = arena.index(next)?;
++            if distances[index] == u16::MAX {
++                distances[index] = 0;
++                queue.push_back(next);
++            }
++            cursor = next;
++            if distance == range {
++                break;
++            }
++        }
++    }
++    while let Some(cell) = queue.pop_front() {
++        let distance = distances[arena.index(cell)?];
++        for direction in [Direction::North, Direction::East, Direction::South, Direction::West] {
++            let Some(next) = adjacent(cell, direction) else {
++                continue;
++            };
++            let Some(index) = arena.index(next) else {
++                continue;
++            };
++            if distances[index] == u16::MAX && open(next) {
++                distances[index] = distance.saturating_add(1);
++                queue.push_back(next);
++            }
++        }
++    }
++    distances.get(arena.index(own)?).copied()

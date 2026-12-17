@@ -1,0 +1,589 @@
+diff --git a/core/src/cpu/experimental/junction_exit_probe.rs b/core/src/cpu/experimental/junction_exit_probe.rs
+new file mode 100644
+index 00000000..9fef8a28
+--- /dev/null
++++ b/core/src/cpu/experimental/junction_exit_probe.rs
+@@ -0,0 +1,326 @@
++use std::cell::{Cell, RefCell};
++
++use serde::Serialize;
++
++use crate::cpu::{
++    BombKnowledge, Intent, MovementIntent, Observation, ObservedBombTrigger, WorkBudget,
++};
++use crate::game::types::TICKS_PER_SECOND;
++use crate::game::{CellId, Direction, Position, Terrain, Tick};
++
++use super::pair::MovementOrder;
++use super::program::RivalProgram;
++use super::recovery::{rollout_continuation, verified_continuation_scenario};
++use super::scene::TacticalScene;
++use super::{Diagnostics, EscapeContinuation, NoPlan, Proposal};
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct JunctionExitWitness {
++    pub execution_tick: u64,
++    pub start: Option<[i32; 2]>,
++    pub start_heading: Option<&'static str>,
++    pub target: Option<[u16; 2]>,
++    pub end_tick: Option<u64>,
++    pub retire_tick: Option<u64>,
++    pub expected_detonation: Option<u64>,
++    pub bomb_id: Option<u32>,
++    pub bomb_cell: Option<[u16; 2]>,
++    pub placed_at: Option<u64>,
++    pub first_flame: Option<u64>,
++    pub last_flame_expiry: Option<u64>,
++    pub work_before: u32,
++    pub work_after: u32,
++    pub endpoints: Vec<[i32; 2]>,
++    pub result: &'static str,
++    pub nominal_horizon: bool,
++}
++
++thread_local! {
++    static ENABLED: Cell<bool> = const { Cell::new(false) };
++    static TARGET: Cell<Option<Tick>> = const { Cell::new(None) };
++    static NOMINAL_HORIZON: Cell<bool> = const { Cell::new(false) };
++    static WITNESS: RefCell<Option<JunctionExitWitness>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        ENABLED.with(|enabled| enabled.set(false));
++        TARGET.with(|target| target.set(None));
++        NOMINAL_HORIZON.with(|enabled| enabled.set(false));
++        WITNESS.with(|witness| witness.borrow_mut().take());
++    }
++}
++
++pub fn with_junction_exit_probe<T>(
++    target: Tick,
++    nominal_horizon: bool,
++    operation: impl FnOnce() -> T,
++) -> (T, Option<JunctionExitWitness>) {
++    ENABLED.with(|enabled| assert!(!enabled.replace(true), "junction-exit probe cannot nest"));
++    TARGET.with(|state| state.set(Some(target)));
++    NOMINAL_HORIZON.with(|state| state.set(nominal_horizon));
++    WITNESS.with(|witness| witness.borrow_mut().take());
++    let guard = Guard;
++    let result = operation();
++    let witness = WITNESS.with(|witness| witness.borrow_mut().take());
++    drop(guard);
++    (result, witness)
++}
++
++pub(super) fn replace_retained_stop(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    retained: Proposal,
++    continuation: EscapeContinuation,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Option<(Proposal, EscapeContinuation)> {
++    if !ENABLED.with(Cell::get)
++        || retained.intent.movement != MovementIntent::Stop
++        || TARGET.with(Cell::get) != Some(execution_tick)
++        || retained.intent.manual.is_some()
++        || continuation.movement_at(execution_tick) != MovementIntent::Stop
++        || WITNESS.with(|witness| witness.borrow().is_some())
++    {
++        return None;
++    }
++    let before = work.spent();
++    let nominal_horizon = NOMINAL_HORIZON.with(Cell::get);
++    let result = candidate(
++        observation,
++        scene,
++        execution_tick,
++        continuation,
++        nominal_horizon,
++        work,
++        diagnostics,
++    );
++    let (replacement, witness) = match result {
++        Ok((proposal, candidate, endpoints, target, first_flame, last_flame_expiry)) => (
++            Some((proposal, candidate)),
++            JunctionExitWitness {
++                execution_tick: execution_tick.0,
++                start: Some([scene.own.position.x, scene.own.position.y]),
++                start_heading: Some(direction_name(scene.own.heading)),
++                target: Some([target.column, target.row]),
++                end_tick: Some(candidate.end_at.0),
++                retire_tick: Some(candidate.retire_at.0),
++                expected_detonation: candidate.expected_detonation.map(|tick| tick.0),
++                bomb_id: candidate.observed_bomb.map(|id| id.0),
++                bomb_cell: Some([candidate.bomb_cell.column, candidate.bomb_cell.row]),
++                placed_at: Some(candidate.placed_at.0),
++                first_flame,
++                last_flame_expiry,
++                work_before: before,
++                work_after: work.spent(),
++                endpoints: endpoints.map(|position| [position.x, position.y]).to_vec(),
++                result: "accepted",
++                nominal_horizon,
++            },
++        ),
++        Err(error) => (
++            None,
++            JunctionExitWitness {
++                execution_tick: execution_tick.0,
++                start: Some([scene.own.position.x, scene.own.position.y]),
++                start_heading: Some(direction_name(scene.own.heading)),
++                work_before: before,
++                work_after: work.spent(),
++                result: match error {
++                    NoPlan::WorkExhausted => "workExhausted",
++                    NoPlan::NoCompletedCandidate => "noCompletedCandidate",
++                    NoPlan::UnsupportedScene => "unsupported",
++                    NoPlan::UnconfirmedStop => "unconfirmedStop",
++                },
++                nominal_horizon,
++                ..JunctionExitWitness::default()
++            },
++        ),
++    };
++    WITNESS.with(|state| *state.borrow_mut() = Some(witness));
++    replacement
++}
++
++const fn direction_name(direction: Direction) -> &'static str {
++    match direction {
++        Direction::North => "North",
++        Direction::East => "East",
++        Direction::South => "South",
++        Direction::West => "West",
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++fn candidate(
++    observation: &Observation,
++    scene: &TacticalScene,
++    execution_tick: Tick,
++    continuation: EscapeContinuation,
++    nominal_horizon: bool,
++    work: &mut WorkBudget,
++    diagnostics: &mut Diagnostics,
++) -> Result<
++    (
++        Proposal,
++        EscapeContinuation,
++        [Position; 2],
++        CellId,
++        Option<u64>,
++        Option<u64>,
++    ),
++    NoPlan,
++> {
++    if scene.residual != 0 {
++        return Err(NoPlan::NoCompletedCandidate);
++    }
++    let start_cell = scene.own.position.cell().ok_or(NoPlan::UnsupportedScene)?;
++    let target =
++        super::navigation::adjacent(start_cell, Direction::East).ok_or(NoPlan::UnsupportedScene)?;
++    work.try_take(
++        u32::try_from(observation.parts().arena.blocks.len().saturating_add(1))
++            .map_err(|_| NoPlan::WorkExhausted)?,
++    )
++    .map_err(|_| NoPlan::WorkExhausted)?;
++    let terrain = observation
++        .parts()
++        .arena
++        .index(target)
++        .and_then(|index| observation.parts().arena.terrain.get(index));
++    if terrain != Some(&Terrain::Floor) || observation.parts().arena.blocks.contains(&target) {
++        return Err(NoPlan::NoCompletedCandidate);
++    }
++    let target_position = Position::center(target);
++    let distance = scene
++        .own
++        .position
++        .x
++        .abs_diff(target_position.x)
++        .saturating_add(scene.own.position.y.abs_diff(target_position.y));
++    let numerator = u64::from(distance)
++        .checked_mul(u64::from(TICKS_PER_SECOND))
++        .ok_or(NoPlan::UnsupportedScene)?;
++    let speed = u64::from(scene.own.speed.units_per_second());
++    let updates = numerator.div_ceil(speed).max(1);
++    let end_at = Tick(
++        execution_tick
++            .0
++            .checked_add(updates)
++            .ok_or(NoPlan::UnsupportedScene)?,
++    );
++    let retire_at = if nominal_horizon {
++        nominal_retirement(observation, work)?.max(continuation.retire_at)
++    } else {
++        continuation.retire_at
++    };
++    if end_at >= retire_at {
++        return Err(NoPlan::NoCompletedCandidate);
++    }
++    let candidate = EscapeContinuation {
++        started_at: execution_tick,
++        root: Direction::East,
++        turn: Direction::East,
++        switch_at: end_at,
++        end_at,
++        retire_at,
++        initial_residual: scene.residual,
++        ..continuation
++    };
++    let scenario = verified_continuation_scenario(observation, scene, candidate, work)?;
++    work.try_take(u32::try_from(scenario.flames().len()).map_err(|_| NoPlan::WorkExhausted)?)
++        .map_err(|_| NoPlan::WorkExhausted)?;
++    let mut first_flame = None;
++    let mut last_flame_expiry = None;
++    for flame in scenario.flames() {
++        first_flame =
++            Some(first_flame.map_or(flame.birth.0, |first: u64| first.min(flame.birth.0)));
++        let expiry = flame.expiry.ok_or(NoPlan::UnsupportedScene)?;
++        last_flame_expiry =
++            Some(last_flame_expiry.map_or(expiry.0, |last: u64| last.max(expiry.0)));
++    }
++    if last_flame_expiry.is_some_and(|expiry| expiry > candidate.retire_at.0) {
++        return Err(NoPlan::NoCompletedCandidate);
++    }
++    let mut endpoints = [scene.own.position; 2];
++    for (index, order) in [MovementOrder::OwnFirst, MovementOrder::RivalFirst]
++        .into_iter()
++        .enumerate()
++    {
++        let result = rollout_continuation(
++            observation,
++            scene,
++            &scenario,
++            candidate,
++            execution_tick,
++            RivalProgram::Continue,
++            order,
++            work,
++            diagnostics,
++        )?
++        .ok_or(NoPlan::NoCompletedCandidate)?;
++        endpoints[index] = result.own_endpoint;
++    }
++    if endpoints
++        .iter()
++        .any(|endpoint| endpoint.cell() != Some(target))
++    {
++        return Err(NoPlan::NoCompletedCandidate);
++    }
++    Ok((
++        Proposal {
++            intent: Intent::moving(Direction::East),
++            hold_ticks: 3,
++            execution_tick,
++        },
++        candidate,
++        endpoints,
++        target,
++        first_flame,
++        last_flame_expiry,
++    ))
++}
++
++fn nominal_retirement(observation: &Observation, work: &mut WorkBudget) -> Result<Tick, NoPlan> {
++    let BombKnowledge::Visible(bombs) = &observation.parts().bombs else {
++        return Err(NoPlan::UnsupportedScene);
++    };
++    work.try_take(
++        u32::try_from(bombs.len().saturating_add(observation.parts().flames.len()))
++            .map_err(|_| NoPlan::WorkExhausted)?,
++    )
++    .map_err(|_| NoPlan::WorkExhausted)?;
++    let flame_ticks = crate::cpu::rules_config(observation)
++        .ok_or(NoPlan::UnsupportedScene)?
++        .flame_ticks();
++    let mut latest = None;
++    for bomb in bombs {
++        let ObservedBombTrigger::Timed {
++            remaining_ticks,
++            paused: false,
++        } = bomb.trigger
++        else {
++            return Err(NoPlan::UnsupportedScene);
++        };
++        let end = observation
++            .parts()
++            .tick
++            .0
++            .checked_add(u64::from(remaining_ticks))
++            .and_then(|detonation| detonation.checked_add(flame_ticks))
++            .ok_or(NoPlan::UnsupportedScene)?;
++        latest = Some(latest.map_or(end, |current: u64| current.max(end)));
++    }
++    for flame in &observation.parts().flames {
++        let end = observation
++            .parts()
++            .tick
++            .0
++            .checked_add(u64::from(flame.remaining_ticks))
++            .ok_or(NoPlan::UnsupportedScene)?;
++        latest = Some(latest.map_or(end, |current: u64| current.max(end)));
++    }
++    latest.map(Tick).ok_or(NoPlan::UnsupportedScene)
++}
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+index 8ccb6943..bb89da86 100644
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -25,0 +26 @@ mod history;
++mod junction_exit_probe;
+@@ -96,0 +98,2 @@ pub use history::{History, HistoryError, OwnAdmission};
++pub use junction_exit_probe::{JunctionExitWitness, with_junction_exit_probe};
++#[doc(hidden)]
+diff --git a/core/src/cpu/experimental/recovery.rs b/core/src/cpu/experimental/recovery.rs
+index be363914..4053bf1d 100644
+--- a/core/src/cpu/experimental/recovery.rs
++++ b/core/src/cpu/experimental/recovery.rs
+@@ -85,0 +86,11 @@ pub(super) fn search_continuation(
++pub(super) fn verified_continuation_scenario(
++    observation: &Observation,
++    scene: &TacticalScene,
++    continuation: EscapeContinuation,
++    work: &mut WorkBudget,
++) -> Result<crate::cpu::forecast::scenario::ScenarioForecast, NoPlan> {
++    let scenario = continuation_scenario(observation, scene, work)?;
++    validate_expected_chain(observation, &scenario, continuation, work)?;
++    Ok(scenario)
++}
++
+@@ -165 +176 @@ fn stationary_endpoint(
+-fn rollout_continuation(
++pub(super) fn rollout_continuation(
+diff --git a/core/src/cpu/experimental/search.rs b/core/src/cpu/experimental/search.rs
+index 464bba2f..03a75ebc 100644
+--- a/core/src/cpu/experimental/search.rs
++++ b/core/src/cpu/experimental/search.rs
+@@ -91,0 +92,20 @@ fn search_impl(
++        if let Ok(retained) = proposal
++            && let Some((replacement, replacement_continuation)) =
++                super::junction_exit_probe::replace_retained_stop(
++                    observation,
++                    scene,
++                    execution_tick,
++                    retained,
++                    continuation,
++                    work,
++                    &mut diagnostics,
++                )
++        {
++            diagnostics.selected = Some(SelectedProgramDiagnostic::retained(
++                replacement,
++                replacement_continuation,
++                requested_detonation(observation, replacement_continuation),
++            ));
++            diagnostics.work_spent = work.spent() - before;
++            return (Ok(replacement), Some(replacement_continuation), diagnostics);
++        }
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+index d80dd545..c8653641 100644
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -6 +6 @@ use grenadiers_core::{
+-        with_ordinary_root_development, with_pickup_move_preference,
++        with_junction_exit_probe, with_ordinary_root_development, with_pickup_move_preference,
+@@ -8 +8 @@ use grenadiers_core::{
+-    game::SeatId,
++    game::{SeatId, Tick},
+@@ -271,0 +272,8 @@ fn selected_map23_frontier_lane_prefix_boundary() {
++    let (((junction_report, junction_native), junction_preference), junction) =
++        with_junction_exit_probe(Tick(4_807), false, || {
++            with_frontier_lane_preference_limit(3, || evaluate(case))
++        });
++    let (((nominal_report, nominal_native), nominal_preference), nominal) =
++        with_junction_exit_probe(Tick(4_807), true, || {
++            with_frontier_lane_preference_limit(3, || evaluate(case))
++        });
+@@ -273,0 +282,84 @@ fn selected_map23_frontier_lane_prefix_boundary() {
++    assert_eq!(junction_preference.selected, 3);
++    assert_eq!(nominal_preference.selected, 3);
++    assert!(three_report.shadow_exact && three_report.replay_exact);
++    assert!(four_report.shadow_exact && four_report.replay_exact);
++    assert!(junction_report.shadow_exact && junction_report.replay_exact);
++    assert!(nominal_report.shadow_exact && nominal_report.replay_exact);
++    let junction = junction.expect("exact junction basis must be evaluated");
++    assert_eq!(junction.execution_tick, 4_807);
++    assert_eq!(junction.start, Some([1_536, 5_489]));
++    assert_eq!(junction.start_heading, Some("South"));
++    assert_eq!(junction.retire_tick, Some(4_939));
++    assert_eq!(junction.expected_detonation, Some(4_909));
++    assert_eq!(junction.bomb_id, Some(42));
++    assert_eq!(junction.bomb_cell, Some([1, 2]));
++    assert_eq!(junction.placed_at, Some(4_744));
++    assert_eq!(junction.target, Some([2, 5]));
++    assert_eq!(junction.end_tick, Some(4_830));
++    assert_eq!(junction.first_flame, Some(4_909));
++    assert_eq!(junction.last_flame_expiry, Some(4_939));
++    assert_eq!(junction.endpoints, vec![[2_570, 5_632], [2_570, 5_632]]);
++    assert_eq!(junction.result, "accepted");
++    assert!(!junction.nominal_horizon);
++    assert!(junction.work_after <= 65_536);
++    assert_eq!(
++        junction_report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    let nominal = nominal.expect("nominal-horizon junction basis must be evaluated");
++    assert_eq!(nominal.execution_tick, 4_807);
++    assert_eq!(nominal.start, Some([1_536, 5_489]));
++    assert_eq!(nominal.start_heading, Some("South"));
++    assert_eq!(nominal.target, Some([2, 5]));
++    assert_eq!(nominal.expected_detonation, Some(4_909));
++    assert_eq!(nominal.bomb_id, Some(42));
++    assert_eq!(nominal.bomb_cell, Some([1, 2]));
++    assert_eq!(nominal.placed_at, Some(4_744));
++    assert_eq!(nominal.end_tick, Some(4_830));
++    assert_eq!(nominal.retire_tick, Some(4_954));
++    assert_eq!(nominal.first_flame, Some(4_909));
++    assert_eq!(nominal.last_flame_expiry, Some(4_939));
++    assert_eq!(nominal.endpoints, vec![[2_570, 5_632], [2_570, 5_632]]);
++    assert!(nominal.nominal_horizon);
++    assert_eq!(nominal.result, "accepted");
++    assert!(nominal.work_after <= 65_536);
++    assert_eq!(
++        nominal_report.round_result.as_deref(),
++        Some("Draw(Timeout)")
++    );
++    assert_eq!(
++        nominal_report.physical_subset_fingerprint,
++        "09f9aceb8874f837"
++    );
++    let (nominal_divergence_tick, _) = first_input_divergence(&three_native, &nominal_native);
++    assert_eq!(nominal_divergence_tick, 4_806);
++    assert_eq!(
++        three_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= nominal_divergence_tick)
++            .collect::<Vec<_>>(),
++        nominal_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= nominal_divergence_tick)
++            .collect::<Vec<_>>(),
++    );
++    assert_eq!(
++        junction_report.physical_subset_fingerprint,
++        "13ede16549f08390"
++    );
++    let (junction_divergence_tick, _) = first_input_divergence(&three_native, &junction_native);
++    assert_eq!(junction_divergence_tick, 4_806);
++    assert_eq!(
++        three_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= junction_divergence_tick)
++            .collect::<Vec<_>>(),
++        junction_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= junction_divergence_tick)
++            .collect::<Vec<_>>(),
++    );
+@@ -288,0 +381,12 @@ fn selected_map23_frontier_lane_prefix_boundary() {
++    assert_eq!(
++        three_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++        junction_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++    );
+@@ -297 +401,4 @@ fn selected_map23_frontier_lane_prefix_boundary() {
+-        three_native.steps.iter().zip(&four_native.steps)
++        three_native
++            .steps
++            .iter()
++            .zip(&four_native.steps)
+@@ -303,4 +410,9 @@ fn selected_map23_frontier_lane_prefix_boundary() {
+-        capture.steps.iter().find(|step| {
+-            step.tick >= WINDOW_START && step.tick <= WINDOW_END
+-                && step.actors[0].cell == Some([1, 3])
+-        }).map(|step| step.tick)
++        capture
++            .steps
++            .iter()
++            .find(|step| {
++                step.tick >= WINDOW_START
++                    && step.tick <= WINDOW_END
++                    && step.actors[0].cell == Some([1, 3])
++            })
++            .map(|step| step.tick)
+@@ -309,2 +421,6 @@ fn selected_map23_frontier_lane_prefix_boundary() {
+-        capture.steps.iter()
+-            .filter(|step| [4_729, 4_731, 4_743, 4_759, 4_789, 4_849, 4_909, 4_939].contains(&step.tick))
++        capture
++            .steps
++            .iter()
++            .filter(|step| {
++                [4_729, 4_731, 4_743, 4_759, 4_789, 4_849, 4_909, 4_939].contains(&step.tick)
++            })
+@@ -315 +431,3 @@ fn selected_map23_frontier_lane_prefix_boundary() {
+-        capture.inputs.iter()
++        capture
++            .inputs
++            .iter()
+@@ -317 +435,2 @@ fn selected_map23_frontier_lane_prefix_boundary() {
+-            .cloned().collect::<Vec<_>>()
++            .cloned()
++            .collect::<Vec<_>>()
+@@ -320,3 +439,7 @@ fn selected_map23_frontier_lane_prefix_boundary() {
+-        capture.steps.iter().find(|step| {
+-            (WINDOW_START..=WINDOW_END).contains(&step.tick) && step.actors[0].x > 1536
+-        }).map(|step| (step.tick, step.actors[0]))
++        capture
++            .steps
++            .iter()
++            .find(|step| {
++                (WINDOW_START..=WINDOW_END).contains(&step.tick) && step.actors[0].x > 1536
++            })
++            .map(|step| (step.tick, step.actors[0]))
+@@ -323,0 +447,2 @@ fn selected_map23_frontier_lane_prefix_boundary() {
++    assert_eq!(first_east(&junction_native).map(|row| row.0), Some(4_809));
++    assert_eq!(first_east(&nominal_native).map(|row| row.0), Some(4_809));
+@@ -338,0 +464,24 @@ fn selected_map23_frontier_lane_prefix_boundary() {
++    println!(
++        "GRENADIERS_CPU_MAP23_JUNCTION_EXIT={}",
++        json!({
++            "witness": junction,
++            "result": junction_report.round_result,
++            "fingerprint": junction_report.physical_subset_fingerprint,
++            "updates": junction_report.running_updates,
++            "firstEast": first_east(&junction_native),
++            "inputs": relevant_inputs(&junction_native),
++            "positions": summaries(&junction_native),
++        })
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_JUNCTION_NOMINAL_EXIT={}",
++        json!({
++            "witness": nominal,
++            "result": nominal_report.round_result,
++            "fingerprint": nominal_report.physical_subset_fingerprint,
++            "updates": nominal_report.running_updates,
++            "firstEast": first_east(&nominal_native),
++            "inputs": relevant_inputs(&nominal_native),
++            "positions": summaries(&nominal_native),
++        })
++    );
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+index 178e3bc8..1ffad890 100644
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -237 +237,4 @@ impl SearchController {
+-        if matches!(execution_tick.0, 4_804 | 4_807 | 4_942 | 4_945) {
++        if matches!(
++            execution_tick.0,
++            4_804 | 4_807 | 4_810 | 4_813 | 4_942 | 4_945
++        ) {

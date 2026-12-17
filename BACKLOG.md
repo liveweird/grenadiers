@@ -52,10 +52,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     Resuming after a confirmed Stop also won the natural Map 37 round.
     On Map 29, a proved route to row four makes an earlier plant and escape
     possible. Standard62 retreats north and turns out of the blast in both
-    native attack arms. Next, check whether a bounded hazard-aware retreat
-    hypothesis predicts that dodge from public facts and improves attack
-    selection. Preserve the Map 17 and Map 37 gains and the Map 41
-    comparison before proposing a held-out candidate.
+    native attack arms. A bounded rival-retreat trial found the direction
+    of the dodge, but ran out of work before it could verify both movement
+    orders. The 96-case screen preserved the score and existing wins.
+    Park further tuning of this retreat rule until a reproducible gameplay
+    issue warrants revisiting it.
+    [Rival-retreat screen](docs/history/cpu-rival-retreat-2026-12-18.md) ·
     [Earlier Map 29 firing positions](docs/history/cpu-map29-earlier-firing-2026-12-18.md) ·
     [Firing-lane Stop recovery](docs/history/cpu-quiet-firing-lane-stop-resume-2026-12-17.md) ·
     [Firing-lane retry](docs/history/cpu-quiet-firing-lane-retry-2026-12-17.md) ·

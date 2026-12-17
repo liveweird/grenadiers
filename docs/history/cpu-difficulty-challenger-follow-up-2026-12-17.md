@@ -55,3 +55,57 @@ The repeated runs used the existing frozen development executables and
 selectors documented with the original comparisons. Both are useful controls
 for future changes that can retain the Map 17 and Map 41 results within existing
 work limits. [Development comparison](cpu-plant-first-hard70-2026-12-13.md)
+
+## Post-flame frontier trial
+
+The Map 37 Reactive arm had a flame on the eastward escape tile at the
+preceding observation. The regressed Map 17 and Map 37 Standard62 arms had
+flames elsewhere. The trial reused the completed-turn check and required
+consecutive observations in the same actor tile, with a flame on the adjacent
+exit in the first observation and a clear exit in the second. It charged for
+the public flame scan and kept the existing planting and escape checks.
+At the winning plant's decision, all four modeled branches completed and
+bound a checked continuation. Paid work had reached 40,559 units at the end
+of the candidate proof. The 65,536-unit decision cap remained in place.
+
+The 96-case development comparison against plant-first with the urgent-fuse
+guard gained one physical win. The two seed labels for Map 37 Seat Two versus
+Reactive share a fingerprint. Both changed from a timeout at 10,800 updates to
+a win at 6,826. The other 94 cases retained their outcome, duration and
+physical fingerprint, including the Map 17 and Map 41 control outcomes. All
+96 kept exact shadow and accepted-input replay.
+
+| Metric across the 96 labels | Control | Post-flame trial |
+| --- | ---: | ---: |
+| Wins / draws / losses | 22 / 74 / 0 | 24 / 72 / 0 |
+| Total focal planning work | 6,049,466,286 | 5,896,092,986 |
+| Witnessed non-exempt stationary updates per 1,000 controllable updates | 9.36 | 9.45 |
+
+The 94 cases with identical physical trajectories incurred 1,326,832
+additional focal work units in total. The overall reduction includes the two
+shorter Map 37 episodes and their changed trajectories. The trial scores
+60 out of 96, up from 59 for the development control. It remains a challenger
+comparison under the existing promotion criteria.
+
+### Reproduction
+
+Apply the [post-flame fixture](fixtures/retained-search-post-flame-frontier.patch)
+with `git apply --unidiff-zero` after the
+[completed-turn fixture](cpu-frontier-completed-turn-2026-12-14.md#reproduction).
+Run these checks in the resulting source tree. The 96-case comparison used
+the server's debug test profile and the saved urgent-fuse control output.
+
+```sh
+cargo test -p grenadiers-core --features cpu-experiments --lib frontier_completed_turn
+cargo test -p grenadiers-server --features cpu-experiments --lib selected_frontier_post_flame_pilot -- --ignored --nocapture
+cargo test -p grenadiers-server --features cpu-experiments --lib selected_post_flame_frontier_plant_first_urgency_map_ -- --ignored --nocapture --test-threads=8
+```
+
+The eight map tests cover 96 labels. Local evidence is under
+`target/challenger-map37-dec17/`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Archived fixture | `181d58df14ee0e2f1d8ce2e8fe54c5b71aca13e324ba16833211ec1e4a5567f3` |
+| Development run | `706ab30126b9263972c707aabb5332f9871042aa1b8fa8b880f9d3bcd1ae83ea` |
+| Development comparison | `651fe73a87c49ddced04854f62a07ea087ae705aebad75739ca275d860572f84` |

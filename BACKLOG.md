@@ -39,11 +39,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     defense and stalls beyond the scripted pursuit cases.
     [Hard74 release comparison](docs/history/cpu-hard74-junction-sightline-2026-12-15.md)
   - **Challenger search.** Retain the completed ordinary plant pass and existing
-    fairness, work and replay limits. Use the Map 23 and 37 Reactive wins as
-    development controls. Screen changes against the Map 17 and 41 regressions
-    first, then verify the protected and later-turn gains on Maps 17, 29, 31 and
-    41 across the frozen development set before proposing a held-out candidate.
-    [Replay follow-up](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#frozen-challenger-cases) ·
+    fairness, work and replay limits. Retain the Map 37 post-flame trial as a
+    development comparison. Look for an attack-position improvement that
+    converts the Map 23 draw without trading away the Map 41 control. Screen
+    changes against Maps 17 and 41 first, then verify protected and later-turn
+    gains across the frozen development set before proposing a held-out candidate.
+    [Replay follow-up](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#post-flame-frontier-trial) ·
     [Plant-first comparison](docs/history/cpu-plant-first-hard70-2026-12-13.md)
   - **Resource acceptance.** Set the frozen subject, workload and numerical limits
     for the reference phase using the paced transport evidence. Complete resource

@@ -1,0 +1,61 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -293,0 +294,45 @@
++    const WINDOW_START: u64 = 4_729;
++    const WINDOW_END: u64 = 4_969;
++    let first_actor_difference = |index: usize| {
++        three_native.steps.iter().zip(&four_native.steps)
++            .filter(|(left, _)| left.tick >= WINDOW_START && left.tick <= WINDOW_END)
++            .find(|(left, right)| left.actors[index] != right.actors[index])
++            .map(|(left, right)| (left.tick, left.actors[index], right.actors[index]))
++    };
++    let lane_entry = |capture: &Map41SurvivalCapture| {
++        capture.steps.iter().find(|step| {
++            step.tick >= WINDOW_START && step.tick <= WINDOW_END
++                && step.actors[0].cell == Some([1, 3])
++        }).map(|step| step.tick)
++    };
++    let summaries = |capture: &Map41SurvivalCapture| {
++        capture.steps.iter()
++            .filter(|step| [4_729, 4_731, 4_743, 4_759, 4_789, 4_849, 4_909, 4_939].contains(&step.tick))
++            .map(|step| (step.tick, step.actors[0]))
++            .collect::<Vec<_>>()
++    };
++    let relevant_inputs = |capture: &Map41SurvivalCapture| {
++        capture.inputs.iter()
++            .filter(|input| (4_798..=4_819).contains(&input.drained_at_tick))
++            .cloned().collect::<Vec<_>>()
++    };
++    let first_east = |capture: &Map41SurvivalCapture| {
++        capture.steps.iter().find(|step| {
++            (WINDOW_START..=WINDOW_END).contains(&step.tick) && step.actors[0].x > 1536
++        }).map(|step| (step.tick, step.actors[0]))
++    };
++    println!(
++        "GRENADIERS_CPU_MAP23_NATIVE_EXIT={}",
++        json!({
++            "firstSearchDivergence": first_actor_difference(0),
++            "firstReactiveDivergence": first_actor_difference(1),
++            "plantLaneEntry": lane_entry(&three_native),
++            "omitLaneEntry": lane_entry(&four_native),
++            "plantInputs": relevant_inputs(&three_native),
++            "omitInputs": relevant_inputs(&four_native),
++            "plantFirstEast": first_east(&three_native),
++            "omitFirstEast": first_east(&four_native),
++            "plantPositions": summaries(&three_native),
++            "omitPositions": summaries(&four_native),
++        })
++    );
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -236,0 +237,10 @@
++        if matches!(execution_tick.0, 4_804 | 4_807 | 4_942 | 4_945) {
++            eprintln!(
++                "GRENADIERS_CPU_MAP23_EXIT_PLAN execution={} position={current_position:?} spent={} selected={:?} renewal={:?} continuation={:?}",
++                execution_tick.0,
++                work.spent(),
++                decision.diagnostics.selected,
++                decision.diagnostics.renewal,
++                decision.continuation,
++            );
++        }

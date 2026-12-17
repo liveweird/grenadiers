@@ -1,0 +1,378 @@
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -11,0 +12 @@
++use super::super::super::search::{with_search_bomb_cell_omission, with_search_bomb_omission};
+@@ -165,0 +167,224 @@
++#[test]
++#[ignore = "bounded omission of the late Search bomb in the Map 23 frontier-lane win"]
++fn selected_map23_terminal_search_bomb_omission() {
++    let case = LeagueCase {
++        label: "map23-one-reactive-terminal-search-bomb-omission",
++        arena_seed: 23,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        ..CASE
++    };
++    let ((control, control_native), control_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let (((intervened, intervened_native), omission), intervened_preference) =
++        with_frontier_lane_preference(|| {
++            with_search_bomb_omission(grenadiers_core::game::Tick(8_980), || evaluate(case))
++        });
++    assert!(control.shadow_exact && control.replay_exact);
++    assert!(intervened.shadow_exact && intervened.replay_exact);
++    assert_eq!(control.physical_subset_fingerprint, "33d41935d8cc5cb5");
++    assert_eq!(control.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(intervened.physical_subset_fingerprint, "960d24f43bf5e4c8");
++    assert_eq!(intervened.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(intervened.running_updates, 8_959);
++    assert_eq!(control_preference.selected, 4);
++    assert_eq!(control_preference.first_tick, Some(2_962));
++    assert_eq!(intervened_preference.first_tick, Some(2_962));
++    assert_eq!(omission.suppressed, 1);
++    assert_eq!(omission.execution_tick, Some(8_980));
++    assert_eq!(omission.own_cell, Some([9, 8]));
++    assert_eq!(omission.rival_cell, Some([9, 9]));
++    assert_eq!(omission.movement.as_deref(), Some("Direction(North)"));
++    assert!(omission.continuation_removed);
++    assert!(control.sides.iter().all(|side| side.rejected_actions == 0));
++    assert!(
++        intervened
++            .sides
++            .iter()
++            .all(|side| side.rejected_actions == 0)
++    );
++    let (divergence_tick, divergence) = first_input_divergence(&control_native, &intervened_native);
++    assert_eq!(divergence_tick, 8_979);
++    assert_eq!(
++        control_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++        intervened_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++    );
++    let control_target = control_native
++        .steps
++        .iter()
++        .find(|step| step.tick == 8_980)
++        .expect("control target step");
++    let intervened_target = intervened_native
++        .steps
++        .iter()
++        .find(|step| step.tick == 8_980)
++        .expect("intervened target step");
++    assert!(control_target.events.iter().any(|event| {
++        event.kind == "bombPlaced"
++            && event.bomb.as_ref().is_some_and(|bomb| {
++                bomb.owner == control_target.actors[0].id && bomb.cell == [9, 8]
++            })
++    }));
++    assert!(!intervened_target.events.iter().any(|event| {
++        event.kind == "bombPlaced"
++            && event.bomb.as_ref().is_some_and(|bomb| {
++                bomb.owner == intervened_target.actors[0].id && bomb.cell == [9, 8]
++            })
++    }));
++    let replacement = intervened_native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| {
++            event.kind == "bombPlaced"
++                && event.bomb.as_ref().is_some_and(|bomb| {
++                    bomb.owner == intervened_target.actors[0].id
++                        && bomb.cell == [9, 8]
++                        && bomb.placed_at == 8_983
++                })
++        })
++        .expect("ordinary replanning replaces the omitted bomb");
++    assert_eq!(replacement.tick, 8_983);
++    let intervention_elimination = terminal_eliminations(&intervened_native);
++    assert_eq!(intervention_elimination.len(), 1);
++    assert_eq!(intervention_elimination[0]["tick"], 9_139);
++    assert_eq!(intervention_elimination[0]["seat"], "two");
++    assert_eq!(
++        intervention_elimination[0]["alignedDetonationCandidates"],
++        json!([73])
++    );
++    println!(
++        "GRENADIERS_CPU_MAP23_TERMINAL_BOMB_OMISSION={}",
++        json!({
++            "omission": omission,
++            "firstInputDivergence": divergence,
++            "controlPreference": {
++                "selected": control_preference.selected,
++                "firstTick": control_preference.first_tick,
++            },
++            "intervenedPreference": {
++                "selected": intervened_preference.selected,
++                "firstTick": intervened_preference.first_tick,
++            },
++            "control": outcome(&control, &control_native, case.focal_seat),
++            "intervened": outcome(&intervened, &intervened_native, case.focal_seat),
++        })
++    );
++}
++
++#[test]
++#[ignore = "bounded omission of Search's projected (9,8) bomb through the terminal horizon"]
++fn selected_map23_terminal_search_bomb_cell_omission() {
++    let case = LeagueCase {
++        label: "map23-one-reactive-terminal-search-bomb-cell-omission",
++        arena_seed: 23,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        ..CASE
++    };
++    let ((control, control_native), control_preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    let (((report, native), omission), preference) = with_frontier_lane_preference(|| {
++        with_search_bomb_cell_omission(
++            grenadiers_core::game::CellId::new(9, 8),
++            grenadiers_core::game::Tick(9_139),
++            || evaluate(case),
++        )
++    });
++    assert!(control.shadow_exact && control.replay_exact);
++    assert!(report.shadow_exact && report.replay_exact);
++    assert_eq!(control.physical_subset_fingerprint, "33d41935d8cc5cb5");
++    assert_eq!(control.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(control_preference.selected, 4);
++    assert_eq!(preference.first_tick, Some(2_962));
++    assert_eq!(omission.suppressed, 2);
++    assert_eq!(omission.suppressed_ticks, [8_980, 8_983]);
++    assert_eq!(omission.execution_tick, Some(8_980));
++    assert_eq!(omission.projected_cell, Some([9, 8]));
++    assert_eq!(omission.own_cell, Some([9, 8]));
++    assert_eq!(omission.rival_cell, Some([9, 9]));
++    assert!(omission.continuation_removed);
++    assert_eq!(report.physical_subset_fingerprint, "de167a57038e1c22");
++    assert_eq!(report.round_result.as_deref(), Some("Winner(One)"));
++    assert_eq!(report.running_updates, 9_007);
++    assert!(report.sides.iter().all(|side| side.rejected_actions == 0));
++    let (divergence_tick, divergence) = first_input_divergence(&control_native, &native);
++    assert_eq!(divergence_tick, 8_979);
++    assert_eq!(
++        control_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++        native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++    );
++    assert!(!native.steps.iter().any(|step| {
++        step.tick <= 9_139
++            && step.events.iter().any(|event| {
++                event.kind == "bombPlaced"
++                    && event
++                        .bomb
++                        .as_ref()
++                        .is_some_and(|bomb| bomb.owner == step.actors[0].id && bomb.cell == [9, 8])
++            })
++    }));
++    let own_bomb = native
++        .steps
++        .iter()
++        .flat_map(|step| &step.events)
++        .find(|event| {
++            event.kind == "bombPlaced"
++                && event.bomb.as_ref().is_some_and(|bomb| {
++                    bomb.owner == native.steps[0].actors[0].id
++                        && bomb.cell == [9, 7]
++                        && bomb.placed_at == 9_007
++                })
++        })
++        .expect("Search replans to the adjacent bomb cell");
++    assert_eq!(own_bomb.tick, 9_007);
++    let former_terminal = native
++        .steps
++        .iter()
++        .find(|step| step.tick == 9_139)
++        .expect("former terminal tick remains captured");
++    assert!(former_terminal.events.iter().any(|event| {
++        event.kind == "bombDetonated" && event.bomb.as_ref().is_some_and(|bomb| bomb.id == 73)
++    }));
++    assert!(
++        !former_terminal
++            .events
++            .iter()
++            .any(|event| event.kind == "actorEliminated")
++    );
++    let eliminations = terminal_eliminations(&native);
++    assert_eq!(eliminations.len(), 1);
++    assert_eq!(eliminations[0]["tick"], 9_187);
++    assert_eq!(eliminations[0]["seat"], "two");
++    assert_eq!(eliminations[0]["alignedDetonationCandidates"], json!([74]));
++    println!(
++        "GRENADIERS_CPU_MAP23_TERMINAL_BOMB_CELL_OMISSION={}",
++        json!({
++            "omission": omission,
++            "firstInputDivergence": divergence,
++            "control": outcome(&control, &control_native, case.focal_seat),
++            "preference": {
++                "selected": preference.selected,
++                "firstTick": preference.first_tick,
++            },
++            "outcome": outcome(&report, &native, case.focal_seat),
++        })
++    );
++}
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -3,2 +3,2 @@
+-        BombKnowledge, Intent, MemoryKey, Observation, ObservedActor, WorkBudget,
+-        experimental::{History, HistoryError, NoPlan, Objective, OwnAdmission, decide},
++        BombKnowledge, Intent, ManualIntent, MemoryKey, Observation, ObservedActor, WorkBudget,
++        experimental::{Decision, History, HistoryError, NoPlan, Objective, OwnAdmission, decide},
+@@ -6 +6 @@
+-    game::Tick,
++    game::{CellId, Tick},
+@@ -26,0 +27,132 @@
++
++#[cfg(test)]
++thread_local! {
++    static BOMB_OMISSION: std::cell::RefCell<Option<BombOmissionState>> = const { std::cell::RefCell::new(None) };
++}
++
++#[cfg(test)]
++struct BombOmissionState {
++    target: BombOmissionTarget,
++    summary: BombOmissionSummary,
++}
++
++#[cfg(test)]
++#[derive(Clone, Copy)]
++enum BombOmissionTarget {
++    Execution(Tick),
++    ProjectedCellThrough { cell: CellId, through: Tick },
++}
++
++#[cfg(test)]
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct BombOmissionSummary {
++    pub(super) inspected: u32,
++    pub(super) suppressed: u32,
++    pub(super) execution_tick: Option<u64>,
++    pub(super) suppressed_ticks: Vec<u64>,
++    pub(super) projected_cell: Option<[u16; 2]>,
++    pub(super) own_cell: Option<[u16; 2]>,
++    pub(super) rival_cell: Option<[u16; 2]>,
++    pub(super) movement: Option<String>,
++    pub(super) continuation_removed: bool,
++}
++
++#[cfg(test)]
++pub(super) fn with_search_bomb_omission<T>(
++    target: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, BombOmissionSummary) {
++    with_search_bomb_omission_target(BombOmissionTarget::Execution(target), operation)
++}
++
++#[cfg(test)]
++pub(super) fn with_search_bomb_cell_omission<T>(
++    cell: CellId,
++    through: Tick,
++    operation: impl FnOnce() -> T,
++) -> (T, BombOmissionSummary) {
++    with_search_bomb_omission_target(
++        BombOmissionTarget::ProjectedCellThrough { cell, through },
++        operation,
++    )
++}
++
++#[cfg(test)]
++fn with_search_bomb_omission_target<T>(
++    target: BombOmissionTarget,
++    operation: impl FnOnce() -> T,
++) -> (T, BombOmissionSummary) {
++    struct Guard;
++    impl Drop for Guard {
++        fn drop(&mut self) {
++            BOMB_OMISSION.with(|state| *state.borrow_mut() = None);
++        }
++    }
++    BOMB_OMISSION.with(|state| {
++        let mut state = state.borrow_mut();
++        assert!(state.is_none(), "search bomb omission cannot nest");
++        *state = Some(BombOmissionState {
++            target,
++            summary: BombOmissionSummary::default(),
++        });
++    });
++    let guard = Guard;
++    let result = operation();
++    let state = BOMB_OMISSION.with(|state| state.borrow_mut().take().expect("active omission"));
++    drop(guard);
++    (result, state.summary)
++}
++
++#[cfg(test)]
++fn omit_search_bomb(observation: &Observation, execution_tick: Tick, decision: &mut Decision) {
++    BOMB_OMISSION.with(|state| {
++        let mut state = state.borrow_mut();
++        let Some(state) = state.as_mut() else {
++            return;
++        };
++        state.summary.inspected = state.summary.inspected.saturating_add(1);
++        let Ok(proposal) = decision.proposal.as_mut() else {
++            return;
++        };
++        if proposal.intent.manual != Some(ManualIntent::Bomb) {
++            return;
++        }
++        let projected = decision
++            .diagnostics
++            .selected
++            .and_then(|selected| selected.bomb)
++            .and_then(|bomb| bomb.cell);
++        let matches = match state.target {
++            BombOmissionTarget::Execution(target) => {
++                execution_tick == target && state.summary.suppressed == 0
++            }
++            BombOmissionTarget::ProjectedCellThrough { cell, through } => {
++                execution_tick <= through && projected == Some(cell)
++            }
++        };
++        if !matches {
++            return;
++        }
++        let parts = observation.parts();
++        let own = parts.actors.iter().find_map(|actor| match actor {
++            ObservedActor::Visible(actor) if actor.seat == parts.recipient => actor.position.cell(),
++            _ => None,
++        });
++        let rival = parts.actors.iter().find_map(|actor| match actor {
++            ObservedActor::Visible(actor) if actor.seat != parts.recipient => actor.position.cell(),
++            _ => None,
++        });
++        proposal.intent.manual = None;
++        state.summary.suppressed = state.summary.suppressed.saturating_add(1);
++        state.summary.execution_tick.get_or_insert(execution_tick.0);
++        state.summary.suppressed_ticks.push(execution_tick.0);
++        state.summary.projected_cell = projected.map(|cell| [cell.column, cell.row]);
++        if state.summary.own_cell.is_none() {
++            state.summary.own_cell = own.map(|cell| [cell.column, cell.row]);
++            state.summary.rival_cell = rival.map(|cell| [cell.column, cell.row]);
++        }
++        state.summary.movement = Some(format!("{:?}", proposal.intent.movement));
++        state.summary.continuation_removed |= decision.continuation.take().is_some();
++    });
++}
+@@ -231 +363 @@
+-        let decision = decide(
++        let mut decision = decide(
+@@ -236,0 +369,2 @@
++        #[cfg(test)]
++        omit_search_bomb(observation, execution_tick, &mut decision);

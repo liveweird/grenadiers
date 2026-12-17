@@ -27,6 +27,7 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     reproducible weaknesses into bounded tuning or further combat/equipment tactics. Preserve
     real queued-driver progress regressions, both reference matrices, bounded planning work
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
+    [Standard and Hard browser observations](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#solo-opening-in-the-browser)
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Keep the frozen
   Hard70 reference, v1.3.55 Search source and executable, and v1.3.57–v1.3.58
   comparisons. Apply the [experimental contract](docs/game/cpu-challenger.md).
@@ -38,10 +39,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     defense and stalls beyond the scripted pursuit cases.
     [Hard74 release comparison](docs/history/cpu-hard74-junction-sightline-2026-12-15.md)
   - **Challenger search.** Retain the completed ordinary plant pass and existing
-    fairness, work and replay limits. Prioritize converting safe draws against
-    Reactive into wins and resolving material stalls on Maps 23 and 37. Preserve
-    protected and later-turn gains on Maps 17, 29, 31 and 41. Compare contenders
-    against the frozen development controls before proposing a held-out candidate.
+    fairness, work and replay limits. Use the Map 23 and 37 Reactive wins as
+    development controls. Screen changes against the Map 17 and 41 regressions
+    first, then verify the protected and later-turn gains on Maps 17, 29, 31 and
+    41 across the frozen development set before proposing a held-out candidate.
+    [Replay follow-up](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#frozen-challenger-cases) ·
     [Plant-first comparison](docs/history/cpu-plant-first-hard70-2026-12-13.md)
   - **Resource acceptance.** Set the frozen subject, workload and numerical limits
     for the reference phase using the paced transport evidence. Complete resource

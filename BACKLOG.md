@@ -50,10 +50,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     by movement and made no extra plant across the development league.
     The computed escape won the evaluator-windowed Map 37 replay.
     Resuming after a confirmed Stop also won the natural Map 37 round.
-    Next, use this development comparison to revisit Map 29. Trace earlier
-    firing positions after the rival dodges and check for a legal plant
-    with a complete escape. Preserve the Map 17 and Map 37 gains and the
-    Map 41 comparison before proposing a held-out candidate.
+    On Map 29, a proved route to row four makes an earlier plant and escape
+    possible. Standard62 retreats north and turns out of the blast in both
+    native attack arms. Next, check whether a bounded hazard-aware retreat
+    hypothesis predicts that dodge from public facts and improves attack
+    selection. Preserve the Map 17 and Map 37 gains and the Map 41
+    comparison before proposing a held-out candidate.
+    [Earlier Map 29 firing positions](docs/history/cpu-map29-earlier-firing-2026-12-18.md) ·
     [Firing-lane Stop recovery](docs/history/cpu-quiet-firing-lane-stop-resume-2026-12-17.md) ·
     [Firing-lane retry](docs/history/cpu-quiet-firing-lane-retry-2026-12-17.md) ·
     [Map 37 firing-lane trials](docs/history/cpu-map37-firing-lane-2026-12-17.md) ·

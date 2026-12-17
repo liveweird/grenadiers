@@ -1,0 +1,401 @@
+--- a/core/src/cpu/experimental/frontier_completed_turn.rs
++++ b/core/src/cpu/experimental/frontier_completed_turn.rs
+@@ -3 +3 @@
+-use crate::cpu::{MemoryKey, VisibleActor, WorkBudget};
++use crate::cpu::{MemoryKey, ObservedFlame, VisibleActor, WorkBudget};
+@@ -13,0 +14 @@
++    RequirePostFlameTurn,
+@@ -27,0 +29,3 @@
++    FlameOriginChanged,
++    ExitFlameStillActive,
++    MissingExitFlame,
+@@ -60,0 +65 @@
++    adjacent_flames: u8,
+@@ -125,0 +131 @@
++    flames: &[ObservedFlame],
+@@ -135 +141,4 @@
+-    if work.try_take(1).is_err() {
++    let units = u32::try_from(flames.len())
++        .unwrap_or(u32::MAX)
++        .saturating_add(1);
++    if work.try_take(units).is_err() {
+@@ -140 +149 @@
+-    count(|summary| summary.history_units = summary.history_units.saturating_add(1));
++    count(|summary| summary.history_units = summary.history_units.saturating_add(u64::from(units)));
+@@ -148,0 +158 @@
++        adjacent_flames: adjacent_flame_mask(actor.position, flames),
+@@ -272,0 +283,18 @@
++    let require_exit_flame = STATE.with(|state| {
++        state
++            .borrow()
++            .as_ref()
++            .is_some_and(|state| state.arm == FrontierCompletedTurnArm::RequirePostFlameTurn)
++    });
++    if require_exit_flame {
++        if earlier.position.cell() != later.position.cell() {
++            return FrontierCompletedTurnResult::FlameOriginChanged;
++        }
++        let exit = direction_bit(direction);
++        if later.adjacent_flames & exit != 0 {
++            return FrontierCompletedTurnResult::ExitFlameStillActive;
++        }
++        if earlier.adjacent_flames & exit == 0 {
++            return FrontierCompletedTurnResult::MissingExitFlame;
++        }
++    }
+@@ -273,0 +302,37 @@
++}
++
++fn adjacent_flame_mask(position: Position, flames: &[ObservedFlame]) -> u8 {
++    let Some(origin) = position.cell() else {
++        return 0;
++    };
++    flames.iter().fold(0, |mask, flame| {
++        let direction = if flame.cell.row == origin.row
++            && flame.cell.column.checked_add(1) == Some(origin.column)
++        {
++            Some(Direction::West)
++        } else if flame.cell.row == origin.row
++            && origin.column.checked_add(1) == Some(flame.cell.column)
++        {
++            Some(Direction::East)
++        } else if flame.cell.column == origin.column
++            && flame.cell.row.checked_add(1) == Some(origin.row)
++        {
++            Some(Direction::North)
++        } else if flame.cell.column == origin.column
++            && origin.row.checked_add(1) == Some(flame.cell.row)
++        {
++            Some(Direction::South)
++        } else {
++            None
++        };
++        direction.map_or(mask, |direction| mask | direction_bit(direction))
++    })
++}
++
++const fn direction_bit(direction: Direction) -> u8 {
++    match direction {
++        Direction::North => 1,
++        Direction::East => 2,
++        Direction::South => 4,
++        Direction::West => 8,
++    }
+--- a/core/src/cpu/experimental/frontier_completed_turn_tests.rs
++++ b/core/src/cpu/experimental/frontier_completed_turn_tests.rs
+@@ -50,2 +50,16 @@
+-        observe(&mut history, key(), Tick(earlier_tick), &earlier, &mut work);
+-        observe(&mut history, key(), Tick(later_tick), &later, &mut work);
++        observe(
++            &mut history,
++            key(),
++            Tick(earlier_tick),
++            &earlier,
++            &[],
++            &mut work,
++        );
++        observe(
++            &mut history,
++            key(),
++            Tick(later_tick),
++            &later,
++            &[],
++            &mut work,
++        );
+@@ -117,0 +132,153 @@
++
++#[test]
++fn post_flame_turn_requires_the_previous_exit_cell_to_be_burning() {
++    let earlier = actor(
++        Position {
++            x: 8_743,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let later = actor(
++        Position {
++            x: 8_858,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let flame = crate::cpu::ObservedFlame {
++        cell: crate::game::CellId { column: 9, row: 11 },
++        remaining_ticks: 1,
++    };
++    let (gate, summary) =
++        with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++            let mut history = PoseHistory::default();
++            let mut work = WorkBudget::new(8);
++            observe(
++                &mut history,
++                key(),
++                Tick(1_953),
++                &earlier,
++                &[flame],
++                &mut work,
++            );
++            observe(&mut history, key(), Tick(1_956), &later, &[], &mut work);
++            classify(basis(history), Direction::East, &mut work)
++        });
++    assert!(matches!(gate, Gate::Allow));
++    assert_eq!(summary.history_units, 3);
++
++    let (gate, summary) = classify_pair(1_953, earlier, 1_956, later, Direction::East);
++    assert!(matches!(gate, Gate::Allow));
++    assert_eq!(
++        summary.first_qualified.unwrap().result,
++        FrontierCompletedTurnResult::Qualified
++    );
++}
++
++#[test]
++fn post_flame_turn_rejects_an_unrelated_previous_flame() {
++    let earlier = actor(
++        Position {
++            x: 8_743,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let later = actor(
++        Position {
++            x: 8_858,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let flame = crate::cpu::ObservedFlame {
++        cell: crate::game::CellId { column: 7, row: 11 },
++        remaining_ticks: 1,
++    };
++    let (gate, summary) =
++        with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++            let mut history = PoseHistory::default();
++            let mut work = WorkBudget::new(8);
++            observe(
++                &mut history,
++                key(),
++                Tick(1_953),
++                &earlier,
++                &[flame],
++                &mut work,
++            );
++            observe(&mut history, key(), Tick(1_956), &later, &[], &mut work);
++            classify(basis(history), Direction::East, &mut work)
++        });
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(
++        summary.first_veto.unwrap().result,
++        FrontierCompletedTurnResult::MissingExitFlame
++    );
++}
++
++#[test]
++fn post_flame_turn_rejects_a_tile_crossing_and_an_active_exit_flame() {
++    let earlier = actor(
++        Position {
++            x: 9_160,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let crossed = actor(
++        Position {
++            x: 9_230,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let flame = crate::cpu::ObservedFlame {
++        cell: crate::game::CellId { column: 9, row: 11 },
++        remaining_ticks: 1,
++    };
++    let classify = |later: VisibleActor, later_flames: &[crate::cpu::ObservedFlame]| {
++        with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++            let mut history = PoseHistory::default();
++            let mut work = WorkBudget::new(12);
++            observe(
++                &mut history,
++                key(),
++                Tick(1_953),
++                &earlier,
++                &[flame.clone()],
++                &mut work,
++            );
++            observe(
++                &mut history,
++                key(),
++                Tick(1_956),
++                &later,
++                later_flames,
++                &mut work,
++            );
++            classify(basis(history), Direction::East, &mut work)
++        })
++    };
++    let (gate, summary) = classify(crossed, &[]);
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(
++        summary.first_veto.unwrap().result,
++        FrontierCompletedTurnResult::FlameOriginChanged
++    );
++
++    let later = actor(
++        Position {
++            x: 9_180,
++            y: 11_776,
++        },
++        Direction::East,
++    );
++    let (gate, summary) = classify(later, &[flame]);
++    assert!(matches!(gate, Gate::Veto));
++    assert_eq!(
++        summary.first_veto.unwrap().result,
++        FrontierCompletedTurnResult::ExitFlameStillActive
++    );
++}
+--- a/core/src/cpu/experimental/history.rs
++++ b/core/src/cpu/experimental/history.rs
+@@ -179,0 +180 @@
++            &parts.flames,
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_completed_turn_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_frontier_completed_turn_tests.rs
+@@ -27,0 +28,21 @@
++    },
++    FilterPin {
++        result: CASES[2].treatment,
++        first_selected_execution: Some(1_957),
++        first_qualified_observed: Some(1_956),
++        vetoes: 0,
++    },
++];
++
++const POST_FLAME_PINS: [FilterPin; 3] = [
++    FilterPin {
++        result: CASES[0].control,
++        first_selected_execution: None,
++        first_qualified_observed: None,
++        vetoes: 0,
++    },
++    FilterPin {
++        result: CASES[1].control,
++        first_selected_execution: None,
++        first_qualified_observed: None,
++        vetoes: 0,
+@@ -78,0 +100,42 @@
++#[test]
++#[ignore = "opt-in post-flame frontier pilot on three retained outcomes"]
++fn selected_frontier_post_flame_pilot() {
++    let rows = CASES.map(|spec| {
++        let case = league_case(spec);
++        let (cost_control, cost) =
++            with_frontier_completed_turn(FrontierCompletedTurnArm::CostOnly, || capture(case, true));
++        let (filtered, filter) =
++            with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++                capture(case, true)
++            });
++        println!(
++            "GRENADIERS_CPU_FRONTIER_POST_FLAME={}",
++            json!({
++                "case": [spec.arena_seed, format!("{:?}", spec.focal_seat), 101, format!("{:?}", spec.reference)],
++                "originalExecution": spec.execution,
++                "costOnly": project(spec, &cost_control),
++                "filter": project(spec, &filtered),
++                "costScope": format!("{cost:?}"),
++                "filterScope": format!("{filter:?}"),
++            }),
++        );
++        (spec, cost_control, filtered, filter)
++    });
++    for ((spec, cost_control, filtered, scope), pin) in rows.iter().zip(POST_FLAME_PINS) {
++        assert_arm(cost_control, spec.treatment);
++        assert_arm(filtered, pin.result);
++        assert_eq!(
++            filtered
++                .frontier
++                .and_then(|summary| summary.first)
++                .map(|witness| witness.execution_tick.0),
++            pin.first_selected_execution,
++        );
++        assert_eq!(
++            scope.first_qualified.map(|witness| witness.later_tick.0),
++            pin.first_qualified_observed,
++        );
++        assert_eq!(scope.work_exhausted, 0);
++    }
++}
++
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -2 +2 @@
+-    QuietFrontierEscapeDevelopmentSummary,
++    FrontierCompletedTurnArm, QuietFrontierEscapeDevelopmentSummary,
+@@ -6 +6,2 @@
+-    with_quiet_frontier_escape_development, with_quiet_frontier_escape_retreat_development,
++    with_frontier_completed_turn, with_quiet_frontier_escape_development,
++    with_quiet_frontier_escape_retreat_development,
+@@ -115,0 +117,40 @@
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_11,
++        11,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_17,
++        17,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_23,
++        23,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_29,
++        29,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_31,
++        31,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_37,
++        37,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_41,
++        41,
++        run_post_flame_frontier_urgent
++    ),
++    (
++        selected_post_flame_frontier_plant_first_urgency_map_43,
++        43,
++        run_post_flame_frontier_urgent
++    ),
+@@ -161,0 +203,21 @@
++}
++
++fn run_post_flame_frontier_urgent(case: LeagueCase) {
++    let (((((report, lateral), frontier), guard), ordinary), post_flame) =
++        with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++            with_ordinary_root_development(|| {
++                with_urgent_future_fuse_retained_guard(|| {
++                    with_quiet_frontier_escape_retreat_development(|| run_strongest(case))
++                })
++            })
++        });
++    emit(
++        report,
++        lateral,
++        ordinary,
++        guard,
++        frontier,
++        "GRENADIERS_CPU_POST_FLAME_FRONTIER_CASE",
++    );
++    println!("GRENADIERS_CPU_POST_FLAME_GATE={post_flame:?}");
++    assert_eq!(post_flame.work_exhausted, 0);

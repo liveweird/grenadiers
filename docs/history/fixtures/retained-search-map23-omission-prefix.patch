@@ -1,0 +1,289 @@
+--- a/core/src/cpu/experimental/frontier_lane_preference.rs
++++ b/core/src/cpu/experimental/frontier_lane_preference.rs
+@@ -1 +1 @@
+-use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
+@@ -21,0 +22 @@
++    static SELECTION_LIMIT: Cell<u32> = const { Cell::new(u32::MAX) };
+@@ -44,0 +46,17 @@
++}
++
++pub fn with_frontier_lane_preference_limit<T>(
++    limit: u32,
++    operation: impl FnOnce() -> T,
++) -> (T, FrontierLanePreferenceSummary) {
++    struct LimitGuard(u32);
++    impl Drop for LimitGuard {
++        fn drop(&mut self) {
++            SELECTION_LIMIT.with(|state| state.set(self.0));
++        }
++    }
++    let previous = SELECTION_LIMIT.with(|state| state.replace(limit));
++    let guard = LimitGuard(previous);
++    let result = with_frontier_lane_preference(operation);
++    drop(guard);
++    result
+@@ -130,0 +149 @@
++        let selection_limit = SELECTION_LIMIT.with(Cell::get);
+@@ -132 +151 @@
+-        if qualifies {
++        if qualifies && summary.selected < selection_limit {
+@@ -133,0 +153,12 @@
++            if selection_limit != u32::MAX {
++                println!(
++                    "GRENADIERS_CPU_MAP23_PREFIX_SELECTION={{\"ordinal\":{},\"tick\":{},\"origin\":[{},{}],\"lane\":[{},{}],\"root\":\"{:?}\"}}",
++                    summary.selected,
++                    original.proposal.execution_tick.0,
++                    origin.column,
++                    origin.row,
++                    lane.column,
++                    lane.row,
++                    direction,
++                );
++            }
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_pickup_move_tests.rs
+@@ -5,2 +5,2 @@
+-        PickupMoveSummary, with_frontier_lane_preference, with_ordinary_root_development,
+-        with_pickup_move_preference,
++        PickupMoveSummary, with_frontier_lane_preference, with_frontier_lane_preference_limit,
++        with_ordinary_root_development, with_pickup_move_preference,
+@@ -163,0 +164,238 @@
++}
++
++#[test]
++#[ignore = "bounded downstream causal audit for the Map 23 Reactive frontier-lane win"]
++fn selected_map23_frontier_lane_causal_chain() {
++    let case = LeagueCase {
++        label: "map23-one-reactive-frontier-lane-causal-chain",
++        arena_seed: 23,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        ..CASE
++    };
++    let (control, control_native) = evaluate(case);
++    let ((treatment, treatment_native), preference) =
++        with_frontier_lane_preference(|| evaluate(case));
++    assert!(control.shadow_exact && control.replay_exact);
++    assert!(treatment.shadow_exact && treatment.replay_exact);
++    assert_eq!(control.physical_subset_fingerprint, "1031abb4466aabb7");
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(preference.first_tick, Some(2_962));
++    assert_eq!(preference.selected, 4);
++    let first_actor_divergence = control_native
++        .steps
++        .iter()
++        .zip(&treatment_native.steps)
++        .find(|(control, treatment)| control.actors != treatment.actors)
++        .map(|(control, _)| control.tick);
++    println!(
++        "GRENADIERS_CPU_MAP23_CAUSAL_CHAIN={}",
++        json!({
++            "firstActorDivergence": first_actor_divergence,
++            "preference": {
++                "selected": preference.selected,
++                "firstTick": preference.first_tick,
++                "geometryWork": preference.geometry_work,
++            },
++            "controlOutcome": {
++                "result": control.round_result,
++                "fingerprint": control.physical_subset_fingerprint,
++                "updates": control.running_updates,
++            },
++            "treatmentOutcome": {
++                "result": treatment.round_result,
++                "fingerprint": treatment.physical_subset_fingerprint,
++                "updates": treatment.running_updates,
++            },
++            "control": causal_summary(&control_native, 2_961),
++            "treatment": causal_summary(&treatment_native, 2_961),
++        })
++    );
++}
++
++#[test]
++#[ignore = "bounded first-four-selection prefix attribution audit"]
++fn selected_map23_frontier_lane_prefix_sweep() {
++    let case = LeagueCase {
++        label: "map23-one-reactive-frontier-lane-prefix-sweep",
++        arena_seed: 23,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        ..CASE
++    };
++    let expected = [
++        ("Draw(Timeout)", "1c5aad7f268edf15"),
++        ("Draw(Timeout)", "b63337a058c3d10f"),
++        ("Draw(Timeout)", "a2fa57fa2c8f837a"),
++        ("Winner(One)", "33d41935d8cc5cb5"),
++    ];
++    for (limit, (expected_result, expected_fingerprint)) in (1..=4).zip(expected) {
++        let ((report, native), preference) =
++            with_frontier_lane_preference_limit(limit, || evaluate(case));
++        assert!(report.shadow_exact && report.replay_exact);
++        assert_eq!(preference.selected, limit);
++        assert_eq!(report.round_result.as_deref(), Some(expected_result));
++        assert_eq!(report.physical_subset_fingerprint, expected_fingerprint);
++        let proximity = causal_summary(&native, 2_961);
++        println!(
++            "GRENADIERS_CPU_MAP23_PREFIX_SWEEP={}",
++            json!({
++                "limit": limit,
++                "selected": preference.selected,
++                "firstTick": preference.first_tick,
++                "geometryWork": preference.geometry_work,
++                "result": report.round_result,
++                "fingerprint": report.physical_subset_fingerprint,
++                "updates": report.running_updates,
++                "minimum": proximity["minimum"],
++                "firstWithinSix": proximity["firstWithinSix"],
++                "firstWithinThree": proximity["firstWithinThree"],
++            })
++        );
++    }
++}
++
++#[test]
++#[ignore = "bounded prefix-three versus prefix-four causal audit"]
++fn selected_map23_frontier_lane_prefix_boundary() {
++    let case = LeagueCase {
++        label: "map23-one-reactive-frontier-lane-prefix-boundary",
++        arena_seed: 23,
++        focal_seat: SeatId::One,
++        reference: ReferenceProfile::AggressiveReactive,
++        ..CASE
++    };
++    let ((three_report, three_native), three) =
++        with_frontier_lane_preference_limit(3, || evaluate(case));
++    let ((four_report, four_native), four) =
++        with_frontier_lane_preference_limit(4, || evaluate(case));
++    assert_eq!(three.selected, 3);
++    assert_eq!(four.selected, 4);
++    let (divergence_tick, divergence) = first_input_divergence(&three_native, &four_native);
++    assert_eq!(divergence_tick, 4_728);
++    assert_eq!(four.first_tick, Some(2_962));
++    assert_eq!(
++        three_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++        four_native
++            .steps
++            .iter()
++            .take_while(|step| step.tick <= divergence_tick)
++            .collect::<Vec<_>>(),
++    );
++    let basis = four_native
++        .steps
++        .iter()
++        .find(|step| step.tick == divergence_tick)
++        .expect("captured fourth-selection basis");
++    println!(
++        "GRENADIERS_CPU_MAP23_PREFIX_BOUNDARY={}",
++        json!({
++            "divergence": divergence,
++            "basisActors": basis.actors,
++            "three": {
++                "selected": three.selected,
++                "result": three_report.round_result,
++                "fingerprint": three_report.physical_subset_fingerprint,
++            },
++            "four": {
++                "selected": four.selected,
++                "result": four_report.round_result,
++                "fingerprint": four_report.physical_subset_fingerprint,
++            },
++        })
++    );
++}
++
++fn causal_summary(native: &Map41SurvivalCapture, after_tick: u64) -> Value {
++    let rows = native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= after_tick)
++        .filter_map(|step| {
++            let one = step.actors[0].cell?;
++            let two = step.actors[1].cell?;
++            Some((
++                step,
++                one,
++                two,
++                one[0].abs_diff(two[0]) + one[1].abs_diff(two[1]),
++            ))
++        })
++        .collect::<Vec<_>>();
++    let minimum = rows.iter().min_by_key(|(_, _, _, distance)| *distance);
++    let first_within = |limit| {
++        rows.iter()
++            .find(|(_, _, _, distance)| *distance <= limit)
++            .map(|(step, one, two, distance)| {
++                json!({"tick": step.tick, "distance": distance, "one": one, "two": two})
++            })
++    };
++    let aligned = rows
++        .iter()
++        .find(|(_, one, two, _)| one[0] == two[0] || one[1] == two[1])
++        .map(|(step, one, two, distance)| {
++            json!({"tick": step.tick, "distance": distance, "one": one, "two": two})
++        });
++    let mut transitions = Vec::new();
++    let mut previous = None;
++    for (step, one, two, distance) in &rows {
++        let current = (*one, *two);
++        if step.tick >= 8_700 && previous != Some(current) {
++            transitions.push(json!({
++                "tick": step.tick,
++                "one": one,
++                "two": two,
++                "distance": distance,
++            }));
++        }
++        previous = Some(current);
++    }
++    let bomb_placements = native
++        .steps
++        .iter()
++        .filter(|step| step.tick >= after_tick)
++        .flat_map(|step| {
++            step.events
++                .iter()
++                .filter(|event| event.kind == "bombPlaced")
++                .filter_map(move |event| {
++                    let bomb = event.bomb.as_ref()?;
++                    let one = step.actors[0].cell?;
++                    let two = step.actors[1].cell?;
++                    let distance = one[0].abs_diff(two[0]) + one[1].abs_diff(two[1]);
++                    Some(json!({
++                        "tick": step.tick,
++                        "id": bomb.id,
++                        "owner": bomb.owner,
++                        "cell": bomb.cell,
++                        "one": one,
++                        "two": two,
++                        "distance": distance,
++                        "ownerAlignedWithRival": if bomb.owner == step.actors[0].id {
++                            bomb.cell[0] == two[0] || bomb.cell[1] == two[1]
++                        } else {
++                            bomb.cell[0] == one[0] || bomb.cell[1] == one[1]
++                        },
++                    }))
++                })
++        })
++        .collect::<Vec<_>>();
++    json!({
++        "minimum": minimum.map(|(step, one, two, distance)| json!({
++            "tick": step.tick, "distance": distance, "one": one, "two": two,
++        })),
++        "firstWithinEight": first_within(8),
++        "firstWithinSix": first_within(6),
++        "firstWithinFour": first_within(4),
++        "firstWithinThree": first_within(3),
++        "firstWithinTwo": first_within(2),
++        "firstAligned": aligned,
++        "updatesWithinThree": rows.iter().filter(|(_, _, _, distance)| *distance <= 3).count(),
++        "updatesWithinSix": rows.iter().filter(|(_, _, _, distance)| *distance <= 6).count(),
++        "bombPlacements": bomb_placements,
++        "lateCellTransitions": transitions,
++    })

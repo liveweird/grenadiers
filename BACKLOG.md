@@ -41,10 +41,13 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   - **Challenger search.** Retain the completed ordinary plant pass and existing
     fairness, work and replay limits. Retain the Map 37 post-flame trial as a
     development comparison. Keep the Map 23 junction replay as a movement
-    comparison. Look for a distinct, reproducible combat opportunity
-    with an observable improvement in pressure. Screen changes against Maps
-    17 and 41 first, then verify protected and later-turn gains across the
-    frozen development set before proposing a held-out candidate.
+    comparison. For combat, prioritize a reproducible interception where
+    the rival's committed route or limited exits put it in the blast when
+    the fuse expires. The close-attack replay found a safe Map 17 plant,
+    but the rival had already left before detonation in both arms. Screen
+    changes against Maps 17 and 41 first, then verify protected and later-turn
+    gains across the frozen development set before proposing a held-out candidate.
+    [Close-attack replays](docs/history/cpu-close-attack-development-2026-12-17.md) ·
     [Map 23 junction trial](docs/history/cpu-map23-junction-exit-2026-12-17.md) ·
     [Map 37 comparison](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#post-flame-frontier-trial) ·
     [Plant-first comparison](docs/history/cpu-plant-first-hard70-2026-12-13.md)

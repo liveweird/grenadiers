@@ -1,0 +1,501 @@
+diff --git a/core/src/cpu/experimental/close_attack_trial.rs b/core/src/cpu/experimental/close_attack_trial.rs
+new file mode 100644
+--- /dev/null
++++ b/core/src/cpu/experimental/close_attack_trial.rs
+@@ -0,0 +1,64 @@
++use std::cell::Cell;
++
++use crate::cpu::{ManualIntent, MovementIntent, WorkBudget};
++use crate::game::{Direction, Tick};
++
++use super::SelectionKind;
++use super::evaluation::Completed;
++
++thread_local! {
++    static TICK: Cell<Option<Tick>> = const { Cell::new(None) };
++    static APPLIED: Cell<bool> = const { Cell::new(false) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        TICK.set(None);
++        APPLIED.set(false);
++    }
++}
++
++#[doc(hidden)]
++pub fn with_close_attack_trial<T>(execution: Tick, operation: impl FnOnce() -> T) -> (T, bool) {
++    assert!(TICK.replace(Some(execution)).is_none());
++    let guard = Guard;
++    let result = operation();
++    let applied = APPLIED.get();
++    drop(guard);
++    (result, applied)
++}
++
++pub(super) fn active(execution: Tick) -> bool {
++    TICK.get() == Some(execution) && !APPLIED.get()
++}
++
++pub(super) fn replacement(
++    original: Option<Completed>,
++    attack: Option<Completed>,
++    work: &mut WorkBudget,
++) -> Option<Completed> {
++    let (Some(original), Some(attack)) = (original, attack) else {
++        return original;
++    };
++    let initial_movement = MovementIntent::Direction(Direction::East);
++    if original.proposal.intent.movement != initial_movement
++        || original.proposal.intent.manual.is_some()
++        || attack.proposal.intent.movement != initial_movement
++        || attack.proposal.intent.manual != Some(ManualIntent::Bomb)
++        || attack.selected.kind != SelectionKind::FreshTimedPlant
++        || original.proposal.hold_ticks != attack.proposal.hold_ticks
++        || original.proposal.execution_tick != attack.proposal.execution_tick
++        || work.try_take(1).is_err()
++    {
++        return Some(original);
++    }
++    APPLIED.set(true);
++    println!(
++        "GRENADIERS_CPU_CLOSE_ATTACK_APPLIED work={} selected={:?}",
++        work.spent(),
++        attack.selected
++    );
++    Some(attack)
++}
+diff --git a/core/src/cpu/experimental/mod.rs b/core/src/cpu/experimental/mod.rs
+--- a/core/src/cpu/experimental/mod.rs
++++ b/core/src/cpu/experimental/mod.rs
+@@ -217,0 +218,22 @@
++
++mod close_attack_trial;
++pub use close_attack_trial::with_close_attack_trial;
++
++
++#[doc(hidden)]
++pub fn close_attack_current_blast(
++    observation: &crate::cpu::Observation,
++    origin: crate::game::CellId,
++    range: u16,
++    rival: crate::game::Position,
++) -> Option<bool> {
++    let mut census_work = crate::cpu::WorkBudget::new(2048);
++    crate::cpu::survival::ObservedBlastGeometry::new(observation, &mut census_work)?.threatens_position(
++        origin,
++        range,
++        crate::game::BlastKind::Standard,
++        rival,
++        &mut census_work,
++    )
++}
++
+diff --git a/core/src/cpu/experimental/ordinary_root_plant_first.rs b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+--- a/core/src/cpu/experimental/ordinary_root_plant_first.rs
++++ b/core/src/cpu/experimental/ordinary_root_plant_first.rs
+@@ -27,0 +28,2 @@
++    let capture_attack = !occupied && super::close_attack_trial::active(execution_tick);
++    let mut attack = None;
+@@ -46,0 +49,3 @@
++                if capture_attack && matches!(program, OwnProgram::Plant(Direction::East)) {
++                    attack = Some(completed);
++                }
+@@ -123 +128,4 @@
+-    (best, exhausted)
++    (
++        super::close_attack_trial::replacement(best, attack, work),
++        exhausted,
++    )
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_close_attack_census.rs b/server/src/game/rooms/roster_owner/cpu_challenger_close_attack_census.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_close_attack_census.rs
+@@ -0,0 +1,136 @@
++use std::cell::RefCell;
++
++use grenadiers_core::{
++    cpu::{
++        BombKnowledge, ManualIntent, Observation, ObservedActor, ObservedArena,
++        experimental::{Decision, close_attack_current_blast},
++    },
++    game::{
++        CellId, Terrain,
++        types::{TICKS_PER_SECOND, UNITS_PER_CELL},
++    },
++};
++use serde::Serialize;
++use serde_json::{Value, json};
++
++#[derive(Default, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(in super::super) struct Census {
++    decisions: u32,
++    visible_duel: u32,
++    footprint_in_blast: u32,
++    capacity: u32,
++    plant_proposed: u32,
++    no_plant: u32,
++    quiet_no_plant: u32,
++    stable_quiet_no_plant: u32,
++    samples: Vec<Value>,
++}
++
++thread_local! {
++    static CENSUS: RefCell<Option<Census>> = const { RefCell::new(None) };
++}
++
++struct Guard;
++
++impl Drop for Guard {
++    fn drop(&mut self) {
++        CENSUS.with(|state| {
++            state.borrow_mut().take();
++        });
++    }
++}
++
++pub(in super::super) fn run(operation: impl FnOnce()) -> Census {
++    CENSUS.with(|state| assert!(state.borrow_mut().replace(Census::default()).is_none()));
++    let guard = Guard;
++    operation();
++    let result = CENSUS.with(|state| state.borrow_mut().take()).unwrap();
++    drop(guard);
++    result
++}
++
++pub(super) fn observe(observation: &Observation, decision: &Decision, work: u32) {
++    CENSUS.with(|state| {
++        if let Some(census) = state.borrow_mut().as_mut() {
++            collect(census, observation, decision, work);
++        }
++    });
++}
++
++fn collect(census: &mut Census, observation: &Observation, decision: &Decision, work: u32) {
++    census.decisions += 1;
++    let parts = observation.parts();
++    let [
++        ObservedActor::Visible(first),
++        ObservedActor::Visible(second),
++    ] = parts.actors.as_slice()
++    else {
++        return;
++    };
++    let (own, rival) = if first.seat == parts.recipient {
++        (first, second)
++    } else {
++        (second, first)
++    };
++    if !own.alive
++        || !rival.alive
++        || own.voluntary_actions_frozen
++        || own.weapon.is_some()
++        || !own.effects.is_empty()
++    {
++        return;
++    }
++    let BombKnowledge::Visible(bombs) = &parts.bombs else {
++        return;
++    };
++    let Some(origin) = own.position.cell() else {
++        return;
++    };
++    census.visible_duel += 1;
++    if !open(&parts.arena, origin) {
++        return;
++    }
++    if close_attack_current_blast(observation, origin, own.bomb_range, rival.position) != Some(true)
++    {
++        return;
++    }
++    census.footprint_in_blast += 1;
++    if own.live_bomb_count >= own.bomb_capacity || bombs.iter().any(|bomb| bomb.cell == origin) {
++        return;
++    }
++    census.capacity += 1;
++    if decision
++        .proposal
++        .as_ref()
++        .is_ok_and(|proposal| proposal.intent.manual == Some(ManualIntent::Bomb))
++    {
++        census.plant_proposed += 1;
++        return;
++    }
++    census.no_plant += 1;
++    let quiet = bombs.is_empty() && parts.flames.is_empty() && parts.oil.is_empty();
++    census.quiet_no_plant += u32::from(quiet);
++    let forward_budget = i32::from(own.speed.units_per_second().div_ceil(TICKS_PER_SECOND));
++    let clear_of_edge = |coordinate: i32| {
++        let local = coordinate.rem_euclid(UNITS_PER_CELL);
++        local.min(UNITS_PER_CELL - local) > forward_budget
++    };
++    let stable = clear_of_edge(own.position.x) && clear_of_edge(own.position.y);
++    census.stable_quiet_no_plant += u32::from(stable && quiet);
++    if census.samples.len() < 80 || (quiet && stable && census.samples.len() < 128) {
++        census.samples.push(json!({
++            "tick": parts.tick.0, "origin": [origin.column, origin.row],
++            "own": [own.position.x, own.position.y], "rival": [rival.position.x, rival.position.y],
++            "range": own.bomb_range, "live": own.live_bomb_count, "capacity": own.bomb_capacity,
++            "bombs": bombs.len(), "flames": parts.flames.len(), "quiet": quiet, "stable": stable,
++            "work": work, "selection": format!("{:?}", decision.diagnostics.selected),
++            "proposal": format!("{:?}", decision.proposal), "renewal": format!("{:?}", decision.diagnostics.renewal),
++        }));
++    }
++}
++
++fn open(arena: &ObservedArena, cell: CellId) -> bool {
++    arena.index(cell).and_then(|index| arena.terrain.get(index)) == Some(&Terrain::Floor)
++        && !arena.blocks.contains(&cell)
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs
+new file mode 100644
+--- /dev/null
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_close_attack_native.rs
+@@ -0,0 +1,188 @@
++use super::super::super::{
++    ReferenceProfile,
++    map41_survival_capture::{self, Map41Actor, Map41SurvivalCapture},
++};
++use super::{
++    FrontierCompletedTurnArm, LeagueCase, move_progress_development_tests, run_strongest,
++    with_frontier_completed_turn, with_ordinary_root_development,
++    with_quiet_frontier_escape_retreat_development, with_urgent_future_fuse_retained_guard,
++};
++use grenadiers_core::{
++    cpu::experimental::with_close_attack_trial,
++    game::{
++        SeatId, Tick,
++        types::{HALF_FOOTPRINT, UNITS_PER_CELL},
++    },
++};
++use serde_json::json;
++
++const EXECUTION: u64 = 8_278;
++
++#[test]
++#[ignore = "one paid current-origin East plant against a matched native control"]
++fn selected_close_attack_map17_native() {
++    move_progress_development_tests::run_map(17, |case| {
++        if case.reference == ReferenceProfile::AggressiveReactive
++            && case.focal_seat == SeatId::Two
++            && case.simulation_seed == 101
++        {
++            compare(case);
++        }
++    });
++}
++
++fn capture(case: LeagueCase) -> (super::super::super::LeagueReport, Map41SurvivalCapture) {
++    map41_survival_capture::capture_blocks_with_hazard_tail(case.focal_seat, 10_800, || {
++        let (((((report, _), _), _), _), _) =
++            with_frontier_completed_turn(FrontierCompletedTurnArm::RequirePostFlameTurn, || {
++                with_ordinary_root_development(|| {
++                    with_urgent_future_fuse_retained_guard(|| {
++                        with_quiet_frontier_escape_retreat_development(|| run_strongest(case))
++                    })
++                })
++            });
++        move_progress_development_tests::assert_ordinary(&report);
++        report
++    })
++}
++
++fn compare(case: LeagueCase) {
++    let (control, baseline) = capture(case);
++    let ((trial, sampled), applied) = with_close_attack_trial(Tick(EXECUTION), || capture(case));
++    assert!(applied);
++    assert!(
++        control.shadow_exact && control.replay_exact && trial.shadow_exact && trial.replay_exact
++    );
++    assert_eq!(
++        baseline
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < EXECUTION - 1)
++            .collect::<Vec<_>>(),
++        sampled
++            .inputs
++            .iter()
++            .take_while(|input| input.drained_at_tick < EXECUTION - 1)
++            .collect::<Vec<_>>(),
++    );
++    assert_eq!(
++        baseline
++            .steps
++            .iter()
++            .take_while(|step| step.tick < EXECUTION)
++            .collect::<Vec<_>>(),
++        sampled
++            .steps
++            .iter()
++            .take_while(|step| step.tick < EXECUTION)
++            .collect::<Vec<_>>(),
++    );
++    let applied = |capture: &Map41SurvivalCapture| {
++        capture
++            .inputs
++            .iter()
++            .filter(|input| input.drained_at_tick == EXECUTION - 1)
++            .map(|input| (input.kind, input.movement.clone()))
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(applied(&baseline), [("movement", Some("East".into()))]);
++    assert_eq!(
++        applied(&sampled),
++        [("movement", Some("East".into())), ("bomb", None)]
++    );
++    let placed = sampled
++        .steps
++        .iter()
++        .find(|step| step.tick == EXECUTION)
++        .unwrap()
++        .events
++        .iter()
++        .find(|event| {
++            event.kind == "bombPlaced" && event.bomb.as_ref().is_some_and(|bomb| bomb.owner == 2)
++        })
++        .and_then(|event| event.bomb.as_ref())
++        .expect("ordinary native placement");
++    assert_eq!(placed.cell, [7, 3]);
++    assert_eq!(placed.range, 2);
++    let detonated = sampled.steps.iter().find(|step| {
++        step.events.iter().any(|event| {
++            event.kind == "bombDetonated"
++                && event.bomb.as_ref().is_some_and(|bomb| bomb.id == placed.id)
++        })
++    });
++    assert_eq!(detonated.map(|step| step.tick), Some(8458));
++    let expiry = detonated.map(|step| step.tick + 30);
++    let alive_through_expiry = expiry.is_some_and(|deadline| {
++        sampled
++            .steps
++            .iter()
++            .any(|step| step.tick == deadline && step.actors[1].alive)
++            && sampled
++                .steps
++                .iter()
++                .filter(|step| (EXECUTION..=deadline).contains(&step.tick))
++                .all(|step| step.actors[1].alive)
++    });
++    let differences = baseline
++        .steps
++        .iter()
++        .zip(&sampled.steps)
++        .find(|(base, changed)| base.tick >= EXECUTION && base.actors[0] != changed.actors[0])
++        .map(|(base, changed)| (base.tick, base.actors[0], changed.actors[0]));
++    let flame_cells = detonated
++        .and_then(|step| {
++            sampled
++                .hazard_tail
++                .iter()
++                .find(|hazard| hazard.tick == step.tick)
++        })
++        .map(|hazard| {
++            hazard
++                .flames
++                .iter()
++                .filter(|flame| Some(flame.expires_at) == expiry)
++                .map(|flame| flame.cell)
++                .collect::<Vec<_>>()
++        });
++    let control_at_blast = detonated
++        .and_then(|blast| baseline.steps.iter().find(|step| step.tick == blast.tick))
++        .map(|step| step.actors[0]);
++    let control_overlaps = control_at_blast
++        .zip(flame_cells.as_ref())
++        .map(|(actor, cells)| cells.iter().any(|cell| overlaps(actor, *cell)));
++    assert!(alive_through_expiry);
++    assert_eq!(differences.map(|(tick, _, _)| tick), Some(8491));
++    assert!(
++        flame_cells
++            .as_ref()
++            .is_some_and(|cells| cells.contains(&placed.cell))
++    );
++    assert_eq!(control_overlaps, Some(false));
++    assert_eq!(control.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(trial.round_result.as_deref(), Some("Draw(Timeout)"));
++    assert_eq!(control.running_updates, 10_800);
++    assert_eq!(trial.running_updates, 10_800);
++    assert_eq!(control.physical_subset_fingerprint, "3c8e1f2ff10ae399");
++    assert_eq!(trial.physical_subset_fingerprint, "acb33d4ce08a866e");
++    println!(
++        "GRENADIERS_CPU_CLOSE_ATTACK_NATIVE={}",
++        json!({
++            "placed": placed, "detonation": detonated, "expiry": expiry,
++            "aliveThroughExpiry": alive_through_expiry,
++            "firstRivalPathDifference": differences, "sameTickFlameCells": flame_cells,
++            "controlRivalAtBlast": control_at_blast, "controlRivalInSameTickFlames": control_overlaps,
++            "controlTerminal": [control.round_result, Some(control.physical_subset_fingerprint)],
++            "trialTerminal": [trial.round_result, Some(trial.physical_subset_fingerprint)],
++            "controlUpdates": control.running_updates, "trialUpdates": trial.running_updates,
++        })
++    );
++}
++
++fn overlaps(actor: Map41Actor, cell: [u16; 2]) -> bool {
++    let x = i32::from(cell[0]) * UNITS_PER_CELL;
++    let y = i32::from(cell[1]) * UNITS_PER_CELL;
++    actor.x - HALF_FOOTPRINT < x + UNITS_PER_CELL
++        && actor.x + HALF_FOOTPRINT > x
++        && actor.y - HALF_FOOTPRINT < y + UNITS_PER_CELL
++        && actor.y + HALF_FOOTPRINT > y
++}
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_league_plant_first_urgent_fuse_development.rs
+@@ -157,0 +158,41 @@
++
++urgent_map_test!(
++    (selected_close_attack_census_map_11, 11, run_close_attack_census),
++    (selected_close_attack_census_map_17, 17, run_close_attack_census),
++    (selected_close_attack_census_map_29, 29, run_close_attack_census),
++    (selected_close_attack_census_map_31, 31, run_close_attack_census),
++    (selected_close_attack_census_map_41, 41, run_close_attack_census),
++    (selected_close_attack_census_map_43, 43, run_close_attack_census),
++);
++
++fn run_close_attack_census(case: LeagueCase) {
++    if case.simulation_seed != 101
++        || !matches!(case.reference, super::super::ReferenceProfile::AggressiveReactive)
++    {
++        return;
++    }
++    let census = super::super::super::search::close_attack_census::run(|| {
++        let probe_ticks: &[u64] = match (case.arena_seed, case.focal_seat) {
++            (17, grenadiers_core::game::SeatId::Two) => &[8_278],
++            (31, grenadiers_core::game::SeatId::Two) => &[6_619],
++            _ => &[],
++        };
++        if probe_ticks.is_empty() {
++            run_post_flame_frontier_urgent(case);
++        } else {
++            let (_, witnesses) = grenadiers_core::cpu::experimental::capture_stall_candidates_at(
++                probe_ticks,
++                || run_post_flame_frontier_urgent(case),
++            );
++            assert!(!witnesses.overflowed);
++            println!("GRENADIERS_CPU_CLOSE_ATTACK_ROOTS arena={} {witnesses:?}", case.arena_seed);
++        }
++    });
++    println!(
++        "GRENADIERS_CPU_CLOSE_ATTACK_CENSUS={}",
++        json!({"arena":case.arena_seed,"seat": format!("{:?}", case.focal_seat),"census":census})
++    );
++}
++
++#[path = "cpu_challenger_league_close_attack_native.rs"]
++mod close_attack_native;
+diff --git a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+--- a/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
++++ b/server/src/game/rooms/roster_owner/cpu_challenger_search.rs
+@@ -22,0 +23,4 @@
++
++#[cfg(test)]
++#[path = "cpu_challenger_close_attack_census.rs"]
++pub(super) mod close_attack_census;
+@@ -236,0 +241,2 @@
++        #[cfg(test)]
++        close_attack_census::observe(observation, &decision, work.spent());

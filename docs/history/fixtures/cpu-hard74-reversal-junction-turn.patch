@@ -1,0 +1,134 @@
+--- a/core/src/cpu/survival/mob_graph_junction_sightline.rs
++++ b/core/src/cpu/survival/mob_graph_junction_sightline.rs
+@@ -15 +15 @@
+-    DIRECTIONS, THREAT_REACH, adjacent, opposite, straight_distance,
++    DIRECTIONS, THREAT_REACH, adjacent, approaching, direction_rank, opposite, straight_distance,
+@@ -35 +35,3 @@
+-        let first = junction_sightline_egress(observation, actor, baseline, trial)?;
++        let first = junction_sightline_egress(observation, actor, baseline, trial)
++            .or_else(|| reverse_pursuit_egress(observation, actor, baseline, trial))
++            .or_else(|| reverse_pursuit_junction_egress(observation, actor, baseline, trial))?;
+@@ -71,0 +74,123 @@
++}
++
++#[cfg(feature = "cpu-experiments")]
++fn reverse_pursuit_junction_egress(
++    observation: &Observation,
++    actor: &VisibleActor,
++    ordinary: Direction,
++    work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    if ordinary != opposite(actor.heading) {
++        return None;
++    }
++    let origin = actor.position.cell()?;
++    let center = Position::center(origin);
++    let tolerance = observation
++        .parts()
++        .rules
++        .settings
++        .turn_assist_units()
++        .cast_unsigned();
++    if actor.position.x.abs_diff(center.x) > tolerance
++        || actor.position.y.abs_diff(center.y) > tolerance
++    {
++        return None;
++    }
++    let scene = LocalScene::new(observation, work)?;
++    if !scene.is_junction(origin, work) {
++        return None;
++    }
++    let mobs = observation.respawn_lairs()?.mobs();
++    work.try_take(u32::try_from(mobs.len()).ok()?).ok()?;
++    let behind = opposite(actor.heading);
++    let pursuer = mobs
++        .iter()
++        .filter(|mob| !mob.frozen)
++        .filter(|mob| cardinal_ray(actor.position, mob.position) == Some(behind))
++        .filter(|mob| approaching(actor.position, mob.position, mob.heading))
++        .find(|mob| scene.ray_clear(actor.position, mob.position, behind, work))?;
++    let mut candidates = Vec::new();
++    for direction in DIRECTIONS
++        .into_iter()
++        .filter(|direction| perpendicular(*direction, actor.heading))
++    {
++        let Some(waypoint) = scene.first_junction(origin, direction, work) else {
++            continue;
++        };
++        if scene
++            .near_mob_on_clear_ray(Position::center(waypoint.cell), mobs, work)
++            .is_some()
++        {
++            continue;
++        }
++        if !waypoint_has_clipped_two_core(waypoint.cell, MAX_CORRIDOR_CELLS, work, |cell| {
++            scene.is_public_open(cell)
++        })
++        .unwrap_or(false)
++        {
++            continue;
++        }
++        candidates.push(waypoint);
++    }
++    let waypoint = candidates.into_iter().min_by_key(|waypoint| {
++        (
++            straight_distance(origin, *waypoint).unwrap_or(u16::MAX),
++            direction_rank(waypoint.direction),
++        )
++    })?;
++    Some(GraphPursuit {
++        waypoint,
++        mob: pursuer.id,
++    })
++}
++
++#[cfg(not(feature = "cpu-experiments"))]
++fn reverse_pursuit_junction_egress(
++    _observation: &Observation,
++    _actor: &VisibleActor,
++    _ordinary: Direction,
++    _work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    None
++}
++
++#[cfg(feature = "cpu-experiments")]
++fn reverse_pursuit_egress(
++    observation: &Observation,
++    actor: &VisibleActor,
++    ordinary: Direction,
++    work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    if ordinary != opposite(actor.heading) {
++        return None;
++    }
++    let origin = actor.position.cell()?;
++    let scene = LocalScene::new(observation, work)?;
++    let mobs = observation.respawn_lairs()?.mobs();
++    work.try_take(u32::try_from(mobs.len()).ok()?).ok()?;
++    let behind = opposite(actor.heading);
++    let pursuer = mobs
++        .iter()
++        .filter(|mob| !mob.frozen)
++        .filter(|mob| cardinal_ray(actor.position, mob.position) == Some(behind))
++        .filter(|mob| approaching(actor.position, mob.position, mob.heading))
++        .find(|mob| scene.ray_clear(actor.position, mob.position, behind, work))?;
++    let waypoint = scene.first_junction(origin, actor.heading, work)?;
++    waypoint_has_clipped_two_core(waypoint.cell, MAX_CORRIDOR_CELLS, work, |cell| {
++        scene.is_public_open(cell)
++    })?
++    .then_some(())?;
++    Some(GraphPursuit {
++        waypoint,
++        mob: pursuer.id,
++    })
++}
++
++#[cfg(not(feature = "cpu-experiments"))]
++fn reverse_pursuit_egress(
++    _observation: &Observation,
++    _actor: &VisibleActor,
++    _ordinary: Direction,
++    _work: &mut WorkBudget,
++) -> Option<GraphPursuit> {
++    None

@@ -31,7 +31,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     was eliminated earlier than Standard in four of six pairs. The 15×13 Map 23
     pursuit trace identifies four short reversals toward a visible approaching mob.
     At each reversal, a longer movement away passes the native hazard and contact
-    proof within the work allowance. Evaluate a generalizable escape selection.
+    proof within the work allowance. Two graph egress variants leave the native
+    input unchanged. A certified local retreat changes the movement, but all six
+    matched Solo rounds still end in defeat without a survival gain. Retain the
+    trials as development fixtures. Investigate the earlier entry into the lair
+    corridor and reaching an escape turn before the pursuing mob closes in.
     [Map 23 pursuit and paid alternatives](docs/history/cpu-live-solo-map23-pursuit-2026-12-18.md) ·
     [Matched native Solo screen](docs/history/cpu-live-solo-difficulty-2026-12-18.md) ·
     [Standard and Hard browser observations](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#solo-opening-in-the-browser)

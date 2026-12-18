@@ -33,9 +33,12 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     At each reversal, a longer movement away passes the native hazard and contact
     proof within the work allowance. Two graph egress variants leave the native
     input unchanged. A certified local retreat changes the movement, but all six
-    matched Solo rounds still end in defeat without a survival gain. Retain the
-    trials as development fixtures. Investigate the earlier entry into the lair
-    corridor and reaching an escape turn before the pursuing mob closes in.
+    matched Solo rounds still end in defeat without a survival gain. The Hard75
+    fresh farming preference addresses the earlier target selection before lair
+    births. It extends the Map 23 round by 115 updates and improves CPU wins and
+    accepted bombs across the 72-case roster screen. Investigate remaining missed
+    productive plants and pursuit escapes using the current policy and matched inputs.
+    [Hard75 pre-birth farming](docs/history/cpu-hard75-prebirth-farm-2026-12-18.md) ·
     [Map 23 pursuit and paid alternatives](docs/history/cpu-live-solo-map23-pursuit-2026-12-18.md) ·
     [Matched native Solo screen](docs/history/cpu-live-solo-difficulty-2026-12-18.md) ·
     [Standard and Hard browser observations](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#solo-opening-in-the-browser)
@@ -44,11 +47,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   comparisons. Apply the [experimental contract](docs/game/cpu-challenger.md).
   [Experiment history](docs/history/cpu-challenger-chronology-2026-12-15.md)
   - **Live Hard behavior.** Trace credible missed safe attacks and ordinary movement
-    stalls on current Hard74. Prioritize progress toward useful firing positions,
+    stalls on current Hard75. Prioritize progress toward useful firing positions,
     preserving a certified fallback and ordinary placement, contact and admission
     checks. Use both reference matrices and human playtesting to assess pressure,
     defense and stalls beyond the scripted pursuit cases.
-    [Hard74 release comparison](docs/history/cpu-hard74-junction-sightline-2026-12-15.md)
+    [Hard75 comparison](docs/history/cpu-hard75-prebirth-farm-2026-12-18.md)
   - **Challenger search.** Retain the completed ordinary plant pass and existing
     fairness, work and replay limits. Retain the Map 37 post-flame trial as a
     development comparison. Keep the Map 23 junction replay as a movement

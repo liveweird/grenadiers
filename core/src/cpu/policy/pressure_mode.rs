@@ -33,6 +33,7 @@ pub(crate) enum ProgressMode {
 pub(crate) enum OpeningMode {
     Legacy,
     FarmOpportunity,
+    PrebirthFarmOpportunity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,13 @@ impl GoalModes {
     pub(crate) const fn visible_yield_farm_opportunity() -> Self {
         Self {
             opening: OpeningMode::FarmOpportunity,
+            ..Self::visible_yield_actor_progress()
+        }
+    }
+
+    pub(crate) const fn visible_yield_prebirth_farm_opportunity() -> Self {
+        Self {
+            opening: OpeningMode::PrebirthFarmOpportunity,
             ..Self::visible_yield_actor_progress()
         }
     }

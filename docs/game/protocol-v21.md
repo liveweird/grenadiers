@@ -13,7 +13,7 @@ A genuine multiplier-only change advances the settings revision and resets human
 an identical update does neither. Creator, phase, epoch and stale-revision checks are unchanged.
 
 V21 retains rules10, ContactV2 Punch, Bomb-only manual input, recipient privacy,
-board sizes and bounded frames. Live rooms select `SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). CPU68/62/74 observe
+board sizes and bounded frames. Live rooms select `SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). CPU68/62/75 observe
 accepted settings and public pit facts without learning concealed items.
 New rooms use generator7 with lair clearance and pit-layout2. The explicit published v21
 constructor remains pinned to generator6/pits1 and CPU60/61; older construction/replay profiles
@@ -22,7 +22,7 @@ expected construction profile as well as accepted settings; they never infer it 
 
 Private replay43 binds gameplay21, generator7, pit-layout2, `SightEscapeV7` (navigation7), `BasicUpgradeV1` (rewards1), CPU68/62/70 and complete
 accepted settings. Private Replay44 identifies Hard71, Replay45 identifies Hard72,
-Replay46 identifies Hard73 and Replay47 identifies Hard74
+Replay46 identifies Hard73, Replay47 identifies Hard74 and Replay48 identifies Hard75
 with the same wire contract and physical rules. Archived replay39 retains navigation3 and the same CPU profiles; replay33
 retains navigation3 and CPU62/64. Published replay32 retains generator6, pit-layout1 and CPU60/61.
 Reconstruction uses the same initial configuration and accepted updates. Historical replay

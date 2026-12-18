@@ -188,6 +188,41 @@ pub fn plan_hard_junction_sightline_v74_with_origin(
     )
 }
 
+/// Hard74 graph-egress selection with the Hard75 pre-birth farm preference.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_hard_prebirth_farm_v75_with_origin(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    history: &ObservedHazardMemory,
+    settled_stop_tick: Tick,
+    origin: Option<&PlantEscapeOrigin>,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+) -> Result<LairSurvivalPlan, PolicyError> {
+    super::reactive_plant::plan_hard_reactive_with_modes(
+        observation,
+        memory,
+        history,
+        settled_stop_tick,
+        origin,
+        rng,
+        work,
+        GoalModes::visible_yield_prebirth_farm_opportunity(),
+    )
+    .map(|plan| {
+        super::mob_graph_egress::prefer_graph_egress_with_selector(
+            observation,
+            memory,
+            history,
+            settled_stop_tick,
+            origin,
+            plan,
+            work,
+            super::mob_graph_egress_selector::GraphEgressSelector::JunctionSightlineV74,
+        )
+    })
+}
+
 #[derive(Clone, Copy)]
 enum GraphEgressMode {
     MovingBranch,

@@ -10,21 +10,18 @@ use super::super::{
 };
 use super::{cell_index, pickup_value, search_map};
 
-#[path = "goals_v28_pressure.rs"]
-mod pressure;
-
 #[path = "goals_v58_exit_pressure.rs"]
 mod exit_pressure;
-
-#[path = "goals_v59_farm_yield.rs"]
-mod farm_yield;
-
-#[path = "goals_v66_pickup_contention.rs"]
-mod pickup_contention;
-
 #[path = "goals_v70_farm_opportunity.rs"]
 mod farm_opportunity;
-
+#[path = "goals_v59_farm_yield.rs"]
+mod farm_yield;
+#[path = "goals_v66_pickup_contention.rs"]
+mod pickup_contention;
+#[path = "goals_v75_prebirth_farm.rs"]
+mod prebirth_farm;
+#[path = "goals_v28_pressure.rs"]
+mod pressure;
 #[path = "goals_v24_reachable.rs"]
 mod reachability;
 pub(in crate::cpu::policy) use reachability::reachable;
@@ -322,6 +319,18 @@ fn select_inner(
                 },
                 failed_farm_approach,
                 remainder,
+                work,
+            );
+        }
+        if goal_modes.opening == super::super::OpeningMode::PrebirthFarmOpportunity {
+            chosen = prebirth_farm::prefer_safer_fresh_farm(
+                observation,
+                actor,
+                chosen,
+                &candidates,
+                (reason == StrategicSwitchReason::Stalled)
+                    .then(|| previous.map(|intent| intent.target))
+                    .flatten(),
                 work,
             );
         }

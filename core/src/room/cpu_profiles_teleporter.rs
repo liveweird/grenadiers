@@ -91,6 +91,8 @@ impl CpuProfile {
     pub const HARD_V73: Self = Self::profile(CpuPolicy::UtilityV73, CpuDifficulty::Hard);
     /// Hard73 with a bounded 2-core-proved sightline choice at public junctions.
     pub const HARD_V74: Self = Self::profile(CpuPolicy::UtilityV74, CpuDifficulty::Hard);
+    /// Hard74 with a bounded pre-birth farming choice.
+    pub const HARD_V75: Self = Self::profile(CpuPolicy::UtilityV75, CpuDifficulty::Hard);
 
     pub const HARD_V57: Self = Self::profile(CpuPolicy::UtilityV57, CpuDifficulty::Hard);
 }
@@ -111,6 +113,8 @@ mod tests {
         assert_eq!(CpuProfile::HARD_V73.policy.version(), 73);
         assert_eq!(CpuProfile::HARD_V74.policy, CpuPolicy::UtilityV74);
         assert_eq!(CpuProfile::HARD_V74.policy.version(), 74);
+        assert_eq!(CpuProfile::HARD_V75.policy, CpuPolicy::UtilityV75);
+        assert_eq!(CpuProfile::HARD_V75.policy.version(), 75);
         assert_eq!(CpuProfile::CURRENT.policy.version(), 16);
         assert_eq!(CpuProfile::CURRENT_EASY.policy.version(), 16);
     }

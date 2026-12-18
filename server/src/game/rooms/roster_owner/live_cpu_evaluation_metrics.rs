@@ -5,7 +5,7 @@ use grenadiers_core::{
     game::{CellId, State, StepEventKind, StepReport, Tick},
 };
 
-use super::super::cpu::{AdmissionTrace, CpuController};
+use super::super::cpu::{AdmissionTrace, CpuController, PumpReport};
 use super::live_cpu_evaluation_types::{
     AdmissionMetrics, CadenceMetrics, EventMetrics, IntentMetrics, MobilityMetrics,
 };
@@ -207,6 +207,20 @@ pub(super) fn cadence_metrics(cpus: &[CpuController]) -> [CadenceMetrics; 3] {
             guard_work: metrics.guard_work,
         }
     })
+}
+
+pub(super) fn merge_planning(total: &mut PumpReport, next: PumpReport) {
+    total.dequeued += next.dequeued;
+    total.delivered += next.delivered;
+    total.cancelled += next.cancelled;
+    total.failed += next.failed;
+    total.dropped += next.dropped;
+    total.work.extend(next.work);
+    total.planned_intents.extend(next.planned_intents);
+    total
+        .planned_intents_by_job
+        .extend(next.planned_intents_by_job);
+    total.planner_times.extend(next.planner_times);
 }
 
 #[cfg(test)]

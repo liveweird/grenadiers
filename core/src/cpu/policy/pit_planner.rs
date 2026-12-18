@@ -204,6 +204,21 @@ pub(crate) fn plan_hard_opportunity_v70(
     )
 }
 
+pub(crate) fn plan_hard_prebirth_farm_v75(
+    observation: &Observation,
+    memory: &UtilityMemory,
+    rng: &mut CpuRng,
+    work: &mut WorkBudget,
+) -> Result<ControlPlan, PolicyError> {
+    plan_rules10(
+        observation,
+        memory,
+        rng,
+        work,
+        PlannerVersion::HardPrebirthFarmV75,
+    )
+}
+
 fn plan_rules10(
     observation: &Observation,
     memory: &UtilityMemory,

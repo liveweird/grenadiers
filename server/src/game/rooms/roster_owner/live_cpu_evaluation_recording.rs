@@ -4,7 +4,7 @@ use super::{
     super::{
         replay_v8::ReplayAction,
         replay_v39, replay_v40, replay_v41, replay_v42, replay_v43, replay_v44, replay_v45,
-        replay_v46, replay_v47,
+        replay_v46, replay_v47, replay_v48,
         roster_runtime::{
             EvaluationOperation, RosterAction, RosterRuntime, RosterRuntimeInspection,
         },
@@ -91,6 +91,7 @@ recording!(replay_v44::RecordingRosterRuntime, replay_v44::verify_exact);
 recording!(replay_v45::RecordingRosterRuntime, replay_v45::verify_exact);
 recording!(replay_v46::RecordingRosterRuntime, replay_v46::verify_exact);
 recording!(replay_v47::RecordingRosterRuntime, replay_v47::verify_exact);
+recording!(replay_v48::RecordingRosterRuntime, replay_v48::verify_exact);
 
 pub(super) fn start_round(recording: &mut impl EvaluationRecording) -> Result<(), String> {
     recording.admit(SeatId::One, false)?;

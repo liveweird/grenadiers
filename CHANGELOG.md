@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 1.3.87 — 2026-12-18
+
+- Help Hard CPU opponents select a fresh farming position with more clearance from imminent mob births, using the existing movement and bomb safety checks.
+
 ## 1.3.86 — 2026-12-15
 
 - Help Hard CPU opponents choose an open onward junction instead of turning into another mob's sightline during a pursuit.

@@ -21,6 +21,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 
@@ -36,6 +37,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 
@@ -86,6 +88,7 @@ impl CpuController {
                         | grenadiers_core::room::CpuProfile::HARD_V72
                         | grenadiers_core::room::CpuProfile::HARD_V73
                         | grenadiers_core::room::CpuProfile::HARD_V74
+                        | grenadiers_core::room::CpuProfile::HARD_V75
                 );
         }
         match rules_version {
@@ -193,6 +196,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 
@@ -245,6 +249,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 
@@ -294,6 +299,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 
@@ -340,6 +346,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 
@@ -383,6 +390,7 @@ impl CpuController {
                 | grenadiers_core::room::CpuProfile::HARD_V72
                 | grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         )
     }
 }

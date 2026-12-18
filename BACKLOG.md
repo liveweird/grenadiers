@@ -104,6 +104,10 @@ repeated approval for routine implementation choices. Entries are not delivery-d
   confirms latest bundler 1.8.0 retains it and npm proposes an unsuitable downgrade.
   Recheck when a relevant upstream dependency change is published. HIGH/CRITICAL gates remain
   clear. Retain the current API rules and avoid forced downgrades or unverified major overrides.
+- [todo] **DEPENDENCIES — node-semver advisory.** The 1.3.87 web dependency audit
+  adds a moderate range-parsing denial-of-service finding in `semver` 6.0.0–6.3.1.
+  Check whether a compatible transitive update resolves it while preserving the API tools.
+  [Advisory GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
 - [blocked] **DEPENDENCIES — TypeScript 7 compiler migration.** Dependabot #8 proposes
   TypeScript 7.0.2, which does not provide the compiler API used by validator generation,
   scenario checks and typed linting. Revisit when the tooling supports the new compiler API

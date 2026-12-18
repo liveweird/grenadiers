@@ -28,8 +28,11 @@ repeated approval for routine implementation choices. Entries are not delivery-d
     real queued-driver progress regressions, both reference matrices, bounded planning work
     and exact accepted-input replay; measure trajectory and cost alongside survival/outcomes.
     In the matched native Solo screen, the scripted player won all 18 rounds. Hard
-    was eliminated earlier than Standard in four of six pairs. Trace the 15×13 Map 23
-    pursuit, where a mob was close at Hard's elimination and Standard survived much longer.
+    was eliminated earlier than Standard in four of six pairs. The 15×13 Map 23
+    pursuit trace identifies four short reversals toward a visible approaching mob.
+    At each reversal, a longer movement away passes the native hazard and contact
+    proof within the work allowance. Evaluate a generalizable escape selection.
+    [Map 23 pursuit and paid alternatives](docs/history/cpu-live-solo-map23-pursuit-2026-12-18.md) ·
     [Matched native Solo screen](docs/history/cpu-live-solo-difficulty-2026-12-18.md) ·
     [Standard and Hard browser observations](docs/history/cpu-difficulty-challenger-follow-up-2026-12-17.md#solo-opening-in-the-browser)
 - [next] **AI-CHALLENGER — approved search/learning experiment.** Keep the frozen

@@ -299,6 +299,10 @@ mod live_cpu_soak_tests;
 #[cfg(test)]
 mod live_cpu_solo_comparison_tests;
 #[cfg(test)]
+mod live_cpu_solo_pursuit_capture;
+#[cfg(test)]
+mod live_cpu_solo_pursuit_tests;
+#[cfg(test)]
 mod owned_combination_owner_support;
 #[cfg(test)]
 mod owned_combination_owner_tests;

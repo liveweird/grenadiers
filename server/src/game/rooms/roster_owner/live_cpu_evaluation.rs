@@ -29,6 +29,7 @@ use grenadiers_core::{
 use tokio::{sync::watch, time::Instant};
 
 pub(super) use super::live_cpu_evaluation_recording::{drain_trace, start_round};
+use super::live_cpu_solo_pursuit_capture as pursuit;
 use super::{
     super::{
         RandomFill,
@@ -239,14 +240,15 @@ fn run_with_recording(
         }
         script.apply(case.script, &mut driver.runtime)?;
         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
-        merge_planning(&mut planning, planner.pump_for_test(usize::MAX));
+        merge_planning(&mut planning, pursuit::pump(&planner));
         driver
             .tick(Instant::now())
             .map_err(|error| format!("evaluation driver tick: {error:?}"))?;
         accepted_cpu_actions.merge(drain_trace(&mut driver.runtime, &mut shadow)?);
         let state = driver.runtime.state_for_test().unwrap();
         let (_, report) = driver.runtime.last_step_trace_for_test().unwrap();
-        collector.observe(
+        pursuit::observe(
+            &mut collector,
             state,
             report,
             &driver.cpus,

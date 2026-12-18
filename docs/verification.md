@@ -15,28 +15,37 @@ The complete record is preserved in the [verification history](history/verificat
 
 ## Latest release verification
 
-The v1.3.86 tag points to `8654f3064ba4a11583e9e9b3f0ce7c1695706ea4`.
-Its Git tree matches the tested candidate `d0d9b4a265bd8479b9b7322c33a28e6c94d3743a`.
-The promoted local Linux arm64 image is `grenadiers-app:v1.3.86` with image ID
-`sha256:520b40c894ace557c1912db41d1daff251f36938d5a0f38e7da621bbde746d7f`.
-[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.86)
+The v1.3.87 tag points to `b436c4f900711ebf7cf6999c9fed2ec582039b81`.
+Its Git tree matches the tested candidate `7bc9af889fef79ae8129fb82cfed33ac61181c36`.
+The promoted local Linux arm64 image is `grenadiers-app:v1.3.87` with image ID
+`sha256:7c1bb9e517e6506536eb5ba189ec3d5deb053c80ad6a0b09402462e662240813`.
+[GitHub source release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.87)
 
 - `scripts/gates.sh server-parallel` passed the 4,194,304 item configurations
   in 32 partitions per profile in debug, release and instrumented coverage.
-  Line coverage was 93.09% against the 90% floor. The separate Linux job
-  passed its debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/49452831142/job/152230298028)
-- The repository check passed. The web, static E2E, dependency audit and strict
-  Kubernetes schema checks reuse verified v1.3.85 inputs. Cargo lockfile changes
-  only update the two workspace package versions. The new image passed the
-  configured Trivy gate with zero fixable HIGH or CRITICAL findings.
-- Isolated Compose passed all 28 real browser scenarios. Isolated OrbStack
-  Kubernetes passed both browser smokes. Both ran the same tested image and
-  passed health, readiness and a WebSocket upgrade.
-- The integrated Hard74 planner matched all 72 opt-in development tapes. The
-  historical Hard73 planner also matched all 72 v1.3.85 tapes. Both comparisons
-  include accepted inputs, final states and reports. [Hard74 pursuit evidence](history/cpu-hard74-junction-sightline-2026-12-15.md)
+  Line coverage was 92.90% against the 90% floor. The separate Linux job
+  passed its debug and release unit tests and doctests. [Linux job](https://github.com/liveweird/grenadiers/actions/runs/50195046825/job/154801782104)
+- Strict Clippy, repository and current dependency audits passed. The web audit
+  reports four moderate findings, with no HIGH/CRITICAL findings. The web,
+  API, static E2E and strict Kubernetes schema inputs match v1.3.86. Cargo
+  lockfile changes only update the two workspace package versions. The fresh
+  frontend build passed. Refreshing the runtime package layer resolved two
+  newly reported fixable HIGH findings in `login` and `passwd`; the rebuilt
+  image passed the configured Trivy gate with zero fixable HIGH or CRITICAL findings.
+- Isolated Compose passed 26 of 28 scenarios while the coverage workload ran.
+  The Standard first-bomb placement and human settings-reconnect scenarios
+  timed out, then both passed in a targeted isolated rerun against the same
+  scanned image. Isolated OrbStack Kubernetes passed both browser smokes.
+  Both environments passed health, readiness and a WebSocket upgrade.
+- The integrated Hard75 planner matched all 72 trial reports after accounting
+  for the version. Historical Hard74 matched all 72 frozen reports exactly.
+  Six Solo pairs and their Easy/Standard controls passed. All paired episodes
+  passed exact shadow execution and replay. [Hard75 evidence](history/cpu-hard75-prebirth-farm-2026-12-18.md)
+- The promoted image runs in the local Grenadiers Compose project at
+  `http://localhost:8085` and passed health, readiness and WebSocket upgrade.
 
-The [v1.3.85 pursuit record](history/cpu-hard73-retained-pursuit-2026-12-15.md#release-verification),
+The [v1.3.86 pursuit record](history/cpu-hard74-junction-sightline-2026-12-15.md#release-verification),
+[v1.3.85 pursuit record](history/cpu-hard73-retained-pursuit-2026-12-15.md#release-verification),
 [v1.3.84 pursuit record](history/cpu-hard72-corridor-2026-12-15.md#release-verification)
 and [v1.3.83 pursuit record](history/cpu-hard71-pursuit-2026-12-14.md#release-verification)
 retain their release evidence. The [v1.3.82 pilot runner record](history/cpu-program12-runner-2026-12-12.md)

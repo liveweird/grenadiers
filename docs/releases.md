@@ -108,14 +108,14 @@ be byte-identical; treat it as a new candidate with new evidence rather than reu
 Hard CPU opponents can prefer another reachable farming position when a scheduled
 lair birth threatens the current approach. Existing movement and bomb certificates
 govern every input. [Development comparison](history/cpu-hard75-prebirth-farm-2026-12-18.md) ·
-[Release verification](verification.md#latest-release-verification)
+[Release verification](history/cpu-hard75-prebirth-farm-2026-12-18.md#release-verification)
 
 ## v1.3.86 — 2026-12-15
 
 Hard CPU opponents can choose a junction that keeps them clear of a nearby mob's
 sightline while they are being pursued. Each move still needs a fresh safety proof.
 [Development comparison](history/cpu-hard74-junction-sightline-2026-12-15.md) ·
-[Release verification](verification.md#latest-release-verification)
+[Release verification](history/cpu-hard74-junction-sightline-2026-12-15.md#release-verification)
 
 ## v1.3.85 — 2026-12-15
 

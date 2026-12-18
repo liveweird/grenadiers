@@ -82,3 +82,25 @@ cargo test --release --locked -p grenadiers-core -p grenadiers-server --lib -- \
 
 Local production evidence `cpu-hard75-release/focused.log` has SHA-256
 `c7e0d04c03eb2a6172414ef6ee4e5bb7852699e55205ccc2e43adb653374c411`.
+
+## Release verification
+
+The [v1.3.87 release](https://github.com/liveweird/grenadiers/releases/tag/v1.3.87)
+points to `b436c4f900711ebf7cf6999c9fed2ec582039b81`, with the same tree as
+the tested candidate `7bc9af889fef79ae8129fb82cfed33ac61181c36`.
+The runtime image is `sha256:7c1bb9e517e6506536eb5ba189ec3d5deb053c80ad6a0b09402462e662240813`.
+Its refreshed Debian packages clear the configured fixable HIGH/CRITICAL
+scan. The 4,194,304 exhaustive masks passed in debug, release and
+coverage; line coverage is 92.90%. The [Linux job](https://github.com/liveweird/grenadiers/actions/runs/50195046825/job/154801782104)
+passed. The two initial Compose browser timeouts passed in isolation and
+the other 26 scenarios passed in the full run. Both Kubernetes browser
+smokes passed. The same image passed the local health, readiness and
+WebSocket checks at port 8085. The version is available locally.
+
+| Local release evidence | SHA-256 |
+| --- | --- |
+| `cpu-hard75-release/server-parallel.log` | `a04b80bdb53a84b8495481729adf2eee203f09c3e3fee256117cd26a7b1008b1` |
+| `cpu-hard75-release/runtime/compose-browser.log` | `db5511faa167647ea67345d34b76635d4cd6f58de8a703e074d189873fcbeea0` |
+| `cpu-hard75-release/runtime/compose-isolated-browser.log` | `e72ff093952ac43c62cf668eb7d7623d26c9ff5b0ca0745fcf3e701a031797d6` |
+| `cpu-hard75-release/runtime/k8s-browser.log` | `b0de3198639f7fb7af0001f0a8eb78edb0a4e34d19d7d5dc30cc8b5dc0454a9b` |
+| `cpu-hard75-release/runtime/image-scan.log` | `a221d1c354165157b44dde6a0819fff67ddbc574719f81429174502` |

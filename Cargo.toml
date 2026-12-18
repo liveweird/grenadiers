@@ -16,7 +16,7 @@ grenadiers-core = { path = "core", version = "=1.3.87" }
 http-body-util = "0.1"
 jsonschema = { version = "0.60.1", default-features = false }
 # Exact: the ChaCha20 word stream is part of versioned arena generation and replay compatibility.
-rand_chacha = "=0.9.0"
+rand_chacha = "=0.10.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres"] }

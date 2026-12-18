@@ -70,6 +70,13 @@ fn replay47_closes_junction_sightline_identity_without_reopening_replay46() {
     assert_eq!(journal.header.cpu_policy_version, 74);
     verify_exact(&journal, &expected).unwrap();
 
+    let mut newer_identity = journal.clone();
+    newer_identity.header.cpu_policy_version = 75;
+    newer_identity.body.header.cpu_policy_version = 75;
+    newer_identity.header.cpus[0].policy_version = 75;
+    newer_identity.body.header.cpus[0].policy_version = 75;
+    assert_eq!(replay(&newer_identity), Err(ReplayError::InvalidHeader));
+
     let mut old_format = journal.clone();
     old_format.header.format_version = 46;
     assert_eq!(replay(&old_format), Err(ReplayError::InvalidHeader));

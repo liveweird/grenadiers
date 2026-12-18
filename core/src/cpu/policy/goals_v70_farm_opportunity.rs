@@ -10,8 +10,10 @@ pub(super) fn promote_fresh(
     excluded: Option<StrategicTarget>,
     work: &mut WorkBudget,
 ) -> Candidate {
-    if mode != OpeningMode::FarmOpportunity
-        || baseline.score != 4
+    if !matches!(
+        mode,
+        OpeningMode::FarmOpportunity | OpeningMode::PrebirthFarmOpportunity
+    ) || baseline.score != 4
         || baseline.objective != StrategicObjectiveKind::Attack
         || !matches!(baseline.target, StrategicTarget::Opponent { .. })
     {

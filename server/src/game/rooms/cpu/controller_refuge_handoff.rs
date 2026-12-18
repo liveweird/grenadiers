@@ -118,6 +118,7 @@ impl CpuController {
                     | grenadiers_core::room::CpuPolicy::UtilityV72
                     | grenadiers_core::room::CpuPolicy::UtilityV73
                     | grenadiers_core::room::CpuPolicy::UtilityV74
+                    | grenadiers_core::room::CpuPolicy::UtilityV75
             )
             .then_some(handoff.clone()),
             live: Arc::clone(&live),

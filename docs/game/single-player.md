@@ -37,6 +37,11 @@ opponent. Immediate attacks, eligible item opportunities and existing commitment
 normal treatment. This can produce an earlier useful opening bomb; it grants no new planting or
 escape capability and does not guarantee a win against a person.
 
+When a new farming opportunity would place Hard within reach of an imminent mob birth,
+it can choose another reachable block-opening position with more clearance. The comparison
+uses the visible lair schedule and current bomb fuse, and each movement and bomb still
+needs its usual safety checks.
+
 When a mob approaches and the usual move would enter a dead end, Hard can choose a clear
 corridor with an onward turn. Every move is checked against the current board and hazards.
 If the bot is stopped and a visible mob is approaching an open intersection one turn behind

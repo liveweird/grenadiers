@@ -43,8 +43,10 @@ controller summary and may persist after elimination; they are not active-goal d
 The [dated comparison](../history/cpu-live-evaluation-2026-11-05.md) records the observed seed
 coverage and current Easy/Standard equivalence.
 
-Use the `hard74_junction_sightline_` Rust tests for the active Hard policy. They compare
-queued owner inputs against Hard73 and verify Hard74 through private Replay47.
+Use the `hard75_prebirth_farm_` Rust tests for the active Hard policy. They compare
+queued owner inputs against Hard74 in the six Solo arenas and 72-case roster screen and
+verify Hard75 through private Replay48.
+The `hard74_junction_sightline_` tests retain the Hard73 comparison and Replay47 verification.
 The `hard73_retained_pursuit_` tests retain the Hard72 comparison and Replay46 verification.
 The `hard72_stopped_corridor_` tests retain the Hard71 comparison and Replay45 verification.
 The `hard71_graph_` tests retain the earlier Hard70 comparison and Replay44 verification.

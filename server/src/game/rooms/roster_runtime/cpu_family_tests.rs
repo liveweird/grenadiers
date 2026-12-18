@@ -48,6 +48,9 @@ fn runtime_with_family(family: CpuPolicyFamily) -> RosterRuntime {
         CpuPolicyFamily::JunctionSightlineHardV74 => {
             RosterRuntime::new_spike_v21_junction_sightline_with_navigation
         }
+        CpuPolicyFamily::PrebirthFarmHardV75 => {
+            RosterRuntime::new_spike_v21_prebirth_farm_with_navigation
+        }
     };
     constructor(
         tests::identity(tests::configuration_for(2, BoardSize::ThirteenByEleven)),
@@ -127,6 +130,7 @@ fn cpu_family_survives_settings_updates_and_simulation_resets() {
         CpuPolicyFamily::OneTurnCorridorHardV72,
         CpuPolicyFamily::RetainedPursuitHardV73,
         CpuPolicyFamily::JunctionSightlineHardV74,
+        CpuPolicyFamily::PrebirthFarmHardV75,
     ] {
         assert_family_survives_settings_and_resets(family);
     }
@@ -383,4 +387,13 @@ fn junction_sightline_family_preserves_hard73_environment_and_selects_only_hard7
     assert_eq!(before.lifecycle, after.lifecycle);
     assert_eq!(before.construction_profile, after.construction_profile);
     assert_ne!(before.cpu_family, after.cpu_family);
+}
+
+#[test]
+fn prebirth_farm_family_selects_only_hard75() {
+    let old = runtime_with_family(CpuPolicyFamily::JunctionSightlineHardV74);
+    let new = runtime_with_family(CpuPolicyFamily::PrebirthFarmHardV75);
+    assert_eq!(old.hard_cpu_profile(), Some(CpuProfile::HARD_V74));
+    assert_eq!(new.hard_cpu_profile(), Some(CpuProfile::HARD_V75));
+    assert_eq!(new.easy_cpu_profile(), old.easy_cpu_profile());
 }

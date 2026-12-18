@@ -14,6 +14,9 @@ pub(super) use v73::run_v73_for_board;
 #[path = "live_cpu_evaluation_v74.rs"]
 mod v74;
 pub(super) use v74::{run_v74_for_board, run_v74_solo_for_board};
+#[path = "live_cpu_evaluation_v75.rs"]
+mod v75;
+pub(super) use v75::{run_v75_for_board, run_v75_solo_for_board};
 #[path = "live_cpu_evaluation_script.rs"]
 mod script;
 use script::ScriptState;
@@ -39,7 +42,9 @@ use super::{
     },
     RosterOwnerNotice,
     driver::Driver,
-    live_cpu_evaluation_metrics::{MetricsCollector, admissions, cadence_metrics, rng_draws},
+    live_cpu_evaluation_metrics::{
+        MetricsCollector, admissions, cadence_metrics, merge_planning, rng_draws,
+    },
     live_cpu_evaluation_recording::EvaluationRecording,
     live_cpu_evaluation_types::{
         CPU_SEATS, DeterministicMeasurement, EpisodeEvidence, EpisodeMeasurement, EvaluationCase,
@@ -383,18 +388,4 @@ fn configuration_for_controllers(
         ),
         SpikePitTuning::new(true, SpikePitSettings::DEFAULT),
     )
-}
-
-fn merge_planning(total: &mut PumpReport, next: PumpReport) {
-    total.dequeued += next.dequeued;
-    total.delivered += next.delivered;
-    total.cancelled += next.cancelled;
-    total.failed += next.failed;
-    total.dropped += next.dropped;
-    total.work.extend(next.work);
-    total.planned_intents.extend(next.planned_intents);
-    total
-        .planned_intents_by_job
-        .extend(next.planned_intents_by_job);
-    total.planner_times.extend(next.planner_times);
 }

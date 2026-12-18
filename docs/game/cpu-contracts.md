@@ -9,8 +9,8 @@ These Rust contracts support the [solo opponent](single-player.md) and the broad
 `core::room::RoomMode` derives controller kinds independently of occupancy and socket state.
 Human duels have two human controllers. Solo fixes the human at seat One and the CPU at seat
 Two. Live selection uses `CERTIFIED_CADENCE_V68_EASY`, `RECOVERY_V62_STANDARD` and
-`HARD_V74`. Private Replay47 binds Hard74 to generator7, pit-layout2, ContactV2,
-`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay46 retains
+`HARD_V75`. Private Replay48 binds Hard75 to generator7, pit-layout2, ContactV2,
+`SightEscapeV7` (navigation7) and `BasicUpgradeV1` (rewards1). Replay47 retains Hard74. Replay46 retains
 Hard73, Replay45 retains Hard72 and Replay44 retains Hard71 with those same physics identities. Replay43 retains
 the Hard70 family and these physics identities. Archived replay42 retains navigation6/rewards1; replay41 retains navigation5
 with rewards disabled; replay40 retains navigation4; replay39 retains the same CPU profiles with navigation3.
@@ -119,6 +119,18 @@ at most `min(512, remaining work / 16)`; incomplete analysis keeps the original 
 charging spent work. It adds no search, forecast, RNG draw or execution authority. Older profiles
 retain their original choices. Actual planting still needs the complete existing safety proof.
 See the [physical acceptance](../history/cpu-farming-opportunity-2026-11-05.md).
+
+## Farming near imminent lair births
+
+Hard75 compares a fresh selected Farm approach after the existing origin-yield preference.
+If the actor observes no live mobs and a public lair deadline falls within its effective bomb
+fuse, the contact envelope tests stationary clearance of the selected approach center through
+that fixed horizon. A failed clearance allows a scan of the existing ordered, eligible Farm
+candidates for another clearing approach. The normal stalled-target exclusion remains active.
+The optional child allowance is capped at 4,096 units and all attempted work is charged.
+Unsupported or incomplete classification preserves the selected goal. Retained goals keep
+their existing commitment. This preference supplies strategic guidance only, and the ordinary
+movement, planting, escape and admission certificates continue to govern executable input.
 
 ## Goal guidance
 
@@ -332,7 +344,7 @@ retains its exact block. Hidden contents do not establish usefulness or safety.
 
 Planning consumes the existing allowance and draws no RNG. Decline, late/canceled work, queue
 pressure and rejected manual submission preserve the installed route and live memory/RNG.
-Only a canonical Hard67, Hard69, Hard70, Hard71, Hard72, Hard73 or Hard74 controller with the still-installed handoff can admit the sealed
+Only a canonical Hard67, Hard69, Hard70, Hard71, Hard72, Hard73, Hard74 or Hard75 controller with the still-installed handoff can admit the sealed
 combination; polling and command commit enforce the profile again. Generic reactive authority
 and copied certificates/routes under Hard65/66 cannot grant this capability.
 
@@ -768,7 +780,7 @@ selects Easy68, Standard62 and Hard67 without changing arena construction. The a
 family retains Easy68/Standard62 and selects Hard69. The opportunity family retains those
 Easy/Standard profiles and selects Hard70. The graph egress family selects Hard71 for Hard.
 The one-turn corridor family selects Hard72, the retained pursuit family selects Hard73,
-and the junction sightline family selects Hard74. All use the same observation, generation
+the junction sightline family selects Hard74, and the pre-birth farming family selects Hard75. All use the same observation, generation
 and hazard contracts.
 Published weighted generator6 retains CPU60/61.
 Settings changes, rounds and rematches retain both construction and planner families.
@@ -779,7 +791,7 @@ the certified-cadence family; replay38 closes the actor-progress family; replay3
 with navigation3. Replay40 retains the opportunity family and binds navigation4. Replay41 retains that family
 and binds sight-limited navigation5. Replay44 binds the graph egress family with navigation7 and rewards1.
 Replay45 binds the one-turn corridor family, Replay46 binds the retained pursuit family,
-and Replay47 binds the junction sightline family with the same environment.
+Replay47 binds the junction sightline family, and Replay48 binds the pre-birth farming family with the same environment.
 CPU contact forecasts remain conservative travel envelopes,
 not simulations of the mob pursuit algorithm.
 

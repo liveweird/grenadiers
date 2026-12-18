@@ -1,0 +1,84 @@
+# Hard75 chooses farming positions before lair births
+
+The [Map 23 pursuit study](cpu-live-solo-map23-pursuit-2026-12-18.md)
+showed that moving away from a visible pursuer was too late to improve
+survival. Earlier in that round, Hard74 travels through column nine to
+collect a Bomb Capacity pickup at `(4,1)`. A human bomb destroys the
+pickup at world tick 641. At 645 the CPU chooses block `(10,5)` from
+firing position `(9,5)`. It reaches that position at 690 and defers the
+failed planting target, then reaches `(9,7)` at 744 and fails to plant
+again. Both lairs spawn at 780. The CPU has already spent 135 updates
+near their corridor trying to farm.
+
+Hard75 adds a bounded fresh Farm preference after the ordinary origin
+yield comparison. It uses public lair deadlines and the current effective
+bomb fuse to compare stationary contact-envelope clearance at reachable
+firing positions. Retained objectives retain their usual commitment.
+The preference grants no movement or planting authority.
+
+## Development comparison
+
+The opt-in laboratory variant selected block `(9,2)` from `(9,3)` at
+645. The first 77 accepted CPU operations match Hard74; at 690 it moves
+North for twelve updates instead of South for twelve. It takes five
+more tile transitions, visits six additional distinct cells and survives
+115 more running updates. The scripted human still wins.
+
+| Solo arena | Board | Hard74 updates | Laboratory updates |
+| ---: | --- | ---: | ---: |
+| 11 | 15×13 | 943 | 943 |
+| 23 | 15×13 | 748 | 863 |
+| 31 | 13×11 | 2,780 | 2,780 |
+| 67 | 13×11 | 979 | 979 |
+| 41 | 11×9 | 749 | 749 |
+| 53 | 11×9 | 703 | 703 |
+
+All six Hard rounds end in defeat in both arms. The other five Hard
+cases preserve lifetimes, outcomes, bombs and transitions. Total work
+falls from 6,465,128 to 6,449,932 units. Easy and Standard reports match
+exactly in each pair.
+
+| 72-case roster comparison | Released Hard74 | Laboratory preference |
+| --- | ---: | ---: |
+| CPU wins | 61 | 63 |
+| Accepted CPU bombs | 690 | 706 |
+| CPU alive updates | 296,523 | 297,989 |
+| CPU cell transitions | 6,105 | 6,076 |
+| Planning work | 674,594,895 | 672,438,946 |
+
+Fourteen roster labels change physical trajectories. Two human victories
+become CPU victories; the other winner changes are between CPU seats.
+Some individual CPU lifetimes shorten. The aggregate improvement is
+small, with two more CPU wins and sixteen additional accepted bombs.
+All 72 episodes retain exact shadow execution and replay. Maximum work
+is 65,536. The laboratory gate also affected its same-run Hard73 arm,
+so these figures compare the trial against the previously frozen Hard74
+reports. Production uses a dedicated mode and profile to keep earlier
+identities immutable.
+
+| Local development evidence | SHA-256 |
+| --- | --- |
+| `cpu-live-solo-prebirth/map23.log` | `5bbf380948969628a06d4dfb2f0a11e0a659126ead6c29e6a96a3430d637e366` |
+| `cpu-live-solo-prebirth/six.log` | `14924167d33dd3d772ff4b1f64867390cca21361eb34b8b7bc99f133d875d5c0` |
+| `cpu-live-solo-prebirth/hard74.log` | `20a73840a1b6a3d807dd739704f6290e3914df13404ba650553a40caabeea150` |
+
+## Production comparison
+
+Replay48 selects the new Hard75 profile. The production six-arena and
+72-case screens run the ordinary queued room driver, capture accepted
+operations and require exact shadow execution and replay for each arm.
+All 72 Hard74 deterministic reports equal the previously frozen reports.
+All 72 Hard75 reports equal the development reports after accounting for
+the policy version. The six Solo pairs preserve the laboratory results,
+and the Easy68 and Standard62 accepted inputs and deterministic reports
+match across Replay47 and Replay48. The focal Map 23 test checks the first
+77 CPU actions and the direction change at 690. Eight core selectors and
+six server selectors passed using Rust 1.100.1 in the release profile.
+
+```sh
+cargo test --release --locked -p grenadiers-core -p grenadiers-server --lib -- \
+  prebirth_farm replay48_closes replay47_closes --include-ignored --nocapture
+```
+
+Local production evidence `cpu-hard75-release/focused.log` has SHA-256
+`c7e0d04c03eb2a6172414ef6ee4e5bb7852699e55205ccc2e43adb653374c411`.

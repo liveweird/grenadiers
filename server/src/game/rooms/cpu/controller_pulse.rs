@@ -14,6 +14,7 @@ impl CpuController {
             self.profile,
             grenadiers_core::room::CpuProfile::HARD_V73
                 | grenadiers_core::room::CpuProfile::HARD_V74
+                | grenadiers_core::room::CpuProfile::HARD_V75
         ) && self.committed_pulse.as_ref().is_some_and(|pulse| {
             pulse.terminal_graph_guidance_matches(observation, current_tick, self.settled_stop_tick)
         })

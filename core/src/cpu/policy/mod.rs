@@ -26,7 +26,7 @@ pub use pit_planner::{
 pub(crate) use pit_planner::{
     plan_hard_farm_exit_pressure_v58, plan_hard_farm_yield_v59, plan_hard_opportunity_v70,
     plan_hard_pickup_contention_v66, plan_hard_pits_exit_pressure_v58, plan_hard_pits_yield_v59,
-    plan_hard_progress_v69,
+    plan_hard_prebirth_farm_v75, plan_hard_progress_v69,
 };
 pub use planner::plan;
 pub(crate) use planner::{

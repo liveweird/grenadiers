@@ -21,6 +21,7 @@ pub(in crate::cpu::policy) enum PlannerVersion {
     HardPickupV66,
     HardProgressV69,
     HardOpportunityV70,
+    HardPrebirthFarmV75,
 }
 
 impl PlannerVersion {
@@ -49,6 +50,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         )
     }
 
@@ -72,6 +74,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         )
     }
 
@@ -94,6 +97,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         )
     }
 
@@ -107,6 +111,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         ) {
             super::super::PressureMode::ExitCoverage
         } else if matches!(
@@ -131,6 +136,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         )
     }
 
@@ -148,6 +154,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         )
     }
 
@@ -159,6 +166,7 @@ impl PlannerVersion {
                 | Self::HardPickupV66
                 | Self::HardProgressV69
                 | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         ) {
             super::super::FarmOriginMode::VisibleYield
         } else {
@@ -169,7 +177,10 @@ impl PlannerVersion {
     pub(super) const fn pickup_mode(self) -> super::super::PickupMode {
         if matches!(
             self,
-            Self::HardPickupV66 | Self::HardProgressV69 | Self::HardOpportunityV70
+            Self::HardPickupV66
+                | Self::HardProgressV69
+                | Self::HardOpportunityV70
+                | Self::HardPrebirthFarmV75
         ) {
             super::super::PickupMode::VisibleContention
         } else {
@@ -178,7 +189,10 @@ impl PlannerVersion {
     }
 
     pub(super) const fn progress_mode(self) -> super::super::ProgressMode {
-        if matches!(self, Self::HardProgressV69 | Self::HardOpportunityV70) {
+        if matches!(
+            self,
+            Self::HardProgressV69 | Self::HardOpportunityV70 | Self::HardPrebirthFarmV75
+        ) {
             super::super::ProgressMode::ActorMovement
         } else {
             super::super::ProgressMode::Legacy
@@ -186,7 +200,9 @@ impl PlannerVersion {
     }
 
     pub(super) const fn opening_mode(self) -> super::super::OpeningMode {
-        if matches!(self, Self::HardOpportunityV70) {
+        if matches!(self, Self::HardPrebirthFarmV75) {
+            super::super::OpeningMode::PrebirthFarmOpportunity
+        } else if matches!(self, Self::HardOpportunityV70) {
             super::super::OpeningMode::FarmOpportunity
         } else {
             super::super::OpeningMode::Legacy
@@ -214,6 +230,23 @@ pub(in crate::cpu::policy) fn assert_hard69_inherits_hard66() {
 pub(in crate::cpu::policy) fn assert_hard70_inherits_hard69() {
     let old = PlannerVersion::HardProgressV69;
     let new = PlannerVersion::HardOpportunityV70;
+    assert_eq!(new.follow_committed(), old.follow_committed());
+    assert_eq!(new.persistent_goals(), old.persistent_goals());
+    assert_eq!(new.strategic_goals(), old.strategic_goals());
+    assert_eq!(new.failed_plant_recovery(), old.failed_plant_recovery());
+    assert_eq!(new.pressure_mode(), old.pressure_mode());
+    assert_eq!(new.farm_origin_recovery(), old.farm_origin_recovery());
+    assert_eq!(new.avoid_pits(), old.avoid_pits());
+    assert_eq!(new.farm_origin_mode(), old.farm_origin_mode());
+    assert_eq!(new.pickup_mode(), old.pickup_mode());
+    assert_eq!(new.progress_mode(), old.progress_mode());
+    assert_ne!(new.opening_mode(), old.opening_mode());
+}
+
+#[cfg(test)]
+pub(in crate::cpu::policy) fn assert_hard75_inherits_hard70() {
+    let old = PlannerVersion::HardOpportunityV70;
+    let new = PlannerVersion::HardPrebirthFarmV75;
     assert_eq!(new.follow_committed(), old.follow_committed());
     assert_eq!(new.persistent_goals(), old.persistent_goals());
     assert_eq!(new.strategic_goals(), old.strategic_goals());

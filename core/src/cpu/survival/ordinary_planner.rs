@@ -19,7 +19,9 @@ pub(super) fn plan(
     avoid_pits: bool,
 ) -> Result<ControlPlan, PolicyError> {
     let pressure_mode = goal_modes.pressure;
-    if goal_modes.opening == OpeningMode::FarmOpportunity {
+    if goal_modes.opening == OpeningMode::PrebirthFarmOpportunity {
+        crate::cpu::policy::plan_hard_prebirth_farm_v75(observation, memory, rng, work)
+    } else if goal_modes.opening == OpeningMode::FarmOpportunity {
         crate::cpu::policy::plan_hard_opportunity_v70(observation, memory, rng, work)
     } else if goal_modes.progress == ProgressMode::ActorMovement {
         crate::cpu::policy::plan_hard_progress_v69(observation, memory, rng, work)

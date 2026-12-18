@@ -103,6 +103,13 @@ retain the previous immutable image reference for rollback. The runtime stage in
 rolling Debian package updates, so a later build may resolve newer packages and is not expected to
 be byte-identical; treat it as a new candidate with new evidence rather than reusing acceptance.
 
+## v1.3.87 — 2026-12-18
+
+Hard CPU opponents can prefer another reachable farming position when a scheduled
+lair birth threatens the current approach. Existing movement and bomb certificates
+govern every input. [Development comparison](history/cpu-hard75-prebirth-farm-2026-12-18.md) ·
+[Release verification](verification.md#latest-release-verification)
+
 ## v1.3.86 — 2026-12-15
 
 Hard CPU opponents can choose a junction that keeps them clear of a nearby mob's

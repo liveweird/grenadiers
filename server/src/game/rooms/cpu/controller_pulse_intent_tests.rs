@@ -167,6 +167,7 @@ fn only_retained_guidance_profiles_accept_a_fresh_confirmed_terminal_stop() {
         (grenadiers_core::room::CpuProfile::HARD_V72, false),
         (grenadiers_core::room::CpuProfile::HARD_V73, true),
         (grenadiers_core::room::CpuProfile::HARD_V74, true),
+        (grenadiers_core::room::CpuProfile::HARD_V75, true),
     ] {
         let (mut controller, basis, final_pose) = committed_terminal_pulse(profile);
         controller.on_stop_admitted(Tick(32));
@@ -185,6 +186,7 @@ fn retained_guidance_profiles_still_revoke_pulse_pending_and_execution_authority
     for profile in [
         grenadiers_core::room::CpuProfile::HARD_V73,
         grenadiers_core::room::CpuProfile::HARD_V74,
+        grenadiers_core::room::CpuProfile::HARD_V75,
     ] {
         let (mut controller, basis, final_pose) = committed_terminal_pulse(profile);
         controller.on_stop_admitted(Tick(32));

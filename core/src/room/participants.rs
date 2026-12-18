@@ -80,6 +80,7 @@ pub enum CpuPolicy {
     UtilityV72,
     UtilityV73,
     UtilityV74,
+    UtilityV75,
 }
 
 impl CpuPolicy {
@@ -159,6 +160,7 @@ impl CpuPolicy {
             Self::UtilityV72 => 72,
             Self::UtilityV73 => 73,
             Self::UtilityV74 => 74,
+            Self::UtilityV75 => 75,
         }
     }
 }

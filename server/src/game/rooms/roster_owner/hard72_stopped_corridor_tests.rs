@@ -172,6 +172,16 @@ pub(super) fn emit_pair(
         candidate.measurement.deterministic.round_result,
         "winner changed for {case:?} {board:?}"
     );
+    emit_comparison(name, case, board, (control, expected), (candidate, actual));
+}
+
+pub(super) fn emit_comparison(
+    name: &str,
+    case: EvaluationCase,
+    board: BoardSize,
+    (control, expected): (&EpisodeEvidence, &[TimedOperation]),
+    (candidate, actual): (&EpisodeEvidence, &[TimedOperation]),
+) {
     let common_prefix = expected
         .iter()
         .zip(actual)

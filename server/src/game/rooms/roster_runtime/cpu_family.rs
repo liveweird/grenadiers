@@ -16,6 +16,7 @@ pub(in crate::game::rooms) enum CpuPolicyFamily {
     OneTurnCorridorHardV72,
     RetainedPursuitHardV73,
     JunctionSightlineHardV74,
+    PrebirthFarmHardV75,
 }
 
 impl RosterRuntime {
@@ -33,6 +34,7 @@ impl RosterRuntime {
                 | CpuPolicyFamily::OneTurnCorridorHardV72
                 | CpuPolicyFamily::RetainedPursuitHardV73
                 | CpuPolicyFamily::JunctionSightlineHardV74
+                | CpuPolicyFamily::PrebirthFarmHardV75
         )
     }
 
@@ -49,9 +51,8 @@ impl RosterRuntime {
             | CpuPolicyFamily::MobGraphHardV71
             | CpuPolicyFamily::OneTurnCorridorHardV72
             | CpuPolicyFamily::RetainedPursuitHardV73
-            | CpuPolicyFamily::JunctionSightlineHardV74 => {
-                Some(CpuProfile::CERTIFIED_CADENCE_V68_EASY)
-            }
+            | CpuPolicyFamily::JunctionSightlineHardV74
+            | CpuPolicyFamily::PrebirthFarmHardV75 => Some(CpuProfile::CERTIFIED_CADENCE_V68_EASY),
         }
     }
 
@@ -70,6 +71,7 @@ impl RosterRuntime {
             CpuPolicyFamily::OneTurnCorridorHardV72 => Some(CpuProfile::HARD_V72),
             CpuPolicyFamily::RetainedPursuitHardV73 => Some(CpuProfile::HARD_V73),
             CpuPolicyFamily::JunctionSightlineHardV74 => Some(CpuProfile::HARD_V74),
+            CpuPolicyFamily::PrebirthFarmHardV75 => Some(CpuProfile::HARD_V75),
         }
     }
 }
